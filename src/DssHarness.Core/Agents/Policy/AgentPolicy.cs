@@ -625,6 +625,11 @@ public sealed partial class AgentPolicy
                 $"'{resolved}' is in the submodule '{within}' of your worktree, a repository of its own that no fold takes a change of: read it and build with it, and say in your answer what would have to change there");
         }
 
+        if (InAnotherCheckout(resolved) is { } another)
+        {
+            return another;
+        }
+
         if (OutsideStepWrites(asked, resolved, untracked) is { } outside)
         {
             return outside;
@@ -639,6 +644,49 @@ public sealed partial class AgentPolicy
         }
 
         return Matched(AgentRuleVerb.Write, asked, resolved);
+    }
+
+    /// <summary>The rule that keeps an agent out of a checkout in the person's tree that is not that tree's (<see cref="AgentPolicyGround.PersonsTree"/>).</summary>
+    public const string OtherCheckoutsRule = "the checkouts in the main tree";
+
+    /// <summary>
+    /// The refusal of a write below a directory of the person's own tree that holds a <c>.git</c> of its own
+    /// (<see cref="Git.NestedRepository.Above"/>), but where it is a submodule the tree records or a checkout the person named
+    /// (<see cref="AgentPersonsTree.Editable"/>); null for any other place, and where the agent writes no person's tree. Asked
+    /// of where the path leads, which is what is written, and of the disk as it stands at each write.
+    /// </summary>
+    private AgentPolicyAnswer.Denied? InAnotherCheckout(string resolved)
+    {
+        if (_ground.PersonsTree is not { } person)
+        {
+            return null;
+        }
+
+        foreach (var root in Resolve([person.Root]))
+        {
+            foreach (var relative in RefusingBeneathOf(root, resolved))
+            {
+                // The innermost of those let through that the path lies in, spelt as the path spells it.
+                var let = person.Editable
+                    .Where(one => InsideOrSameOf(In(root, one), In(root, relative), Permits(root)))
+                    .MaxBy(one => one.Length);
+                var spelt = let is null ? null : string.Join('/', relative.Split('/').Take(let.Count(letter => letter == '/') + 1));
+
+                if (Git.NestedRepository.Above(_fileSystem, root, relative, spelt) is { } checkout)
+                {
+                    return new AgentPolicyAnswer.Denied(
+                        OtherCheckoutsRule,
+                        AgentPolicySource.Builtin,
+                        $"'{resolved}' lies in '{checkout}', which holds a .git of its own in the main tree - another repository, or another worktree - and a side-task edits none the person has not named: "
+                            + $"say so in your answer; the person allows it with 'dssharness {SideTasks.SideTaskService.RunCommand} --resume <task> {SideTasks.SideTaskService.EditCheckoutOption} {checkout}'");
+                }
+            }
+        }
+
+        return null;
+
+        // As this system parts names: the two are compared by their text.
+        static string In(string root, string relative) => Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
     }
 
     /// <summary>

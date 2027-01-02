@@ -49,9 +49,16 @@ public sealed record CommandOutcome(int ExitCode, string Message, IReadOnlyList<
     /// Whether a question the harness asked git for itself failed and made this answer, nothing else
     /// (<see cref="HarnessException.GitFailed"/>, for an answer that is not raised): carried on by each answer composed from
     /// it and by the refusal made of it (<see cref="KnownCauses.RefusalOf"/>), so work that can be tried again asks this,
-    /// never the code. Set by the maker of git's failure (<see cref="Git.GitFailure.Answer"/>) and from an end that says it.
+    /// never the code - not where this tool would not run that git, which no other try changes
+    /// (<see cref="HarnessException.GitNotAsked"/>). Set by the maker of git's failure (<see cref="Git.GitFailure.Answer"/>) and from an end that says it.
     /// </summary>
     public bool GitFailed { get; internal init; }
+
+    /// <summary>
+    /// Whose launch, of another process, a git the work needs was not run for (<see cref="HarnessException.GitHeldBy"/>), for
+    /// an answer that is not raised: carried on as <see cref="GitFailed"/> is. Null where another process has no part in it.
+    /// </summary>
+    public Git.LaunchHold? GitHeldBy { get; internal init; }
 
     /// <summary>
     /// The stop part way this answer was made from, where a place the walk could not see past made it: its code - the

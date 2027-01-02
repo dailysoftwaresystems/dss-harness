@@ -57,6 +57,13 @@ public static class ToolPackage
     public static IReadOnlyList<string> ChangeArguments(string verb, string version, string? toolPath = null)
         => ["tool", verb, .. Kept(toolPath), Id, "--version", version, "--source", Source];
 
+    /// <summary>What <c>dotnet</c> is given to install a build of one's own in a directory of its own, from the directory its package was put in alone (<see cref="OwnBuildPlace"/>).</summary>
+    /// <param name="version">The build's version.</param>
+    /// <param name="toolPath">The directory.</param>
+    /// <param name="source">The directory that holds its package.</param>
+    public static IReadOnlyList<string> OwnArguments(string version, string toolPath, string source)
+        => ["tool", "install", .. Kept(toolPath), Id, "--version", version, "--source", source];
+
     /// <summary>
     /// What <c>dotnet</c> is given to put exactly <paramref name="version"/> in a directory of its own, to be started there
     /// before it replaces the one installed: an update, which installs where there is none and leaves one already there.

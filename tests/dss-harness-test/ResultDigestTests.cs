@@ -3,6 +3,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -98,6 +99,30 @@ public sealed class ResultDigestTests
         Assert.Equal(
             [("src/main.c", true), ("src/main.c", true), (Path.Combine(temp.Path, "src", "gone.c"), false), (elsewhere, false)],
             marked.Diagnostics[0].Stack.Select(frame => (frame.File, frame.InTree)));
+    }
+
+    /// <summary>
+    /// An error of a tool that gives no code is known by its message alone, so a path of the tree in it is said from the tree, however
+    /// its tool wrote the path: the same error of two copies of the tree reads the same. One with a code keeps its message as written.
+    /// </summary>
+    [Fact]
+    public void AnErrorOfNoCode_SaysEachPathOfItsTreeFromTheTree()
+    {
+        static IEnumerable<string> Said(string root)
+            => ResultDigest.Of(
+                [
+                    new Diagnostic("ld", "error", null, $"cannot open {Path.Combine(root, "obj", "a.o")}", null),
+                    new Diagnostic("ld", "error", null, $"cannot open {PathPatterns.Slashed(root)}/obj/b.o", null),
+                    new Diagnostic("gcc", "error", "E1", $"in {Path.Combine(root, "c.o")}", null),
+                ],
+                [],
+                []).WithInTree(new DigestTree(root, null, new PhysicalFileSystem(FilePermissionsFactory.Create()))).Diagnostics.Select(diagnostic => diagnostic.Message);
+
+        using var one = new TempDirectory();
+        using var two = new TempDirectory();
+
+        Assert.Equal([$"cannot open {Path.Combine("obj", "a.o")}", "cannot open obj/b.o", $"in {Path.Combine(one.Path, "c.o")}"], Said(one.Path));
+        Assert.Equal(Said(one.Path).Take(2), Said(two.Path).Take(2));
     }
 
     /// <summary>

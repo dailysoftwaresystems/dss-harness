@@ -98,27 +98,34 @@ public sealed class NinjaManifest
     /// <paramref name="system"/> puts them (<see cref="Quoted"/>).
     /// </summary>
     /// <param name="fileSystem">Reads the files.</param>
-    /// <param name="buildDirectory">The directory ninja runs in, whose <c>build.ninja</c> is read first.</param>
+    /// <param name="buildDirectory">The directory ninja runs in, whose manifest (<see cref="FileIn"/>) is read first.</param>
     /// <param name="system">
     /// The system ninja runs the build on, as the platform seam says it (<see cref="IHostPlatform.Current"/>): the build runs
     /// where this tool runs, which reads its manifest where it lies. Asked of the caller, never of the process itself, so
     /// whoever reads a manifest says the system its commands are read for.
     /// </param>
+    /// <param name="like">A directory whose build says which manifest is read, where this one is configured alone and never built; null of one that is.</param>
     /// <remarks>
     /// A file the manifest names that is not there, or cannot be read, is passed over: what it would
     /// have declared is simply not known, and no object it would have said how to build is excused.
     /// Each is named in <see cref="PassedOver"/>.
     /// </remarks>
-    public static NinjaManifest Read(IFileSystem fileSystem, string buildDirectory, PlatformId system)
+    public static NinjaManifest Read(IFileSystem fileSystem, string buildDirectory, PlatformId system, string? like = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
 
+        return ReadFrom(fileSystem, buildDirectory, FileIn(fileSystem, like ?? buildDirectory), system);
+    }
+
+    /// <summary>The manifest <paramref name="file"/> of <paramref name="buildDirectory"/>, read as <see cref="Read"/> reads the one that is built.</summary>
+    private static NinjaManifest ReadFrom(IFileSystem fileSystem, string buildDirectory, string file, PlatformId system)
+    {
         var windows = system == PlatformId.Windows;
         var manifest = new NinjaManifest();
         var read = new HashSet<string>(StringComparer.Ordinal);
 
-        manifest.ReadFile(fileSystem, buildDirectory, NinjaDependencyCheck.ManifestFileName, new Scope(null), read);
+        manifest.ReadFile(fileSystem, buildDirectory, file, new Scope(null), read);
 
         // A rule's bindings are evaluated when the build runs, so against every file's final values.
         foreach (var (line, rule, bindings, scope) in manifest._read)
@@ -136,17 +143,53 @@ public sealed class NinjaManifest
         return manifest;
     }
 
+    /// <summary>
+    /// The manifest the build of <paramref name="buildDirectory"/> runs, by its name there: <c>build.ninja</c>, or with Ninja Multi-Config, which writes one for each configuration beside it, that of the one built there
+    /// (<see cref="CMakeCache.BuiltIn"/>), as <c>cmake --build --config</c> chooses it.
+    /// </summary>
+    /// <param name="fileSystem">Reads what the directory was configured with.</param>
+    /// <param name="buildDirectory">The directory ninja runs in.</param>
+    internal static string FileIn(IFileSystem fileSystem, string buildDirectory)
+        => CMakeCache.BuiltIn(fileSystem, buildDirectory) is { } built && fileSystem.IsFileOrUnlooked(Path.Combine(buildDirectory, FileOf(built)))
+            ? FileOf(built)
+            : NinjaDependencyCheck.ManifestFileName;
+
+    /// <summary>The manifest Ninja Multi-Config writes for <paramref name="configuration"/> alone, by its name in the build directory.</summary>
+    internal static string FileOf(string configuration) => $"build-{configuration}.ninja";
+
+    /// <summary>Each file a line of the manifest <paramref name="file"/> of <paramref name="buildDirectory"/> makes, whole: none of what a phony one stands for.</summary>
+    /// <param name="fileSystem">Reads it.</param>
+    /// <param name="buildDirectory">The directory ninja runs in.</param>
+    /// <param name="file">The manifest, by its name there (<see cref="FileOf"/>).</param>
+    /// <param name="system">The system ninja runs the build on.</param>
+    /// <exception cref="IOException">A file of it was not read.</exception>
+    internal static IEnumerable<string> MadeBy(IFileSystem fileSystem, string buildDirectory, string file, PlatformId system)
+    {
+        var manifest = ReadFrom(fileSystem, buildDirectory, file, system);
+
+        return manifest.PassedOver.FirstOrDefault() is { File: { } passed } over
+            ? throw new IOException($"'{passed}', which ninja reads, {over.Why}")
+            : Work.Each(manifest._lines).Where(edge => edge.Rule != PhonyRule).SelectMany(edge => edge.Outputs).Select(IncludeSearch.WholeFrom(buildDirectory)).OfType<string>();
+    }
+
+    /// <summary>What has ninja read the manifest <see cref="FileIn"/> names: nothing where it is the one ninja reads unasked.</summary>
+    /// <param name="fileSystem">Reads what the directory was configured with.</param>
+    /// <param name="buildDirectory">The directory ninja runs in.</param>
+    internal static IReadOnlyList<string> Given(IFileSystem fileSystem, string buildDirectory)
+        => FileIn(fileSystem, buildDirectory) is var name && name == NinjaDependencyCheck.ManifestFileName ? [] : ["-f", name];
+
     /// <summary>What <paramref name="directory"/> is built by: ninja's manifest, or, where CMake generated makefiles there and none, what those say in its words (<see cref="MakeCompiles.EdgesIn"/>).</summary>
     /// <param name="fileSystem">Reads it.</param>
     /// <param name="directory">The build directory, whole.</param>
     /// <param name="system">The system it is built on.</param>
+    /// <param name="like">A directory whose build says which manifest is read, where this one is configured alone and never built; null of one that is.</param>
     /// <exception cref="IOException">What CMake generated for make could not be read, or is not as it is known to be.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
-    internal static NinjaManifest Of(IFileSystem fileSystem, string directory, PlatformId system)
+    internal static NinjaManifest Of(IFileSystem fileSystem, string directory, PlatformId system, string? like = null)
     {
         if (fileSystem.IsFileOrUnlooked(Path.Combine(directory, NinjaDependencyCheck.ManifestFileName)) || !fileSystem.IsFileOrUnlooked(MakeCompiles.TargetsOf(directory)))
         {
-            return Read(fileSystem, directory, system);
+            return Read(fileSystem, directory, system, like);
         }
 
         return Of(MakeCompiles.EdgesIn(fileSystem, directory));

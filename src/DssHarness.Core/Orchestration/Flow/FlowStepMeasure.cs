@@ -1581,6 +1581,10 @@ public sealed record FlowStepPart(
 /// Each shard its tests ran in, in order, with its time: its test phase took as long as at least one of them ran. Null
 /// where they were not split.
 /// </param>
+/// <param name="NotRunIsolated">
+/// What its runner was given to leave out as it ran inside the operating system's isolation, for each test it names starts one of its own
+/// (<see cref="Execution.LegEntry.NotRunIsolated"/>): not run, whatever the leg came to. Null where nothing was left out for it.
+/// </param>
 public sealed record FlowStepLeg(
     string Leg,
     string Verdict,
@@ -1591,7 +1595,8 @@ public sealed record FlowStepLeg(
     int? Warnings = null,
     int? FailedTests = null,
     int? Unparsed = null,
-    IReadOnlyList<FlowStepShard>? Shards = null)
+    IReadOnlyList<FlowStepShard>? Shards = null,
+    IReadOnlyList<string>? NotRunIsolated = null)
 {
     /// <summary>What <paramref name="line"/>, a leg's line of its ledger, says the leg did - the one reading of it, live or read back.</summary>
     /// <param name="line">The leg's line.</param>
@@ -1611,7 +1616,8 @@ public sealed record FlowStepLeg(
             digest?.Warnings,
             digest is null ? null : digest.Failed + digest.Errored + digest.TimedOut + digest.Crashed,
             digest?.UnparsedCount,
-            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Seconds, shard.Verdict, shard.Units))] : null);
+            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Seconds, shard.Verdict, shard.Units))] : null,
+            line.NotRunIsolated.Count > 0 ? line.NotRunIsolated : null);
     }
 
     /// <summary>Whether <paramref name="other"/> is the same leg's record: every member, its phases and its shards in order.</summary>
@@ -1627,7 +1633,8 @@ public sealed record FlowStepLeg(
             && Warnings == other.Warnings
             && FailedTests == other.FailedTests
             && Unparsed == other.Unparsed
-            && (Shards is null ? other.Shards is null : other.Shards is not null && Shards.SequenceEqual(other.Shards));
+            && (Shards is null ? other.Shards is null : other.Shards is not null && Shards.SequenceEqual(other.Shards))
+            && (NotRunIsolated is null ? other.NotRunIsolated is null : other.NotRunIsolated is not null && NotRunIsolated.SequenceEqual(other.NotRunIsolated, StringComparer.Ordinal));
 
     /// <summary>The record's hash, over every member, its phases and its shards in order.</summary>
     public override int GetHashCode()
@@ -1651,6 +1658,11 @@ public sealed record FlowStepLeg(
         foreach (var shard in Shards ?? [])
         {
             hash.Add(shard);
+        }
+
+        foreach (var left in NotRunIsolated ?? [])
+        {
+            hash.Add(left, StringComparer.Ordinal);
         }
 
         return hash.ToHashCode();

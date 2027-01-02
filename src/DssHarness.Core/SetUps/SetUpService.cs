@@ -170,7 +170,7 @@ public sealed class SetUpService(
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
-                    $"set-up '{declared}' {CommandName(direction)} command {command} {mixed}: run each as a command of its own. Nothing was run.");
+                    $"set-up '{declared}' {CommandName(direction)} command {command} {mixed}: run each as a command of its own. Nothing was run.") { Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative) };
             }
         }
 
@@ -535,7 +535,7 @@ public sealed class SetUpService(
         // The file was refused for these already; a configuration built in memory is held to the same.
         if (command.Command.Count == 0 || string.IsNullOrWhiteSpace(command.Command[0]))
         {
-            throw new HarnessException(HarnessExit.Refused, $"{said} names no program. Nothing was run.");
+            throw new HarnessException(HarnessExit.Refused, $"{said} names no program. Nothing was run.") { Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative) };
         }
 
         var filled = command.Command.Select(word => LegPathNames.Fill(word, values, said)).ToList();
@@ -559,14 +559,14 @@ public sealed class SetUpService(
 
         if (string.IsNullOrWhiteSpace(filled[0]))
         {
-            throw new HarnessException(HarnessExit.Refused, $"{said} names no program once its inputs are filled in. Nothing was run.");
+            throw new HarnessException(HarnessExit.Refused, $"{said} names no program once its inputs are filled in. Nothing was run.") { Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative) };
         }
 
         if (_toolPolicy.Classify(filled[0], config.Tools, treeRoot, directory) == ProgramAllowance.Undeclared)
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"{owner} '{filled[0]}' {ActionToolPolicy.Undeclared(config.Tools)}. Nothing was run.");
+                $"{owner} '{filled[0]}' {ActionToolPolicy.Undeclared(config.Tools)}. Nothing was run.") { Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative) };
         }
 
         return new SetUpCommandLine(command.Command, ProcessRunner.Anchored(filled[0], directory ?? treeRoot), [.. filled.Skip(1)], directory, env);

@@ -24,13 +24,13 @@ public static class WorktreeRoom
 {
     /// <summary>
     /// How many characters a build on this machine adds below a tree it builds in: <c>build/&lt;variant&gt;/</c> for the
-    /// longest variant among the legs this machine builds, and below that <c>worktrees.pathBudgetReserve</c>, the longest
-    /// path a build of the project makes there; nothing where this machine builds no leg, for then no build is coming
-    /// below the tree and the reserve guesses at nothing.
+    /// variant among the legs this machine builds that goes the deepest, and below that the longest path a build of it is counted to make
+    /// there (<see cref="PathReserves"/>); nothing where this machine builds no leg, and for one that builds nothing, for then no build is
+    /// coming below the tree.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
-    /// <param name="reserve">The reserve to count in place of the configured one, which asks what another would come to.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <remarks>
     /// The build directory is counted here rather than folded into the reserve, because the harness knows every
     /// variant's name and the reserve could only guess at one: when build directories came to be keyed by variant, a
@@ -40,20 +40,43 @@ public static class WorktreeRoom
     /// whatever its os says. Every such leg is counted, whichever step names it, for a worktree is made before anything
     /// says which legs its work will build.
     /// </remarks>
-    public static int ForBuilds(HarnessConfig config, string platformKey, int? reserve = null)
+    public static DeepestBuild ForBuilds(HarnessConfig config, string platformKey, PathReserves reserves)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(platformKey);
-
-        var longest = config.Legs.Values
-            .Where(leg => LegTrees.BuildsHere(leg, platformKey))
-            .Select(leg => VariantKey.For(config, leg, platformKey).DirectoryName.Length)
-            .DefaultIfEmpty(-1)
-            .Max();
+        ArgumentNullException.ThrowIfNull(reserves);
 
         // A separator between 'build' and the variant, and one after the variant. The one before 'build' joins the tree
         // to what lies below it, which the budget counts itself.
-        return longest < 0 ? 0 : VariantKey.BuildRootName.Length + longest + 2 + (reserve ?? config.Worktrees.PathBudgetReserve);
+        return config.Legs.Values
+            .Where(leg => LegTrees.BuildsHere(leg, platformKey))
+            .Select(leg => VariantKey.For(config, leg, platformKey))
+            .Where(variant => variant.Buildable)
+            .Select(variant => (variant.DirectoryName, Counted: reserves.For(variant)))
+            .Select(build => new DeepestBuild(VariantKey.BuildRootName.Length + build.DirectoryName.Length + 2 + (build.Counted?.Length ?? 0), build.Counted))
+            .Aggregate(DeepestBuild.None, (deepest, build) => build.Length > deepest.Length ? build : deepest);
+    }
+
+    /// <summary>Why a worktree at <paramref name="path"/> would pass this machine's path limit, with what would let it fit where something would; null where it stays within it.</summary>
+    /// <param name="budget">Reckons a path against this machine's limit.</param>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="path">Where the worktree would be.</param>
+    /// <param name="files">The longest path, relative to it, of a file it holds (<see cref="ForFilesAsync"/>).</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
+    public static string? TooLong(Platform.IPathBudget budget, HarnessConfig config, string platformKey, string path, int files, PathReserves reserves)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(reserves);
+
+        var build = ForBuilds(config, platformKey, reserves);
+        var over = Budget(reserves);
+
+        return over.IsWithinBudget ? null : over.Describe(path) + PathReserves.Mend(over, build.Length > files ? build.Counted : null, reserve => Budget(reserves.With(reserve)));
+
+        Platform.PathBudgetResult Budget(PathReserves counted)
+            => budget.Check(path, Math.Max(files, ForBuilds(config, platformKey, counted).Length), config.Worktrees.PathBudgetMargin, config.Worktrees.PathLimit);
     }
 
     /// <summary>The longest path of a store of borrowed objects git on Windows follows: one named in an alternates file as long as the system's limit is refused.</summary>
@@ -71,7 +94,7 @@ public static class WorktreeRoom
     /// </summary>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
     /// <param name="checkout">The main checkout.</param>
-    /// <param name="trees">Each tree that borrows the main checkout's objects: an agent's, or a copy a run makes (<see cref="Orchestration.OrchestratorLayout.LongestCopies"/>).</param>
+    /// <param name="trees">Each tree that borrows the main checkout's objects: an agent's, or a copy a run makes (<see cref="Orchestration.OrchestratorLayout.RerunCopy"/>, <see cref="Orchestration.OrchestratorLayout.LongestAdvisorCopies"/>, <see cref="Orchestration.OrchestratorLayout.SweepCopy"/>).</param>
     /// <param name="submodule">The longest git directory of a submodule a tree holds, from the repository's; null where it holds none.</param>
     public static string? TooLongForGit(string platformKey, string checkout, IReadOnlyList<string> trees, string? submodule)
     {
@@ -191,4 +214,13 @@ public sealed record TreePathLengths(int Longest, string? Submodule = null)
 {
     /// <summary>A tree nothing is known of, or whose paths no limit holds.</summary>
     public static TreePathLengths None { get; } = new(0);
+}
+
+/// <summary>The build that goes the deepest below a tree: how many characters it adds, and what the longest path it makes was counted by.</summary>
+/// <param name="Length">How many characters it adds below the tree; 0 where none builds there.</param>
+/// <param name="Counted">What the longest path below its build directory was counted by; null where nothing says one.</param>
+public readonly record struct DeepestBuild(int Length, CountedReserve? Counted)
+{
+    /// <summary>No build.</summary>
+    public static DeepestBuild None => default;
 }

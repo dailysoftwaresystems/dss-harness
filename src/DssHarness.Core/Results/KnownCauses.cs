@@ -304,7 +304,7 @@ public static class KnownCauses
     {
         ArgumentNullException.ThrowIfNull(end);
 
-        return RefusalOfTheRun(new HarnessException(end.ExitCode, end.Said) { EndsEveryRun = end.ExitCode == HarnessExit.FileFailed, OfAHost = end });
+        return RefusalOfTheRun(new HarnessException(end.ExitCode, end.Said) { EndsEveryRun = end.ExitCode == HarnessExit.FileFailed, OfAHost = end, Mend = end.Mend });
     }
 
     /// <summary>
@@ -379,11 +379,15 @@ public static class KnownCauses
             ArrivedOtherwise = failed.ArrivedOtherwise,
             Unmeasured = failed.Unmeasured,
             GitFailed = failed.GitFailed,
+            GitNotAsked = failed.GitNotAsked,
+            GitHeldBy = failed.GitHeldBy,
+            Mend = failed.Mend,
             NotAnswered = failed.NotAnswered,
             EndsEveryRun = failed.EndsEveryRun,
             CachesOwn = failed.CachesOwn,
             KeptBy = failed.KeptBy,
             OneDirectorys = failed.OneDirectorys,
+            PathTooLong = failed.PathTooLong,
             OfAHost = failed.OfAHost,
             AnsweredByAHost = failed.AnsweredByAHost,
             CachesLock = cachesLock,
@@ -807,6 +811,9 @@ public static class KnownCauses
         /// </summary>
         public bool GitFailed { get; internal init; }
 
+        /// <summary>Whose launch, of another process, stopped the step (<see cref="Git.LaunchHold"/>), carried on as <see cref="GitFailed"/> is; null where none did.</summary>
+        public Git.LaunchHold? GitHeldBy { get; internal init; }
+
         /// <summary>
         /// The answer of the step that stopped so: <see cref="ExitCode"/>, the report's <paramref name="message"/> and
         /// <paramref name="details"/>, and - where a place stopped it - this stop carried on, its words, the place and what a
@@ -817,7 +824,7 @@ public static class KnownCauses
         /// <param name="message">The report's line: why the step stopped, what is in, and how to finish or undo it.</param>
         /// <param name="details">The lines beneath it.</param>
         public CommandOutcome Outcome(string message, IReadOnlyList<string>? details = null)
-            => CommandOutcome.Failed(ExitCode, message, details) with { StoppedPartWay = Untold is null ? null : this, Cause = Cause, GitFailed = GitFailed };
+            => CommandOutcome.Failed(ExitCode, message, details) with { StoppedPartWay = Untold is null ? null : this, Cause = Cause, GitFailed = GitFailed, GitHeldBy = GitHeldBy };
 
         /// <summary>
         /// The stop an answer carries, at the answer's own code (<see cref="CommandOutcome.StoppedPartWay"/>): the words, the
@@ -855,7 +862,7 @@ public static class KnownCauses
 
         return MeaningAmong(stopped) is { Defect: false, Untold: { } untold } meaning
             ? new(meaning.ExitCode, meaning.Message) { Untold = untold, Left = StoppedLeavingException.SaidOf(stopped) }
-            : new(code, stopped.Message) { GitFailed = Unanswered.Ending(stopped) is not null };
+            : new(code, stopped.Message) { GitFailed = Unanswered.Ending(stopped) is not null, GitHeldBy = Git.LaunchHold.Of(stopped) };
     }
 
     /// <summary>
@@ -910,7 +917,10 @@ public static class KnownCauses
     /// beside it left carried on -
     /// with the answer's own code, the code its one maker gave it with the place (<see cref="PartWayOf.Outcome"/>) or one an
     /// owner of a place beside an end gave it after; and otherwise <paramref name="code"/> and the answer's own words, with
-    /// whether git did not answer it.
+    /// whether git did not answer it, and why the step ended as it did (<see cref="CommandOutcome.Cause"/>) where that is for a
+    /// person to put right, as a path too long is: whoever words the stop anew keeps what somebody further out decides by. A
+    /// cause that ends by itself (<see cref="OutcomeCauses.IsWaited"/>) is not carried: it says that the same request goes through
+    /// once asked again, and of work stopped part way only its owner can say so.
     /// </summary>
     /// <param name="stopped">What the step that stopped the work answered.</param>
     /// <param name="code">The code the work ends with where no untold place stopped the step.</param>
@@ -923,7 +933,7 @@ public static class KnownCauses
     {
         ArgumentNullException.ThrowIfNull(stopped);
 
-        return stopped.StoppedPartWay ?? new(code, stopped.Message) { GitFailed = stopped.GitFailed };
+        return stopped.StoppedPartWay ?? new(code, stopped.Message) { Cause = stopped.Cause.IsWaited() ? OutcomeCause.None : stopped.Cause, GitFailed = stopped.GitFailed, GitHeldBy = stopped.GitHeldBy };
     }
 
     /// <summary>
@@ -1845,7 +1855,7 @@ public static class KnownCauses
     {
         ArgumentNullException.ThrowIfNull(stopped);
 
-        return new(stopped.ExitCode, message, stopped.Untold) { Untold = stopped.Untold, GitFailed = stopped.GitFailed };
+        return new(stopped.ExitCode, message, stopped.Untold) { Untold = stopped.Untold, GitFailed = stopped.GitFailed, GitHeldBy = stopped.GitHeldBy };
     }
 
     /// <summary>

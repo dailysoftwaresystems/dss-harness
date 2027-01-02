@@ -609,7 +609,24 @@ public sealed record ToolCallProgressed(string Id, string Tool, IReadOnlyList<Ru
 /// The page past the first of an answer of the graph's the call was answered, as the graph tool kept it
 /// (<see cref="GraphPageAsk"/>); null for any other call - what a run's account counts its graph pages by.
 /// </param>
-public sealed record ToolCallFinished(string Id, bool Ok, TimeSpan Duration, string Input, string Result, string? ResultFile = null, bool? Ran = null, GraphPageAsk? GraphPage = null) : AgentEvent;
+public sealed record ToolCallFinished(string Id, bool Ok, TimeSpan Duration, string Input, string Result, string? ResultFile = null, bool? Ran = null, GraphPageAsk? GraphPage = null) : AgentEvent
+{
+    /// <summary>Whether its program goes on past this, which says how far it is: the call is answered by the <c>wait_call</c> that says so (<see cref="AnswerOf"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GoesOn { get; init; }
+
+    /// <summary>The call whose own answer this <c>wait_call</c> gave; null for every other call.</summary>
+    public CallAnswered? AnswerOf { get; init; }
+
+    /// <summary>This as the end of the call it answers: of the one a <c>wait_call</c> gave the answer of, or itself.</summary>
+    internal ToolCallFinished OfItsCall() => AnswerOf is { } of ? this with { Id = of.Id, Input = of.Input, AnswerOf = null } : this;
+}
+
+/// <summary>A call whose program went on past its first answer, as the <c>wait_call</c> that gave its own answer names it.</summary>
+/// <param name="Id">The call's id.</param>
+/// <param name="Tool">Its tool, as the runtime names it.</param>
+/// <param name="Input">Its input, whole, masked.</param>
+public sealed record CallAnswered(string Id, string Tool, string Input);
 
 /// <summary>
 /// A page past the first of one answer of the codebase graph's, as the graph tool kept it: the answer by the key the tool

@@ -26,6 +26,12 @@ internal static class ProcStat
     /// </summary>
     public const int StartTicksField = 19;
 
+    /// <summary>
+    /// The first of four fields after the name, the clock ticks the process ran its own code and the kernel's for it, and
+    /// those of every child of its that ended and was waited for.
+    /// </summary>
+    public const int WorkedField = 11;
+
     /// <summary>Clock ticks in a second on every Linux ABI, whatever the kernel's own tick rate is.</summary>
     public const double TicksPerSecond = 100.0;
 

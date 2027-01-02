@@ -190,6 +190,12 @@ internal sealed record LegStart(SlotEntry Holder, int Stood = 0, DateTimeOffset?
     /// </summary>
     public long? Expected { get; init; }
 
+    /// <summary>Whether <see cref="Expected"/> is taken from other work, none of its own being kept (<see cref="PeakWeight.Guess"/>).</summary>
+    public bool Guessed { get; init; }
+
+    /// <summary>Whether its memory is at rest, as the process that counts it says (<see cref="MemoryGrowth"/>): a reading shows it, whatever was expected of it.</summary>
+    public bool Rests { get; init; }
+
     /// <summary>The most it is known to have taken since, in bytes.</summary>
     public long Took { get; init; }
 
@@ -208,9 +214,24 @@ internal sealed record LegStart(SlotEntry Holder, int Stood = 0, DateTimeOffset?
     /// </summary>
     public bool Held { get; init; }
 
-    /// <summary>What of the memory it was expected to take no reading shows yet, in bytes: none once it took it.</summary>
+    /// <summary>
+    /// Whether a reading shows what it takes though it did not take what was expected: its memory is at rest, and, of a guess, half of that at least is taken - a leg
+    /// that rests with far less, as one whose packages are fetched before it builds, has not begun what the guess is of.
+    /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public long Claimed => StartedUtc is null ? 0 : Math.Max(0, (Expected ?? 0) - Took);
+    public bool Shown => Rests && (Expected is not { } expected || Took >= expected / 2);
+
+    /// <summary>
+    /// What of the memory it was expected to take no reading shows yet, in bytes: none once it took it, and none of a guess once it is <see cref="Shown"/>. A guess is no less than
+    /// <paramref name="biggest"/> takes: where one started on a guess grew far past it, so may the others.
+    /// </summary>
+    /// <param name="biggest">The most any leg let start on a guess is known to have taken.</param>
+    public long ClaimedBeside(long biggest)
+        => StartedUtc is null || (Guessed && Shown) ? 0 : Math.Max(0, (Guessed ? Math.Max(Expected ?? 0, biggest) : Expected ?? 0) - Took);
+
+    /// <summary>The start alone, without what its leg took since: the same start however often that is told.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LegStart Alone => this with { Took = 0, Rests = false };
 
     /// <summary>Whether nothing is kept of its start: the record was removed while it ran.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -771,6 +792,7 @@ public sealed class MachineDispatchQueue(
     /// <param name="class">The class the unit asks.</param>
     /// <param name="under">The heavy leg this command runs within, as it was told it; <see langword="null"/> where it runs within none.</param>
     /// <param name="work">What work the unit runs, which names the history of its memory (<see cref="PeakName.Work"/>).</param>
+    /// <param name="countedAs">What its memory is kept as, where it is one of several alike (<see cref="AdmissionRequest.CountedAs"/>).</param>
     /// <exception cref="HarnessException">The record could not be named, read or written.</exception>
     internal SlotPlace Ask(
         string runId,
@@ -787,7 +809,8 @@ public sealed class MachineDispatchQueue(
         double weight = DispatchOrder.LocalWeight,
         DispatchClassName @class = DispatchClassName.Heavy,
         HeavyLegTold? under = null,
-        string? work = null)
+        string? work = null,
+        string? countedAs = null)
     {
         var asked = Of(@class);
         SlotEntry? within = null;
@@ -839,7 +862,7 @@ public sealed class MachineDispatchQueue(
             },
             giveBack: placed => GiveBack(asked, placed));
 
-        return new SlotPlace(this, entry, unit, repository, workBegunBy) { Class = @class, Under = within, Work = work ?? string.Empty };
+        return new SlotPlace(this, entry, unit, repository, workBegunBy) { Class = @class, Under = within, Work = work ?? string.Empty, CountedAs = countedAs };
     }
 
     /// <summary>
@@ -991,7 +1014,7 @@ public sealed class MachineDispatchQueue(
     /// <summary>Has <paramref name="place"/> stand among those about to start no more: what holds it back now is no other leg's start.</summary>
     /// <param name="place">The leg's place.</param>
     internal void StandBack(SlotPlace place)
-        => _ = Kept(place, starts => MineOf(starts, place) with { Stood = 0, StartedUtc = null, Expected = null, Took = 0, Held = false }, static (_, _) => []);
+        => _ = Kept(place, starts => MineOf(starts, place) with { Stood = 0, StartedUtc = null, Expected = null, Guessed = false, Rests = false, Took = 0, Held = false }, static (_, _) => []);
 
     /// <summary>
     /// What is kept of the start of each leg let start that runs still, but <paramref name="place"/>'s and each that runs within
@@ -1009,7 +1032,7 @@ public sealed class MachineDispatchQueue(
                 return [.. starts.Values.Where(start => start.StartedUtc is not null && start.Holder != place.Entry && !Within(start))];
 
                 // Whether a leg it runs within was let start with what it takes known, all it starts counted: this one's
-                // memory is in that already. Each leg told once, however many run within it.
+                // memory is in that already. A guess tells of other work, which may have started nothing like it. Each leg told once, however many run within it.
                 bool Within(LegStart start)
                 {
                     if (start.Under is not { } under || !starts.TryGetValue(under, out var above))
@@ -1019,7 +1042,7 @@ public sealed class MachineDispatchQueue(
 
                     if (!within.TryGetValue(start.Holder, out var told))
                     {
-                        within[start.Holder] = told = above is { StartedUtc: not null, Expected: not null } || Within(above);
+                        within[start.Holder] = told = above is { StartedUtc: not null, Expected: not null, Guessed: false } || Within(above);
                     }
 
                     return told;
@@ -1029,15 +1052,16 @@ public sealed class MachineDispatchQueue(
     /// <summary>Keeps that <paramref name="place"/>'s leg, which was let start, is known to have taken <paramref name="bytes"/> at most so far: it claims so much less.</summary>
     /// <param name="place">The leg's place.</param>
     /// <param name="bytes">The most it held at once.</param>
-    internal void Took(SlotPlace place, long bytes)
-        => _ = Kept(place, starts => MineOf(starts, place) with { Took = bytes }, static (_, _) => []);
+    /// <param name="rests">Whether its memory is at rest (<see cref="LegStart.Rests"/>).</param>
+    internal void Took(SlotPlace place, long bytes, bool rests = false)
+        => _ = Kept(place, starts => MineOf(starts, place) with { Took = bytes, Rests = rests }, static (_, _) => []);
 
     /// <summary>
     /// What <paramref name="place"/>'s leg is expected to take of this machine's memory at most, in bytes, by the runs of it
-    /// kept (<see cref="UnitPeaks.Expected(PeakName, string)"/>); <see langword="null"/> where none is.
+    /// kept, or by a guess (<see cref="UnitPeaks.Weighed"/>); <see langword="null"/> where nothing of its repository is.
     /// </summary>
     /// <param name="place">The leg's place.</param>
-    internal long? ExpectedOf(SlotPlace place) => Peaks.Expected(NameOf(place), place.Entry.Tree);
+    internal PeakWeight? ExpectedOf(SlotPlace place) => Peaks.Weighed(NameOf(place), place.Entry.Tree);
 
     /// <summary>Keeps that <paramref name="place"/>'s leg, whose work ended, took <paramref name="bytes"/> at most (<see cref="UnitPeaks.Record"/>).</summary>
     /// <param name="place">The leg's place.</param>
@@ -1056,25 +1080,26 @@ public sealed class MachineDispatchQueue(
                 WatchedOnly: true));
         }
 
-        Peaks.Record(NameOf(place), place.Entry.Tree, bytes, whole, _clock.GetUtcNow());
+        Peaks.Record(NameOf(place), place.Entry.Tree, bytes, whole, _clock.GetUtcNow(), place.CountedAs is null ? null : place.Entry.RunId);
     }
 
     private static PeakName NameOf(SlotPlace place)
-        => new(place.Repository ?? string.Empty, place.Entry.Command, place.Entry.Leg, place.Entry.Variant ?? string.Empty, place.Work);
+        => new(place.Repository ?? string.Empty, place.Entry.Command, place.CountedAs ?? place.Entry.Leg, place.Entry.Variant ?? string.Empty, place.Work);
 
     private UnitPeaks Peaks => _peaks ??= new UnitPeaks(_fileSystem, _output, PeaksPathFor(File.Path));
 
     /// <summary>Keeps that <paramref name="place"/>'s leg is let start now: what a leg behind it reads the memory by.</summary>
     /// <param name="place">The leg's place.</param>
     /// <param name="expected">What it is expected to take at most, in bytes (<see cref="ExpectedOf"/>).</param>
-    internal void Start(SlotPlace place, long? expected = null)
+    /// <param name="guessed">Whether that is a guess.</param>
+    internal void Start(SlotPlace place, long? expected = null, bool guessed = false)
         => _ = Kept(
             place,
             starts =>
             {
                 var mine = MineOf(starts, place);
 
-                return mine with { Stood = mine.Stood > 0 ? mine.Stood : NextOf(starts), StartedUtc = _clock.GetUtcNow(), Expected = expected, Took = 0, Held = false };
+                return mine with { Stood = mine.Stood > 0 ? mine.Stood : NextOf(starts), StartedUtc = _clock.GetUtcNow(), Expected = expected, Guessed = guessed, Rests = false, Took = 0, Held = false };
             },
             static (_, _) => []);
 
@@ -1155,7 +1180,11 @@ public sealed class MachineDispatchQueue(
     {
         try
         {
-            return _fileSystem.ReadAllText(Of(@class).File.Path);
+            var path = Of(@class).File.Path;
+            var starts = StartsPathFor(path);
+
+            // What the heavy legs let start took of the memory since is told in the record of their starts.
+            return _fileSystem.ReadAllText(path) + (@class == DispatchClassName.Heavy && _fileSystem.IsFileOrUnlooked(starts) ? _fileSystem.ReadAllText(starts) : string.Empty);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -1364,6 +1393,31 @@ public sealed class MachineDispatchQueue(
         var reading = Standing(_heavy, MachineSlots(_heavy, place: null));
 
         return Work.Looked([.. reading.Holders.Select(entry => new SlotInLine(entry, true)), .. reading.Waiting.Select(entry => new SlotInLine(entry, false))]);
+    }
+
+    /// <summary>
+    /// The heavy legs as they stand, for a machine that weighs whether a leg would start sooner here than elsewhere: each with
+    /// what it costs and how long it held its slot, by this machine's own clock, with nothing reclaimed, granted or written; or
+    /// why they could not be read, which refuses nothing.
+    /// </summary>
+    public HeavyLine HeavyLine()
+    {
+        try
+        {
+            var reading = Standing(_heavy, MachineSlots(_heavy, place: null));
+            var now = _clock.GetUtcNow();
+
+            return new HeavyLine([
+                .. reading.Holders.Select(entry => reading.Rows.GetValueOrDefault(entry) is { } row
+                    ? new HeavyStanding(true, row.Cost, row.HeldSinceUtc is { } since ? Math.Max(0, (now - since).TotalMinutes) : 0)
+                    : new HeavyStanding(true, UnitDurations.Quantum, 0)),
+                .. reading.Waiting.Select(entry => new HeavyStanding(false, reading.Rows.GetValueOrDefault(entry)?.Cost ?? UnitDurations.Quantum, 0)),
+            ]);
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            return new HeavyLine([], ex.Message.TrimEnd('.'));
+        }
     }
 
     /// <summary>
@@ -1590,6 +1644,9 @@ public sealed class SlotPlace : IDisposable
 
     /// <summary>What work the unit runs, as the history of its memory names it (<see cref="PeakName.Work"/>).</summary>
     internal string Work { get; init; } = string.Empty;
+
+    /// <summary>What its memory is kept as, where it is one of several alike (<see cref="AdmissionRequest.CountedAs"/>); <see langword="null"/> where it is kept as its own.</summary>
+    internal string? CountedAs { get; init; }
 
     /// <summary>What the record holds for the unit.</summary>
     public SlotEntry Entry { get; }

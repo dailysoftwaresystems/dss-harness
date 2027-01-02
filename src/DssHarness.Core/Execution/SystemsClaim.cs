@@ -47,7 +47,7 @@ namespace DssHarness.Core.Execution;
 /// (<see cref="ProcessHolders.ElsewhereNote(IProcessIdentity, IRecordedProcess, WayOut)"/>, <see cref="BesideRecord.Removing"/>),
 /// whatever the asking command: nothing takes a claim it cannot ask after, <c>--force-lock</c> none either - it takes the
 /// holders in the way in the records a claim keeps whole, live or not, never the claim - for no look, however many, tells a claim whose holder
-/// ended from one a live change holds. The wait is told every five minutes and ended by the work's stop, never by a bound
+/// ended from one a live change holds. The wait is told as every wait for a held file is (<see cref="RetryWatch.Held"/>) and ended by the work's stop, never by a bound
 /// of its own.
 /// </para>
 /// <para>

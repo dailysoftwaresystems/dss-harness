@@ -914,7 +914,7 @@ public sealed class CommittedHarness
 
         foreach (var file in await git.ListFilesUnderAtCommitAsync(tree, commit, HarnessLayout.DirectoryName, cancellationToken).ConfigureAwait(false))
         {
-            if (PathPatterns.Matches(unheld, file.Name.Text))
+            if (TreeFloor.Covers(unheld, file.Name.Text))
             {
                 leftOut.Add(file.Name.Text);
                 continue;

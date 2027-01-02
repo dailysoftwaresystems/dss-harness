@@ -20,6 +20,24 @@ public static class PhaseIsolation
 {
     private static readonly AsyncLocal<HeldIsolation?> Ambient = new();
 
+    private static readonly AsyncLocal<IReadOnlyList<string>?> Kept = new();
+
+    /// <summary>The names of this process's environment the phases started here run without, in an isolation or in none; empty where none are kept from them.</summary>
+    public static IReadOnlyList<string> Withheld => Kept.Value ?? [];
+
+    /// <summary>Keeps <paramref name="names"/> from every phase started in this flow until the answer is disposed.</summary>
+    /// <param name="names">The names, which a phase may still be given by its own request.</param>
+    /// <returns>What puts back those kept before.</returns>
+    public static IDisposable Withholding(IReadOnlyList<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+
+        var before = Kept.Value;
+        Kept.Value = names;
+
+        return new Given(before);
+    }
+
     /// <summary>The isolation the phases started here run inside; null where none is held.</summary>
     public static ProcessIsolation? Current => Ambient.Value?.Isolation;
 
@@ -104,7 +122,7 @@ public static class PhaseIsolation
     /// <param name="request">The program, where it names no isolation of its own.</param>
     /// <param name="cancellationToken">Ends it.</param>
     internal static Task<ProcessResult> RunAsync(IProcessRunner runner, ProcessRequest request, CancellationToken cancellationToken)
-        => runner.RunAsync(request with { Isolation = request.Isolation ?? Current }, cancellationToken);
+        => runner.RunAsync(request with { Isolation = request.Isolation ?? Current, Withheld = Withheld }, cancellationToken);
 
     private static Left Set(HeldIsolation? isolation)
     {
@@ -112,6 +130,11 @@ public static class PhaseIsolation
         Ambient.Value = isolation;
 
         return new Left(before);
+    }
+
+    private sealed class Given(IReadOnlyList<string>? before) : IDisposable
+    {
+        public void Dispose() => Kept.Value = before;
     }
 
     private sealed class Left(HeldIsolation? before) : IDisposable

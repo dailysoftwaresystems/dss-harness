@@ -18,6 +18,8 @@ public sealed class FlowRetryTests
         Assert.Equal(TimeSpan.FromSeconds(5), FlowRetry.Wait(HarnessExit.Incomplete, OutcomeCause.None, 1));
         Assert.Equal(TimeSpan.FromSeconds(10), FlowRetry.Wait(HarnessExit.Incomplete, OutcomeCause.None, 2));
         Assert.Null(FlowRetry.Wait(HarnessExit.Incomplete, OutcomeCause.None, 3));
+        Assert.Equal(TimeSpan.FromSeconds(30), FlowRetry.Wait(HarnessExit.Incomplete, OutcomeCause.APersons, 0));
+        Assert.Null(FlowRetry.Wait(HarnessExit.Incomplete, OutcomeCause.APersons, 1));
     }
 
     /// <summary>A leg whose inputs moved or could not be measured is tried again after 10 s, 30 s, 60 s: the tree settles.</summary>

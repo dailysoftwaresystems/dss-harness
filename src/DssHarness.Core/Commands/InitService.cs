@@ -335,7 +335,7 @@ public sealed class InitService(
         // placeholder makes it the tool's.
         var packages = Path.Combine(root, HarnessLayout.PackagesDirectoryName);
         var packagesHeld = !_fileSystem.IsLink(packages) && _fileSystem.IsDirectoryOrUnlooked(packages)
-            && !_fileSystem.IsFileOrUnlooked(Path.Combine(packages, HarnessLayout.GitKeepFileName)) && _fileSystem.EnumerateNames(packages).Any();
+            && !_fileSystem.IsFileOrRaise(Path.Combine(packages, HarnessLayout.GitKeepFileName)) && _fileSystem.EnumerateNames(packages).Any();
 
         // The worktrees root and the orchestrators directory too, at the top of the tree. One kept on another disk
         // through a link is named and left: git keeps nothing behind a link, and a placeholder written through one
@@ -443,7 +443,7 @@ public sealed class InitService(
             actions.Add($"note    {unkept}");
         }
 
-        if (await TooDeepAsync(new HarnessContext(layout, config), cancellationToken).ConfigureAwait(false) is { } tooDeep)
+        if (await TooDeepAsync(new HarnessContext(layout, config), actions, cancellationToken).ConfigureAwait(false) is { } tooDeep)
         {
             actions.Add($"note    {tooDeep}");
         }
@@ -527,6 +527,9 @@ public sealed class InitService(
 
         var detection = _projectDetector.Detect(root, _platform.PlatformKey);
         var detected = detection.Projects;
+
+        // Looked at before anything is written: a look that fails ends init with no configuration of its own left behind, which the next one would keep.
+        var above = detected.Any(project => project.TestSettings is not null) && !_fileSystem.IsFileOrRaise(Path.Combine(root, UpwardLookups.GlobalJson));
         _configStore.Save(configFile, DefaultConfigFactory.Create(detected, _platform.PlatformKey, _platform.Processor));
 
         actions.Add(detected.Count == 0
@@ -540,8 +543,6 @@ public sealed class InitService(
         // and a machine that has no such file there chooses otherwise.
         foreach (var project in detected.Where(project => project.TestSettings is not null))
         {
-            var above = !_fileSystem.IsFileOrUnlooked(Path.Combine(root, UpwardLookups.GlobalJson));
-
             actions.Add(
                 $"note    dotnet test is seeded for {(project.TestingPlatform ? "Microsoft.Testing.Platform, which" : "VSTest, for no test.runner of Microsoft.Testing.Platform is in")} '{project.TestSettings}'"
                 + (project.TestingPlatform ? " names as test.runner" : string.Empty)
@@ -558,7 +559,7 @@ public sealed class InitService(
     /// init never warns of what would run, and what it says is what the refusal will. A workflow whose definition does not
     /// read, or that uses one init would have to fetch, is passed over: <c>validate-workflow</c> says what is wrong with it.
     /// </remarks>
-    private async Task<string?> TooDeepAsync(HarnessContext context, CancellationToken cancellationToken)
+    private async Task<string?> TooDeepAsync(HarnessContext context, List<string> actions, CancellationToken cancellationToken)
     {
         var settings = context.Config.Worktrees;
 
@@ -571,30 +572,22 @@ public sealed class InitService(
         var files = await _gitClient.ResolveCommitAsync(checkout, "HEAD", cancellationToken).ConfigureAwait(false) is { } head
             ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, checkout, head, cancellationToken).ConfigureAwait(false)
             : TreePathLengths.None;
+        var reserves = await PathReserves.ReadAsync(context, _gitClient, _fileSystem, _platform, line => actions.Add($"note    {line}"), cancellationToken).ConfigureAwait(false);
 
         foreach (var name in context.Config.Workflows ?? [])
         {
             if (DefinitionOf(context.Layout, name) is { } definition
-                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, files.Longest, files.Submodule) is { } why)
+                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, reserves, files.Longest, files.Submodule) is { } over)
             {
-                return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {why}";
+                return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {over.Why}";
             }
         }
 
         var shortest = WorktreeAddress.Plain("a").PathUnder(context.Layout.WorktreesDirectoryUnder(settings.Root));
 
-        PathBudgetResult Budget(int reserve) => _pathBudget.Check(
-            shortest,
-            Math.Max(files.Longest, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
-            settings.PathBudgetMargin,
-            settings.PathLimit);
-
-        var budget = Budget(settings.PathBudgetReserve);
-
-        return budget.IsWithinBudget
-            ? null
-            : "the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: "
-                + budget.Describe(shortest) + PathReserve.Mend(settings, budget, Budget);
+        return WorktreeRoom.TooLong(_pathBudget, context.Config, _platform.PlatformKey, shortest, files.Longest, reserves) is { } tooLong
+            ? $"the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: {tooLong}"
+            : null;
     }
 
     /// <summary>The definition of the workflow <paramref name="name"/> as the repository's files hold it, its local uses resolved; null where they do not say.</summary>

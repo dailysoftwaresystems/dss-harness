@@ -33,7 +33,7 @@ public sealed class AgentToolRegistryTests
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
                 (AgentTools.WebFetch, false), (AgentTools.WebDownload, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentTools.RequestTestTree, true), (AgentMeasureSupport.ToolName, true),
                 (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
-                (AgentProgramCalls.ToolName, true), (AgentProgramCalls.ListToolName, true), (AgentTools.SearchIssues, true), (AgentTools.ListSlices, true),
+                (AgentProgramCalls.ToolName, true), (AgentProgramCalls.ListToolName, true), (AgentTools.WaitCall, true), (AgentTools.SearchIssues, true), (AgentTools.ListSlices, true),
                 (AgentTools.NoteSlice, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true), (AgentTools.KeepStanding, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
@@ -115,7 +115,7 @@ public sealed class AgentToolRegistryTests
         const string Expected = """
             {"type":"object","additionalProperties":false,"required":["leg","cell"],"properties":{
             "leg":{"type":"string","description":"The leg to measure on, one this run's configuration declares; it is built as its configuration declares.","enum":["zeta","alpha"]},
-            "tests":{"type":"array","items":{"type":"string"},"description":"The tests to run, each exactly as list_tests gives it: a unit's name runs the unit, a test's name runs the unit that holds it. Absent or empty for every test of the leg."},
+            "tests":{"type":"array","items":{"type":"string"},"description":"The tests to run, each exactly as list_tests gives it: a unit's name runs the unit, a test's name that test alone where the leg's runner can be given one, else the unit that holds it. Absent or empty for every test of the leg."},
             "cell":{"type":"string","description":"The cell of the universe being measured. Where the tests show several, any one of them: this one run shows each."}}}
             """;
 
@@ -155,7 +155,7 @@ public sealed class AgentToolRegistryTests
         var every = new AgentToolOffer { Graph = CodebaseGraphTool.Operations(write: true, narrow: false), Measure = true };
 
         Assert.Equal(
-            [AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName],
+            [AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName, AgentTools.WaitCall],
             AgentTools.Offered(ground, every).Where(tool => tool.OfTheRun).Select(tool => tool.Name));
         Assert.DoesNotContain(AgentTools.Offered(ground, new AgentToolOffer()), tool => tool.OfTheRun);
         Assert.Equal(

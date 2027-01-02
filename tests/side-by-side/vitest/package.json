@@ -1,0 +1,7 @@
+{
+  "name": "side-by-side-vitest",
+  "private": true,
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

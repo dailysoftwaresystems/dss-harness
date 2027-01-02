@@ -355,13 +355,46 @@ public sealed class AgentCallRecordsTests : IDisposable
             Assert.Equal(string.Join('\n', masked), File.ReadAllText(blocked.File!));
             Assert.Equal(
                 [
-                    "{\"schema\":1}",
+                    "{\"schema\":2}",
                     $"{{\"head\":{starts[1]},\"body\":{starts[2]},\"next\":{starts[At("outside")]}}}",
                     $"{{\"head\":{starts[At("decl two")]},\"body\":{starts[At("decl two") + 1]},\"next\":{starts[At("decl alone")]}}}",
                     $"{{\"head\":{starts[At("decl three")]},\"body\":{starts[At("decl three") + 1]},\"next\":{length}}}",
                     $"{{\"digest\":\"{FileContentHash.Of(File.ReadAllBytes(blocked.File!))}\"}}",
                 ],
                 File.ReadAllLines(DssHarness.Core.Pages.TextBlocks.FileOf(blocked.File!)));
+        }
+
+        // A block inside another: the outer's lines before each inner one, its head among them, and those after it are blocks
+        // of the outer's head, and the inner's lines name both - so a page that begins anywhere knows what it is in.
+        var wide = new string('w', KeptResults.Room);
+
+        await using (var nested = records.Lines("nested"))
+        {
+            await nested.HeadAsync("file", token);
+            await nested.OuterLineAsync(" out", token);
+            await nested.InnerHeadAsync(" one", token);
+            await nested.BlockLineAsync("  in", token);
+            await nested.InnerHeadAsync(" two", token);
+            await nested.BlockLineAsync("  in", token);
+            await nested.OuterLineAsync(" out", token);
+            await nested.OuterLineAsync(" out", token);
+            await nested.HeadAsync("next", token);
+            await nested.InnerHeadAsync(" one", token);
+            await nested.BlockLineAsync(wide, token);
+            await nested.EndAsync();
+
+            Assert.Equal(
+                [
+                    "{\"schema\":2}",
+                    "{\"head\":0,\"body\":5,\"next\":15}",
+                    "{\"head\":10,\"body\":15,\"next\":20,\"over\":0}",
+                    "{\"head\":0,\"body\":20,\"next\":25}",
+                    "{\"head\":20,\"body\":25,\"next\":30,\"over\":0}",
+                    "{\"head\":0,\"body\":30,\"next\":40}",
+                    "{\"head\":40,\"body\":45,\"next\":50}",
+                    $"{{\"head\":45,\"body\":50,\"next\":{50 + wide.Length},\"over\":40}}",
+                ],
+                File.ReadAllLines(DssHarness.Core.Pages.TextBlocks.FileOf(nested.File!))[..^1]);
         }
 
         // One that fits a page is given whole: no file, and no blocks beside one.

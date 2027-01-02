@@ -28,6 +28,61 @@ public sealed class ExecutionIsolationTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
+    /// A leg's work runs without the secret-shaped names of the tool's environment, which a commit's or a push's hooks keep; a process started so has none of
+    /// them, but for one its own request sets.
+    /// </summary>
+    [Fact]
+    public async Task ALegsWork_RunsWithoutTheSecretShapedNames_ButForWhatItsRequestSets()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var host = new HomedPlatform(home.Path);
+        var isolation = new AgentIsolation(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())),
+            kit.Harness.GitClient,
+            kit.Harness.FileSystem,
+            host,
+            WindowsDouble.Disks(),
+            new HiddenGroundReader(kit.Harness.FileSystem, host, keys: null, _ => null),
+            own: () => new Dictionary<string, string> { ["PATH"] = "p", ["NPM_TOKEN"] = "t" });
+
+        using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        using var hooks = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false), kit.Main, Token);
+
+        Assert.Equal(["NPM_TOKEN"], leg.Withheld);
+        Assert.Empty(hooks.Withheld);
+
+        // A name this process holds on every system it runs on, so the child would inherit it.
+        var (name, shell) = OperatingSystem.IsWindows() ? ("OS", Path.Combine(Environment.SystemDirectory, "cmd.exe")) : ("HOME", "/bin/sh");
+        string[] said = OperatingSystem.IsWindows() ? ["/d", "/c", "if", "defined", name, "(echo", "it", "has)", "else", "(echo", "it", "has", "not)"] : ["-c", $"if [ -n \"${name}\" ]; then echo it has; else echo it has not; fi"];
+
+        Assert.Equal("it has", await SaidAsync([], null));
+        Assert.Equal("it has not", await SaidAsync([name], null));
+        Assert.Equal("it has not", await SaidAsync([name], null, isolated: false));
+        Assert.Equal("it has", await SaidAsync([name], "set"));
+
+        async Task<string> SaidAsync(IReadOnlyList<string> withheld, string? set, bool isolated = true)
+        {
+            var run = await RealIsolation.Runner().RunAsync(
+                new ProcessRequest
+                {
+                    FileName = shell,
+                    Arguments = said,
+                    WorkingDirectory = temp.Path,
+                    Isolation = isolated ? new ProcessIsolation(new PassThroughMechanism(), IsolationProfile.Nothing) : null,
+                    Withheld = withheld,
+                    Environment = set is null ? new Dictionary<string, string?>() : new Dictionary<string, string?> { [name] = set },
+                },
+                Token);
+
+            Assert.True(run.Succeeded, run.StandardError);
+            return run.StandardOutput.Trim();
+        }
+    }
+
+    /// <summary>
     /// A leg's work in its copy inside an agent's worktree is given, by its profile, the machine read-only: hidden every
     /// credential slot of the main checkout there is; written the copy it works in, the run's records, what else it writes
     /// beside them and the isolation's tool caches, with a temporary directory of its own; inside the copy - no repository

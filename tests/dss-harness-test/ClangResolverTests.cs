@@ -145,7 +145,7 @@ public sealed class ClangResolverTests
 
         var square = await OfAsync(tree, "square.cpp");
 
-        Assert.Equal(["2 inherits Shape -> cpp:Shape", "3 overrides area -> cpp:Shape.area()const"], Said(square));
+        Assert.Equal(["2 inherits Shape -> cpp:Shape", "2 measures Shape -> cpp:Shape", "3 overrides area -> cpp:Shape.area()const"], Said(square));
         Assert.Equal([("cpp:Shape.area()const", "cpp:Square.area()const", CodeEdgeKinds.Dispatches, 3)], square.Edges!.Select(edge => (edge.From, edge.To, edge.Kind, edge.Line)));
     }
 
@@ -196,7 +196,7 @@ public sealed class ClangResolverTests
     }
 
     /// <summary>
-    /// A source that takes in a C++20 module, by a macro too, is what the machine lacks to read, whichever way it says so, and every test that may use what changed runs: of a module's interface, of the file of its bodies, of a file of C beside them. A module's interface that takes in none is
+    /// A source that takes in a C++20 module no file is made of, by a macro too, is what the machine lacks to read, whichever way it says so, and every test that may use what changed runs: of a module's interface, of the file of its bodies, of a file of C beside them. A module's interface that takes in none is
     /// read, or lacked too where its own statement of the module is what clang refuses, as Apple's does and any does of an older C++; and a source broken by itself stays one clang refuses, though it names a value <c>module</c> or takes a module in under a condition that does not hold.
     /// </summary>
     [Fact]
@@ -204,17 +204,33 @@ public sealed class ClangResolverTests
     {
         using var tree = await TreeAsync(
             ("cart.cppm", "export module cart;\nexport int total();\nexport int first() { return 1; }\n"), ("cart.cpp", "module cart;\nint total() { return 1; }\n"), ("plain.c", "int plain(void) { return 1; }\n"),
-            ("uses.cpp", "import\n  cart;\nint main() { return total(); }\n"), ("vector.cpp", "import <vector>;\nint vector() { return 1; }\n"),
+            ("uses.cpp", "import cart;\nint main() { return total(); }\n"), ("split.cpp", "import\n  cart;\nint split() { return total(); }\n"), ("vector.cpp", "import <vector>;\nint vector() { return 1; }\n"),
             ("beside.cpp", "#define REGISTER(name)\nREGISTER(cart)\nimport cart;\nint beside() { return total(); }\n"), ("named.cpp", "#define SHOP(name) name\nimport SHOP(cart);\nint named() { return total(); }\n"),
             ("takes.hpp", "#define TAKES_CART \\\n  import cart\n"), ("macro.cpp", "#include \"takes.hpp\"\nTAKES_CART;\nint macro() { return total(); }\n"),
             ("bad.cpp", "#ifdef TAKES\nimport cart;\n#endif\n#define LOAD(module) load(module)\nint module = 1;\nint bad() { return missing(1) + LOAD(1); }\n"), ("brokencart.cppm", "export module broken;\nexport int broken() { return missing(1); }\n"),
             ("older.cppm", "export module older;\nexport int older() { return 1; }\n"), ("global.cppm", "module;\nint above();\nexport module global;\nexport int global() { return above(); }\n"));
 
-        Compiles(tree, "x", [.. new[] { "cart.cppm", "cart.cpp", "uses.cpp", "vector.cpp", "beside.cpp", "named.cpp", "macro.cpp", "bad.cpp", "brokencart.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++20"])), .. new[] { "older.cppm", "global.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++17"])), ("plain.c", [])]);
+        Compiles(tree, "x", [.. new[] { "cart.cppm", "cart.cpp", "uses.cpp", "split.cpp", "vector.cpp", "beside.cpp", "named.cpp", "macro.cpp", "bad.cpp", "brokencart.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++20"])), .. new[] { "older.cppm", "global.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++17"])), ("plain.c", [])]);
 
-        foreach (var file in (string[])["cart.cpp", "uses.cpp", "vector.cpp", "beside.cpp", "named.cpp", "macro.cpp"])
+        // Of one its file names a file of the module is made, where the clang has a program that does; of what a macro names, and of a header, none.
+        var makes = File.Exists((await ClangReadersTests.ClangAsync()).Program) && !OperatingSystem.IsMacOS();
+
+        foreach (var file in (string[])["cart.cpp", "uses.cpp", "beside.cpp"])
         {
-            Assert.EndsWith("; it takes in a C++20 module, which this tool does not read yet", (await OfAsync(tree, file)).Lack?.Why, StringComparison.Ordinal);
+            var why = (await OfAsync(tree, file)).Lack?.Why;
+
+            Assert.True(makes ? why is null : why?.Contains("; the C++20 module 'cart' could not be made: ", StringComparison.Ordinal) == true, $"{file}: {why}");
+        }
+
+        const string OfNone = " by words a macro or a header of it writes, or a header as one, and this tool makes none of those";
+
+        // A clang of a newer C++ takes the words of an import on one line alone; one that makes no module reads neither.
+        var split = (await OfAsync(tree, "split.cpp")).Lack?.Why;
+        Assert.True(split is null || (makes ? !split.Contains("C++20 module", StringComparison.Ordinal) : split.Contains("; the C++20 module 'cart' could not be made: ", StringComparison.Ordinal)), split);
+
+        foreach (var file in (string[])["vector.cpp", "named.cpp", "macro.cpp"])
+        {
+            Assert.EndsWith(OfNone, (await OfAsync(tree, file)).Lack?.Why, StringComparison.Ordinal);
         }
 
         // Read as an older C++ no clang knows a module, and Apple's knows none of C++20 either.
@@ -989,13 +1005,13 @@ public sealed class ClangResolverTests
     }
 
     /// <summary>Each step between two declarations <paramref name="before"/> says there was and is no more.</summary>
-    private static IEnumerable<string> Steps(GraphBefore before)
+    internal static IEnumerable<string> Steps(GraphBefore before)
         => before.Steps.SelectMany(from => from.Value.Select(step => $"{from.Key[(from.Key.IndexOf(' ') + 1)..]} -> {step.To[(step.To.IndexOf(' ') + 1)..]}"));
 
     private static string PathIn(CodebaseGraphTree tree, string path) => Path.Combine([tree.Tree, .. path.Split('/')]);
 
     /// <summary>What <paramref name="path"/> held in the last commit, and what it holds now.</summary>
-    private static async Task<CodeFileSides> SideAsync(CodebaseGraphTree tree, string path)
+    internal static async Task<CodeFileSides> SideAsync(CodebaseGraphTree tree, string path)
     {
         var now = Path.Combine(tree.Tree, path);
         return new(
@@ -1875,13 +1891,16 @@ public sealed class ClangResolverTests
 
     /// <summary>
     /// An agent's C++ files are read inside this machine's own isolation, by the machine's own clang, and bound just as a
-    /// person's own copy of them is with none held: run for real where a mechanism proves itself.
+    /// person's own copy of them is with none held: run for real where a mechanism proves itself. So is a C++20 module's file made there, by clang's own program, and read by who takes the module in.
     /// </summary>
-    [Fact]
-    public async Task InsideTheSystemsOwnIsolation_CppFiles_AreBoundAsOutsideIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InsideTheSystemsOwnIsolation_CppFiles_AreBoundAsOutsideIt(bool module)
     {
         var token = TestContext.Current.CancellationToken;
         var clang = await ClangReadersTests.ClangAsync();
+        Assert.SkipWhen(module && (OperatingSystem.IsMacOS() || !File.Exists(clang.Program)), $"This machine has no clang that makes a module's file beside its library: '{clang.Program}'.");
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var kit = await OrchestrationKit.PrepareAsync(temp);
@@ -1904,7 +1923,14 @@ public sealed class ClangResolverTests
             Directory.CreateDirectory(Path.Combine(worktree, "build", "x"));
             await File.WriteAllTextAsync(Path.Combine(worktree, "shape.h"), Header, token);
             await File.WriteAllTextAsync(Path.Combine(worktree, "main.cpp"), "#include \"shape.h\"\nint use(const Shape& s) { return s.twice(2) + other::helper(1); }\n", token);
-            await File.WriteAllTextAsync(Path.Combine(worktree, "build", "x", "compile_commands.json"), ClangTrees.CompilesOf(worktree, ("main.cpp", [])), token);
+            await File.WriteAllTextAsync(Path.Combine(worktree, "build", "x", "compile_commands.json"), module ? ClangTrees.CompilesOf(worktree, ("cart.cppm", ["-std=c++20"]), ("main.cpp", ["-std=c++20"])) : ClangTrees.CompilesOf(worktree, ("main.cpp", [])), token);
+
+            if (module)
+            {
+                await File.WriteAllTextAsync(Path.Combine(worktree, "cart.cppm"), "export module cart;\nexport inline int total() { return 1; }\n", token);
+                await File.WriteAllTextAsync(Path.Combine(worktree, "main.cpp"), "import cart;\nint use() { return total(); }\n", token);
+            }
+
             var began = System.Diagnostics.Stopwatch.GetTimestamp();
             await graphs.SyncAsync(request with { Worktree = new CodebaseGraphWorktree(agent, worktree), AgentsWork = work }, token);
             TestContext.Current.TestOutputHelper?.WriteLine($"isolation measured: {(work is null ? "outside" : "inside")}: {System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds:F2} s");
@@ -1916,8 +1942,8 @@ public sealed class ClangResolverTests
             bound[agent] = string.Join('\n', Said(extract));
         }
 
-        Assert.Equal("2 calls helper -> cpp:other.helper(int)\n2 calls twice -> cpp:Shape.twice(int)const\n2 references Shape -> cpp:Shape", bound["a1"]);
+        Assert.Equal(module ? "2 calls total -> cpp:total()" : "2 calls helper -> cpp:other.helper(int)\n2 calls twice -> cpp:Shape.twice(int)const\n2 references Shape -> cpp:Shape", bound["a1"]);
         Assert.Equal(bound["a1"], bound["a2"]);
-        Assert.Equal([["main.cpp"], ["main.cpp"]], _asked);
+        Assert.Equal(module ? [["cart.cppm"], ["main.cpp"], ["cart.cppm"], ["main.cpp"]] : [["main.cpp"], ["main.cpp"]], _asked);
     }
 }

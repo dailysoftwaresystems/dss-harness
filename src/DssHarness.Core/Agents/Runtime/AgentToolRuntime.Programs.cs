@@ -33,7 +33,7 @@ public sealed partial class AgentToolRuntime
     {
         var call = AgentProgramCalls.Read(input);
         await using var lines = _records.Lines(callId);
-        var ran = await OneProgramAsync(AgentProgramCalls.ToolName, call, AgentCallRecords.PhaseLogFile(_run.StepDirectory, callId), lines, head: null, cancellationToken).ConfigureAwait(false);
+        var ran = await OneProgramAsync(callId, AgentProgramCalls.ToolName, call, AgentCallRecords.PhaseLogFile(_run.StepDirectory, callId), lines, head: null, cancellationToken).ConfigureAwait(false);
 
         return ran.Denied is { } denied ? Answer.Refused(ran.Subject!, denied)
             : !ran.Ran ? Answer.NotRun(ran.Said)
@@ -69,6 +69,7 @@ public sealed partial class AgentToolRuntime
             }
 
             var ran = await OneProgramAsync(
+                callId,
                 AgentProgramCalls.ListToolName,
                 call,
                 Path.ChangeExtension(log, $".{(index + 1).ToString(CultureInfo.InvariantCulture)}{AgentCallRecords.PhaseLogExtension}"),
@@ -124,15 +125,17 @@ public sealed partial class AgentToolRuntime
     /// work, which <c>required</c> refuses without; the machine's slot where the program is heavy; the main tree's lock for a
     /// side-task, taken once the slot is held; and the program, whose output is written where the call says once it has ended.
     /// </summary>
+    /// <param name="callId">The call's id, by which it is told of while it goes on.</param>
     /// <param name="tool">The tool called, which what follows its writes is said by.</param>
     /// <param name="call">The program.</param>
     /// <param name="log">The log its output is streamed to.</param>
     /// <param name="lines">The answer's lines, which take the output where the call names no file.</param>
     /// <param name="head">What heads the output among the answer's lines, where the call runs several; null for one.</param>
     /// <param name="cancellationToken">The hard stop.</param>
-    private async Task<ProgramRan> OneProgramAsync(string tool, AgentProgramCall call, string log, ResultLines lines, string? head, CancellationToken cancellationToken)
+    private async Task<ProgramRan> OneProgramAsync(string callId, string tool, AgentProgramCall call, string log, ResultLines lines, string? head, CancellationToken cancellationToken)
     {
         var programs = _run.Legs!.Programs!;
+        var going = _goingOn.GetValueOrDefault(callId);
         var line = string.Join(' ', [call.Program, .. call.Arguments, .. new[] { call.Out, call.Directory }.OfType<string>()]);
 
         // The command line reaches the machine's process list and the program's log, and nothing secret does.
@@ -335,6 +338,8 @@ public sealed partial class AgentToolRuntime
                         Mask = _run.Mask,
                         Contained = true,
                         Isolation = held.ForProcess,
+                        EndAsked = going?.EndAsked.Token ?? CancellationToken.None,
+                        OnLine = _ => going?.Wrote = _host.Clock.GetTimestamp(),
                         SessionRecord = _host.Sessions.For(_run.StepDirectory),
                         ProcessSlot = reads.Slotted is not null && programs.TakeSlot is { } take ? token => take(directory, reads.Why, Waited, token) : null,
 
@@ -350,6 +355,7 @@ public sealed partial class AgentToolRuntime
                                 await _events.EmitAsync(new Notice(_run.Mask.Redact($"'{call.Program}': {earlier}")) { SaysLeft = true }).ConfigureAwait(false);
                             }
 
+                            going?.Starts(_host.Clock.GetTimestamp());
                             began = true;
                         },
                     },
@@ -403,7 +409,9 @@ public sealed partial class AgentToolRuntime
             var righted = beyond is null ? null : await beyond.PutBackAsync().ConfigureAwait(false);
             var ok = made is null && result.Stopped == PhaseStop.None && result.ExitCode == 0;
             var ended = result.Stopped == PhaseStop.Silence
-                ? $"stopped, for it printed nothing for {result.StallSeconds.ToString(CultureInfo.InvariantCulture)} s"
+                ? NotByItself(going, $"stopped, for it printed nothing for {result.StallSeconds.ToString(CultureInfo.InvariantCulture)} s", result.Duration, saysHowLong: false)
+                : result.Stopped == PhaseStop.Asked ? NotByItself(going, $"ended as you asked, {LedgerReport.FormatDuration(result.Duration)} in", result.Duration, saysHowLong: true)
+                : ChildEnd.Killed(result.ExitCode) ? NotByItself(going, $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}: as something outside a program ends one", result.Duration, saysHowLong: false)
                 : $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
 
             var printed = await PrintedAsync(result, output, lines, head, cancellationToken).ConfigureAwait(false);
@@ -578,7 +586,7 @@ public sealed partial class AgentToolRuntime
     /// </summary>
     private async Task IsolationSaidAsync(ExecutionIsolation held)
     {
-        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LinkedWorktrees).Concat(held.HiddenOnADrive).Concat(held.UnreadiedSdks))
+        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LinkedWorktrees).Concat(held.HiddenOnADrive).Concat(held.UnreadiedSdks).Concat(held.UnlaidPackages))
         {
             if (_isolationSaid.Add(said))
             {

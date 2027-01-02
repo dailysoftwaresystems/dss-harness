@@ -221,6 +221,12 @@ public sealed record AgentPolicyGround(
     public IReadOnlyList<string> MendedSubmodules { get; init; } = [];
 
     /// <summary>
+    /// The person's own tree the agent writes, where it writes one: a side-task's main checkout. A directory in it that holds a
+    /// <c>.git</c> of its own is written only where the person lets it. Null for an agent that works in a tree made for it.
+    /// </summary>
+    public AgentPersonsTree? PersonsTree { get; init; }
+
+    /// <summary>
     /// The credential slots of the trees the agent touches beside the main checkout's (<see cref="SlotDirectories"/>), its
     /// worktree's: no file tool reads or writes one, for what an agent put there would be taken for a key. Apart from the
     /// main checkout's, which are the ones the keys are read from and an isolation hides: a worktree's hold git's own
@@ -293,3 +299,12 @@ public sealed record AgentPolicyGround(
             ? throw new ArgumentException($"{name} is given empty, which would read as no list: null where it narrows nothing, else the entries it allows", name)
             : list;
 }
+
+/// <summary>A person's own tree an agent writes, and the checkouts in it that are the agent's to edit too.</summary>
+/// <param name="Root">The tree, whole.</param>
+/// <param name="Editable">
+/// The directories of the submodules it records, and of each checkout the person named for the agent, from the root with
+/// forward separators. Any other directory that holds a <c>.git</c> of its own - another repository, another worktree - is
+/// not the tree's, and nothing below it is written.
+/// </param>
+public sealed record AgentPersonsTree(string Root, IReadOnlyList<string> Editable);

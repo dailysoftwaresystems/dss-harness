@@ -23,6 +23,9 @@ public enum PhaseStop
 
     /// <summary>The wall-clock bound its request declared: the child ran past it and was stopped.</summary>
     WallClock,
+
+    /// <summary>None of its bounds: whoever asked for the phase asked for its end while it ran (<see cref="PhaseRequest.EndAsked"/>).</summary>
+    Asked,
 }
 
 /// <summary>
@@ -119,6 +122,7 @@ public sealed record PhaseResult(
             // silence bound beside it was not hung, and is not said to be.
             PhaseStop.Silence => $"{Phase} hung: no output for {StallSeconds}s",
             PhaseStop.WallClock => $"{Phase} passed its own wall-clock bound and was stopped",
+            PhaseStop.Asked => $"{Phase} was ended as it was asked to be",
             _ => null,
         };
 

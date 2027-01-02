@@ -1480,8 +1480,8 @@ public sealed partial class TestServiceTests
     /// A stop that comes as a kept file's put in place waits on another program holding its place in the evidence directory
     /// ends that wait - the keep's stop handed to the write - and names the file it left, as a stop that comes within its
     /// copy does: never a keep that waits for as long as the holder holds, nor the file kept over the stop. The file held
-    /// stays as it was, and no part-copy is left. Driven from the wait being told, the holder let go at the third
-    /// (<see cref="PhysicalFileSystemTests.LetGoAtTheThird"/>), so no wait is waited out for ever. Red where the keep hands
+    /// stays as it was, and no part-copy is left. Driven from the wait being told, the holder let go at the second
+    /// (<see cref="PhysicalFileSystemTests.LetGoAtTheSecond"/>), so no wait is waited out for ever. Red where the keep hands
     /// the write no stop (KeptOnFailure.KeepAsync).
     /// </summary>
     [Fact]
@@ -1503,7 +1503,7 @@ public sealed partial class TestServiceTests
             var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
             {
                 told.Add(wait.Line());
-                PhysicalFileSystemTests.LetGoAtTheThird(told.Count, stop, [holder]);
+                PhysicalFileSystemTests.LetGoAtTheSecond(told.Count, stop, [holder]);
             });
 
             kept = await Keep(files, temp, ["a.log"], capBytes: 1024, stop.Token);
@@ -2042,6 +2042,33 @@ public sealed partial class TestServiceTests
         Assert.Equal(LegVerdict.Passed, result.Verdict.Verdict);
         Assert.Equal(expected, result.Command.Arguments.TakeLast(expected.Length));
         Assert.DoesNotContain("git-state", result.Command.Arguments.SkipLast(expected.Length));
+    }
+
+    /// <summary>
+    /// A leg that runs inside an isolation leaves out the tests that start one of their own, which the system makes none of there, and names them as not run in its
+    /// entry and on its line, though it passed; a leg that runs in none runs them, and says nothing of them. Red where they are left out unsaid, or run inside.
+    /// </summary>
+    [Theory]
+    [InlineData(true, new[] { "-LE", "slow", "-LE", "contains" }, new[] { "what ownIsolation names 'contains' (its runner's tests cannot be listed)" })]
+    [InlineData(false, new[] { "-LE", "slow" }, new string[0])]
+    public async Task ALegInsideAnIsolation_LeavesOutTheTestsThatStartOne_AndNamesThemAsNotRun(bool isolated, string[] expected, string[] notRun)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+        var request = Request(temp, Child("All 1 tests passed"), excludeArg: "-LE", ownIsolation: ["contains"]) with { Excludes = ["slow"] };
+        using var held = isolated ? PhaseIsolation.Enter(new ProcessIsolation(new PassThroughMechanism(), IsolationProfile.Nothing), WindowsDouble.Disks()) : null;
+
+        var result = await Service(factory).RunAsync(Config(), request, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Verdict.Verdict == LegVerdict.Passed, result.Verdict.Detail);
+        Assert.Equal(expected, result.Command.Arguments.TakeLast(expected.Length));
+        Assert.Equal(notRun, result.Entry.NotRunIsolated);
+        var report = LedgerReport.From([result.Entry], durationWarningFactor: 0);
+        Assert.Equal(notRun, Assert.Single(report.Lines).NotRunIsolated);
+        Assert.Equal(
+            isolated,
+            string.Join('\n', report.Render()).Contains("not run, so not proved here, for each needs an isolation of its own and this leg ran inside one: what ownIsolation names 'contains'", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -4396,6 +4423,7 @@ public sealed partial class TestServiceTests
         TestInvocation? windows = null,
         string? labelArg = null,
         List<string>? remoteExcludes = null,
+        List<string>? ownIsolation = null,
         List<string>? keepOnFailure = null,
         long? keepOnFailureCapBytes = null,
         List<string>? results = null)
@@ -4412,6 +4440,7 @@ public sealed partial class TestServiceTests
             ExcludeArg = excludeArg,
             LabelArg = labelArg,
             RemoteExcludes = remoteExcludes,
+            OwnIsolation = ownIsolation,
             KeepOnFailure = keepOnFailure,
             KeepOnFailureCapBytes = keepOnFailureCapBytes,
             Results = results,

@@ -161,5 +161,52 @@ public sealed class AgentCallLogTests : IDisposable
             file => Assert.DoesNotContain("\"cites\"", AgentEnvelope.Schema(new AgentOutput("o", WorkflowTemplates.TextOf(file)!)), StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// An answer that cites a call its work never made, sent back for it and given again, ends the run as one that does not read, naming the citation,
+    /// where no step after it judges the member it stands in: nobody else would refuse it. One a check judges is that check's, and is
+    /// taken as given. What is sent back says which of the two it is: an empty output is the way out of what a check judges, never of the other. Red where either is taken as given.
+    /// </summary>
+    /// <param name="judged">Whether a check after the answer reads the member.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACitationOfNoCall_GivenAgain_EndsTheRunInvalid_SaveWhereACheckJudgesIt(bool judged)
+    {
+        var log = Log("one");
+        log.Take("a", "search_files", """{"pattern":"x"}""", "none", ok: true, Token);
+        const string Schema = """{"type":"object","additionalProperties":false,"required":["evidence","kept"],"properties":{"evidence":{"type":"array","items":{"type":"integer","cites":"call"}},"kept":{"type":"array","items":{"type":"integer","cites":"call"}}}}""";
+        var gate = new StructuredOutputGate(new AgentOutput("o", Schema) { Calls = log, JudgedAfter = (_, member) => judged && member == "evidence" }, new Masking());
+        var sentBack = new List<string>();
+
+        Task<AgentRunResult?> Given() => gate.CheckedAsync(Envelopes.Of(JsonNode.Parse("""{"evidence":[1,9],"kept":[1]}""")!), "t", new Quiet(), said =>
+        {
+            sentBack.Add(said);
+            return Task.CompletedTask;
+        });
+
+        Assert.Null(await Given());
+        const string Wrong = "$.output.evidence[1]: 9 is the number of no call of this work";
+        const string Give = "Give $.output.evidence[1] the number of a call of your work that its schema takes, or give the member that holds it again without it: where one stands as it does now, your answer ends as one that does not read, an empty output too.";
+        const string WayOut = " cannot be put right in your answer, answer with an empty output, {}, and say why in your notes: the check then records what is still wrong.";
+        Assert.Contains(Wrong, Assert.Single(sentBack), StringComparison.Ordinal);
+        Assert.EndsWith(judged ? $" Where one{WayOut}" : Give, sentBack[0], StringComparison.Ordinal);
+        Assert.Equal(judged, !sentBack[0].Contains(Give, StringComparison.Ordinal));
+        Assert.EndsWith($" {Give} Where any other{WayOut}", StructuredOutputGate.Correction([Wrong, "$.output.kept: is short"], cited: [Wrong]), StringComparison.Ordinal);
+
+        var ended = (await Given())!;
+        Assert.Single(sentBack);
+        Assert.Equal(
+            judged
+                ? (AgentRunStatus.Completed, null)
+                : (AgentRunStatus.InvalidOutput, "the answer, sent back for it, still cites what its work never did: $.output.evidence[1]: 9 is the number of no call of this work"),
+            (ended.Status, ended.Error));
+        Assert.Equal(judged, ended.StructuredOutput is not null);
+    }
+
+    private sealed class Quiet : IAgentEventSink
+    {
+        public ValueTask EmitAsync(AgentEvent happened) => ValueTask.CompletedTask;
+    }
+
     private AgentCallLog Log(string step) => new(_harness.FileSystem, _temp.Path, step, TimeProvider.System);
 }

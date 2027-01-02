@@ -261,8 +261,8 @@ public sealed class CMakeToolchainReaderTests
     /// Each program CMake's build makes, whole, with the files it is compiled from, as CMake 4.3.2 answers of Ninja
     /// Multi-Config: its own sources, and once those of an object library whose objects are among them, by the path the
     /// library makes each by - never a static library's, nor what a target that makes no program is made of. The
-    /// configuration asked for is the one told, whatever case it is spelled in; where none is, or one that is not there,
-    /// each is. Where CMake answered nothing, why says what would tell.
+    /// configuration asked for is the one told, whatever case it is spelled in; where none is, the one that is built there,
+    /// as the cache says it; and where that says none, or one that is not there is asked for, each is. Where CMake answered nothing, why says what would tell.
     /// </summary>
     [Fact]
     public void Programs_AreToldWithTheFilesEachIsCompiledFrom()
@@ -304,6 +304,66 @@ public sealed class CMakeToolchainReaderTests
         foreach (var each in new[] { null, "RelWithDebInfo" })
         {
             Assert.Equal([Path.Combine(build, "Debug", "t1.exe"), Path.Combine(build, "Release", "t1.exe")], Reader().Programs(build, each).Made.Select(one => one.File));
+        }
+
+        // What is built there: what the harness's build was told, or else what build.ninja includes the steps of; never what a project set in the cache for itself.
+        const string Several = "CMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\nCMAKE_BUILD_TYPE:STRING=Debug\nCMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n";
+        const string Studio = "CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026\nCMAKE_BUILD_TYPE:STRING=Debug\n";
+        string[] both = ["Debug", "Release"];
+
+        // A command of the project's own makes a file of each configuration, and one that is the same for both.
+        Directory.CreateDirectory(Path.Combine(build, "CMakeFiles"));
+        File.WriteAllText(Path.Combine(build, "CMakeFiles", "TargetDirectories.txt"), $"{build.Replace('\\', '/')}/CMakeFiles/gen.dir\n");
+        File.WriteAllText(
+            Path.Combine(build, "gen.vcxproj"),
+            $"<Project><ItemGroup><CustomBuild Include=\"gen.rule\">{string.Concat(both.Select(name => $"<Outputs Condition=\"'$(Configuration)|$(Platform)'=='{name}|x64'\">{Path.Combine(build, name, "gen.txt")};{Path.Combine(build, "Debug", "same.txt")}</Outputs>"))}</CustomBuild>"
+                + $"<CustomBuild Include=\"one.rule\"><Outputs Condition=\"'$(Configuration)|$(Platform)'=='Debug|x64'\">{Path.Combine(build, "Debug", "one.txt")}</Outputs></CustomBuild></ItemGroup></Project>");
+
+        foreach (var (cache, told, included, built) in new (string, string?, string?, string[])[]
+        {
+            (Studio, "Release", null, ["Release"]), (Studio, null, null, both), (Several, null, "Release", ["Release"]), (Several, "Debug", "Release", ["Debug"]), (Several, null, null, both),
+        })
+        {
+            File.WriteAllText(Path.Combine(build, BuildDirectoryGuard.CMakeCacheFileName), cache);
+            File.WriteAllText(Path.Combine(build, BuildRecord.FileName), new BuildRecord(null, "v", null, new Dictionary<string, string>(), new Dictionary<string, DateTime>()) { Configuration = told }.Write());
+            File.WriteAllText(Path.Combine(build, "build.ninja"), $"# made\n\n{(included is null ? string.Empty : $"include CMakeFiles/impl-{included}.ninja\n")}\nbuild test: phony\n");
+
+            // Ninja Multi-Config alone writes one for each configuration.
+            foreach (var name in both)
+            {
+                File.Delete(Path.Combine(build, $"build-{name}.ninja"));
+
+                if (cache == Several)
+                {
+                    File.WriteAllText(Path.Combine(build, $"build-{name}.ninja"), $"rule run\n  command = tool\nbuild {name}/gen.txt Debug/same.txt: run\n{(name == "Debug" ? "build Debug/one.txt: run\n" : string.Empty)}build of_{name}: phony {name}/gen.txt\n");
+                }
+            }
+
+            Assert.Equal(built.Select(name => Path.Combine(build, name, "t1.exe")), Reader().Programs(build, null).Made.Select(one => one.File));
+            var isNinjas = cache == Several && built.Length == 1;
+            Assert.Equal(isNinjas ? ["-f", $"build-{built[0]}.ninja"] : [], NinjaManifest.Given(new HarnessFactory().FileSystem, build));
+            Assert.Equal(isNinjas, NinjaManifest.Read(new HarnessFactory().FileSystem, build, PlatformId.Windows).EdgeFor($"of_{built[0]}") is not null);
+
+            // Of what is declared, and of what ctest is told, only what CMake says is another configuration's alone.
+            string At(string path) => Path.Combine([build, .. path.Split('/')]);
+            var (own, others) = Reader().OfAnother(build, [At("Debug/t1.exe"), At("Release/t1.exe"), At("Debug/gen.txt"), At("Release/gen.txt"), At("Debug/same.txt"), At("Debug/one.txt"), At("deps/Debug/z.dll"), At("app.exe")]);
+            var another = built is [var one] ? both.Single(name => name != one) : null;
+
+            Assert.Equal(another is null ? null : built[0], own);
+            Assert.Equal(another is null ? [] : [new(At($"{another}/t1.exe"), another), new(At($"{another}/gen.txt"), another), .. another == "Debug" ? new KeyValuePair<string, string>[] { new(At("Debug/one.txt"), another) } : []], others);
+
+            // Where a generator's files are not read, what the targets say is told all the same.
+            if (another is not null)
+            {
+                var projects = File.ReadAllText(Path.Combine(build, "gen.vcxproj"));
+                File.Delete(Path.Combine(build, $"build-{another}.ninja"));
+                File.WriteAllText(Path.Combine(build, "gen.vcxproj"), "<Project>");
+                Assert.Equal([new(At($"{another}/t1.exe"), another)], Reader().OfAnother(build, [At($"{another}/t1.exe"), At($"{another}/gen.txt")]).Files);
+                File.WriteAllText(Path.Combine(build, "gen.vcxproj"), projects);
+            }
+            Assert.Equal(another is not null, Reader().TestsOfAnother(build, another?.ToUpperInvariant() ?? "Debug")?.Contains($"is of '{built[0]}', so what it tested is another build's; write '-C', '{{buildType}}'", StringComparison.Ordinal) == true);
+            Assert.Null(Reader().TestsOfAnother(build, built[0].ToLowerInvariant()));
+            Assert.Null(Reader().TestsOfAnother(build, "Nightly"));
         }
 
         // A library the program's link does not name is the build's, and not the program's.

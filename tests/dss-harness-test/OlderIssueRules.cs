@@ -93,6 +93,7 @@ internal sealed class OlderIssueRules(int seed)
     public void See(FlowCoordinator run, bool stopping)
     {
         _now++;
+        AsAPersonSaidInstead(run);
 
         foreach (var triage in TriagesOf(run))
         {
@@ -139,6 +140,26 @@ internal sealed class OlderIssueRules(int seed)
             Hold(_beside[id] < 4, $"a person is asked by {id} of what {of} found, which {fix.Spelling}, for {fix.RaisedBy?.Spelling}, fixes or fixed, and goes on being asked");
         }
     }
+
+    /// <summary>
+    /// Has each triage that failed, and whose issue a person had fixed by a solution of their own, say that in the place of what its agent answered, if
+    /// it answered at all: its issue is to be fixed, and is no more one that shares another's cause. A repeat of an issue whose fix did
+    /// not hold is that issue still.
+    /// </summary>
+    private void AsAPersonSaidInstead(FlowCoordinator run)
+    {
+        foreach (var asked in run.Questions.Where(asked => asked.Kind == "failure" && asked.Given.LastOrDefault(given => given.ReplacedAt is null) is { Answer: "fix" }))
+        {
+            if (run.Instances.Values.FirstOrDefault(step => step.Id == asked.Instance) is { Step.Name: "triage", Issue: { } issue, State: FlowInstanceState.Done } triage && _instead.Add(asked.Id))
+            {
+                var said = _said.GetValueOrDefault(triage.Spelling);
+                _said[triage.Spelling] = new(issue.Title, issue.Blocks, "fix", null, said?.Course == "join" ? null : said?.Named, said?.Urgent ?? issue.Blocks);
+            }
+        }
+    }
+
+    /// <summary>The questions of a triage's failure that a person was seen to answer with a solution of their own (<see cref="AsAPersonSaidInstead"/>).</summary>
+    private readonly HashSet<string> _instead = new(StringComparer.Ordinal);
 
     /// <summary>Whether what a question was withdrawn for is so: the issue is sent to be fixed, or decided, or asked of a person by another.</summary>
     private void WithdrawnForWhatIsSo(FlowCoordinator run, FlowQuestion asked)
@@ -488,7 +509,7 @@ internal sealed class OlderIssueRules(int seed)
         }
 
         // The last triage of each says what became of it, whether its wait was cut among that: one it took the place of says nothing more.
-        foreach (var triage in TriagesOf(run).Where(triage => triage.RaisedBy == step && triage.Issue!.Blocks).GroupBy(triage => triage.Issue!.Title).Select(same => same.Last()).Where(triage => !FlowCoordinator.WaitIsCut(triage)))
+        foreach (var triage in TriagesOf(run).Where(triage => triage.RaisedBy == step && triage.Issue!.Blocks).GroupBy(triage => triage.Issue!.Title).Select(same => same.Last()).Where(triage => !FlowCoordinator.WaitIsCut(triage) && !triage.ItsWaitIsLetGo))
         {
             if (!WasDecided(triage) && IsOpen(run, triage, []))
             {

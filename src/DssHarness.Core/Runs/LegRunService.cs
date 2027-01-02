@@ -14,6 +14,7 @@ using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.SetUps;
+using DssHarness.Core.Space;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Tools;
@@ -135,7 +136,7 @@ public sealed record LegRunRequest(
     /// however its work then ends. Its units the command gives it as it gives every leg its filter. <see langword="null"/>
     /// where the command runs no work items together.
     /// </summary>
-    public Func<PlacedLeg, Testing.Affected.AffectedTogether>? Together { get; init; }
+    public Func<PlacedLeg, Testing.Affected.AffectedTogether?>? Together { get; init; }
 
     /// <summary>
     /// What reads the notes one dispatched leg's host writes while it runs - each whole note, its kind and its text - or
@@ -171,6 +172,15 @@ public sealed record LegRunRequest(
     /// once, naming the holder.
     /// </summary>
     public bool WaitsForLocks { get; init; }
+
+    /// <summary>
+    /// Whether the run, once it is stopped, brings back what its legs left on their hosts before it answers
+    /// (<see cref="LeftOnHosts"/>). That lasts as long as a host takes to end its run, so only who may wait for it says so: a
+    /// command line, which a second interrupt ends. Where nobody does, no host is asked and the answer names the command that
+    /// asks them: a step of an orchestrator run is waited for no longer than <see cref="PointOfNoReturn.SafePauseDrain"/> once
+    /// it is stopped, and one still asking by then would be recorded as a runner that did not end.
+    /// </summary>
+    public bool BringsLeftBack { get; init; }
 
     /// <summary>
     /// What work of the command each leg runs, where the command alone does not tell it: what the history of a leg's memory is
@@ -434,6 +444,12 @@ public sealed record UnitAdmission(string Unit, RoomNeed? Room = null, bool Sett
     /// </summary>
     public DispatchClassName Class { get; init; } = DispatchClassName.Heavy;
 
+    /// <summary>
+    /// What the memory it takes is kept as among its leg's units, where it is counted by itself and is one of several alike (<see cref="AdmissionRequest.CountedAs"/>): a sweep's
+    /// arms, and its workers; <see langword="null"/> where it is counted with its leg.
+    /// </summary>
+    public string? CountedAs { get; init; }
+
     /// <summary>Whether it waits for a slot (<see cref="AdmissionRequest.Waits"/>).</summary>
     public bool Waits { get; init; } = true;
 
@@ -587,12 +603,16 @@ public sealed class LegRunService(
     IWindowsPlaces windows,
     IHarnessOutput output,
     RunStops stops,
+    RunStates states,
+    LeftOnHosts leftOnHosts,
     MachineSettingsFile machineSettings,
     CommandOrigin? origin = null,
     LegSetUps? setUps = null,
     HostNotes? notes = null,
     HostAsks? asks = null,
     TimeProvider? clock = null,
+    UnusedVariants? unused = null,
+    HostVariantRecord? sent = null,
     IProcessContext? process = null)
 {
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
@@ -627,7 +647,7 @@ public sealed class LegRunService(
     /// The other trees' idle builds a leg short of room removes, where its machine says so: one leg at a time on a
     /// filesystem, as the machine's heavy-leg records the admission reads hold it.
     /// </summary>
-    private readonly IdleBuilds _idleBuilds = new(runLock, fileSystem, admission.Records, TimeProvider.System);
+    private readonly IdleBuilds _idleBuilds = new(runLock, fileSystem, admission.Records, TimeProvider.System, new Space.RepositoryLoss(gitClient, fileSystem, platform, output));
 
     /// <summary>Who the command runs for: on a host, the run of the machine that asked, which its legs' slots are recorded under.</summary>
     private readonly CommandOrigin _origin = origin ?? CommandOrigin.Typed;
@@ -644,8 +664,20 @@ public sealed class LegRunService(
     /// <summary>The stop another process asks of a run (<c>stop-run</c>), which the run looks for while it owns its directory.</summary>
     private readonly RunStops _stops = stops;
 
+    /// <summary>Reads how far the legs a stop left had come, from the records they left.</summary>
+    private readonly RunStates _states = states;
+
+    /// <summary>Brings back what they left on the hosts that ran them.</summary>
+    private readonly LeftOnHosts _leftOnHosts = leftOnHosts;
+
     /// <summary>Times the waits between the tries a stage on a host lost under it is given (<see cref="HostOutages.StageAsync{T}"/>).</summary>
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    /// <summary>Takes away what variants no leg names any more left in the trees and on the hosts a run reached; <see langword="null"/> where nothing does.</summary>
+    private readonly UnusedVariants? _unused = unused;
+
+    /// <summary>Keeps which variants are built on which host; <see langword="null"/> where nothing does.</summary>
+    private readonly HostVariantRecord? _sent = sent;
 
     /// <summary>
     /// Runs <paramref name="work"/> on every selected leg and reports the ledger.
@@ -703,7 +735,7 @@ public sealed class LegRunService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var (context, placed, _) = await PlaceAsync(request, cancellationToken).ConfigureAwait(false);
+        var (context, placed, _) = await PlaceAsync(request, commandName: null, cancellationToken).ConfigureAwait(false);
         var runs = placed.Where(leg => !leg.Dispatched).ToList();
 
         if (request.AdmissionCheck is { } check)
@@ -728,6 +760,7 @@ public sealed class LegRunService(
     /// </summary>
     private async Task<(HarnessContext Context, IReadOnlyList<PlacedLeg> Placed, IReadOnlyList<LegEntry> Skipped)> PlaceAsync(
         LegRunRequest request,
+        string? commandName,
         CancellationToken cancellationToken)
     {
         // As the commit the tree's HEAD named as a leg tool's call began, before its check, holds it, where a leg tool's run is placed
@@ -784,17 +817,50 @@ public sealed class LegRunService(
         }
 
         // Hosts are measured before anything runs, and DssHarness on each is brought to this
-        // machine's build there, so a leg never starts on a host that turns out not to answer. A leg
-        // goes where a sync puts its tree whatever this command starts, so a run on what is already
-        // staged finds it there.
+        // machine's build there, so a leg never starts on a host that turns out not to answer. A leg that names no host goes
+        // where it ends first, and one that uses what an earlier command left - its build, or the tree already staged - to the
+        // machine that holds it (LegPlacing).
         var report = await _legsService
-            .CheckAsync(request.Directory, request.LegNames, request.Workload, request.Here, request.LocalTrees, request.Committed, cancellationToken)
+            .CheckAsync(request.Directory, request.LegNames, request.Workload, request.Here, request.LocalTrees, request.Committed, commandName is null ? null : PlacingOf(request, commandName), cancellationToken)
             .ConfigureAwait(false);
 
-        var placed = LegRunPlan.From(context, report, _platform, _pathBudget, out var skipped);
+        // Read only where a leg is to work in a copy made here, on a machine that holds a path to a limit.
+        var copied = _pathBudget.Bounds(context.Config.Worktrees.PathLimit)
+            ? report.Placements.Where(placement => placement.Runnable && LegTrees.InLocalCopy(context, placement.Leg.Leg, report.Here, report.LocalTrees) && LegTrees.BuildsHere(placement.Leg.Leg, _platform.PlatformKey)).ToList()
+            : [];
+        var reserves = await PathReserves.ReadAsync(
+            context,
+            [.. copied.Select(placement => (VariantKey.For(context.Config, placement.Leg.Leg, _platform.PlatformKey), VariantKey.ProjectFor(context.Config, placement.Leg.Leg)))],
+            token => _trees.HereAsync(context, report.Here, token),
+            _gitClient,
+            _fileSystem,
+            line => _output.Warn(LegsService.CommandName, line),
+            cancellationToken).ConfigureAwait(false);
+        var placed = LegRunPlan.From(context, report, _platform, _pathBudget, reserves, out var skipped);
 
         return (context, placed, skipped);
     }
+
+    /// <summary>
+    /// How <paramref name="request"/>'s legs that name no host are placed; <see langword="null"/> where the command, or its
+    /// runner, says that they work here - in the tree itself, or in this machine's copy of it.
+    /// </summary>
+    private static LegPlacing? PlacingOf(LegRunRequest request, string commandName)
+        => request.LocalTrees != LocalTrees.AsConfigured ? null : new LegPlacing(
+            TimedAs(request, commandName),
+            request.Workload is { Test: true, Build: false } ? LegUses.Build : request.UseStaged ? LegUses.Tree : LegUses.Nothing);
+
+    /// <summary>
+    /// Whether <paramref name="leg"/> works in the directory a later command that names neither looks in: not in a sweep's
+    /// workers, nor in a copy of its own on a host, nor here in place or in a copy where the configuration says the other. What
+    /// is built elsewhere is no newer build of what a test or a clean finds there.
+    /// </summary>
+    private static bool LeavesWhereItIsLookedFor(HarnessContext context, LegRunRequest request, PlacedLeg leg)
+        => request.Workload is { CopyOnHosts: false, AdmitsEachUnit: false }
+            && (leg.Dispatched || leg.LocalCopy == LegTrees.InLocalCopy(context, leg.Leg, request.Here, LocalTrees.AsConfigured));
+
+    /// <summary>What a leg's times are kept by: the command, and what work of it each leg runs.</summary>
+    private static string TimedAs(LegRunRequest request, string commandName) => request.WorkOf is { } work ? $"{commandName} {work}" : commandName;
 
     /// <summary>
     /// Whether <paramref name="tree"/> is the tree <paramref name="committed"/>'s commit is of, matched by where each leads,
@@ -837,7 +903,59 @@ public sealed class LegRunService(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(work);
 
-        var (context, placed, skipped) = await PlaceAsync(request, cancellationToken).ConfigureAwait(false);
+        (HarnessContext Context, IReadOnlyList<PlacedLeg> Legs)? reached = null;
+        var result = await ExecutedAsync(commandName, runId, request, work, (context, legs) => reached = (context, legs), cancellationToken).ConfigureAwait(false);
+
+        // On a host the machine that sent the legs asks for it, by its own records.
+        if (_unused is not null && request.Here is null && reached is var (at, placed))
+        {
+            await TakeUnusedAsync(commandName, _unused, at, placed, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Takes away what variants no leg names any more left in the trees of <paramref name="placed"/>, and on the hosts they reached:
+    /// nothing else would, for a person may never run an orchestrator, whose end does it for the whole repository
+    /// (<see cref="RunLeftovers"/>). The legs are over: what cannot go is said, and changes nothing of what they came to.
+    /// </summary>
+    private async Task TakeUnusedAsync(string commandName, UnusedVariants unused, HarnessContext context, IReadOnlyList<PlacedLeg> placed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var trees = placed.Select(leg => leg.TreeRoot).Distinct(_platform.PathComparer()).Select(tree => new RepositoryTree(tree, RepositoryTree.Of(context, tree, _platform.PathComparison))).ToList();
+            var hosts = placed.Where(leg => leg.Dispatched).Select(leg => leg.Host.Host.ToString()).ToHashSet(StringComparer.Ordinal);
+            IReadOnlyList<SpaceRemoval> taken =
+            [
+                .. await unused.TakeHereAsync(context, trees, cancellationToken).ConfigureAwait(false),
+                .. hosts.Count > 0 ? await unused.TakeOnHostsAsync(context, hosts, cancellationToken).ConfigureAwait(false) : [],
+            ];
+
+            foreach (var line in LeftoversTaken.Lines(taken))
+            {
+                _output.Info(commandName, line);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The next run of these legs takes them.
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+            _output.Warn(commandName, $"what variants no leg names any more left could not all be looked for: {ReportText.Sentence(ex.Message)}");
+        }
+    }
+
+    private async Task<LegRunResult> ExecutedAsync(
+        string commandName,
+        RunId runId,
+        LegRunRequest request,
+        Func<LegWork, CancellationToken, Task<LegEntry>> work,
+        Action<HarnessContext, IReadOnlyList<PlacedLeg>> reached,
+        CancellationToken cancellationToken)
+    {
+        var (context, placed, skipped) = await PlaceAsync(request, commandName, cancellationToken).ConfigureAwait(false);
         var factor = context.Config.Defaults.DurationWarningFactor;
 
         if (placed.Count == 0)
@@ -900,6 +1018,8 @@ public sealed class LegRunService(
         var copies = CopiesOf(context, placed, request.UseStaged);
 
         ledger.Copies(copies);
+
+        reached(context, placed);
 
         // Every refusal of the whole run is asked above: once taken, the claim is followed at once by the try below that
         // gives it up, so no run that ended here - whatever ended it, what the caller's watch was told among it - leaves it
@@ -1027,7 +1147,7 @@ public sealed class LegRunService(
                 // raises the stop first wherever a leg could have seen it.
                 await stop.EndAsync(KnownCauses.Stopped(ex)).ConfigureAwait(false);
 
-                return Recorded(record, LegRunResult.OfAnEnd(
+                return await RecordedAsync(record, context, ledger, placed, request.BringsLeftBack, LegRunResult.OfAnEnd(
                     commandName,
                     runId,
                     runDirectory,
@@ -1035,7 +1155,7 @@ public sealed class LegRunService(
                     factor,
                     ex,
                     reached => [.. Logs(runDirectory, reached, placed, path => AsOpened(context.Layout.RepositoryRoot, path)), .. LeftUnfinished(ledger.Unfinished)],
-                    request.MutationRecord));
+                    request.MutationRecord)).ConfigureAwait(false);
             }
 
             // The legs have ended: the watch ends before the report is made, so a stop asked while it is made is taken
@@ -1043,7 +1163,7 @@ public sealed class LegRunService(
             // the legs ended, after the executor saw its token for the last time.
             await stop.EndAsync(execution.Cancelled).ConfigureAwait(false);
 
-            return Recorded(record, Report(commandName, context, ledger, execution, runId, runDirectory, placed, request.MutationRecord));
+            return await RecordedAsync(record, context, ledger, placed, request.BringsLeftBack, Report(commandName, context, ledger, execution, runId, runDirectory, placed, request.MutationRecord)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1084,12 +1204,34 @@ public sealed class LegRunService(
         }
     }
 
-    /// <summary><paramref name="result"/>, what it came to kept as the last line of the run's own record.</summary>
-    private static LegRunResult Recorded(RunLog record, LegRunResult result)
+    /// <summary>
+    /// <paramref name="result"/>, what it came to kept as the last line of the run's own record - and, where a stop left legs
+    /// with no line, how far each had come, read back from that record and the logs it names once nothing writes them, a host's
+    /// brought back first where <paramref name="bringsLeftBack"/> (<see cref="LegRunRequest.BringsLeftBack"/>): the run was
+    /// stopped already, so only a second interrupt ends that. Where not, each such leg names the command that asks its host.
+    /// </summary>
+    private async Task<LegRunResult> RecordedAsync(RunLog record, HarnessContext context, LegLedger ledger, IReadOnlyList<PlacedLeg> placed, bool bringsLeftBack, LegRunResult result)
     {
-        record.End(result.ExitCode, result.Message, result.Stopped ? null : result.Report.Verdict, result.Unfinished);
+        record.End(result.ExitCode, result.Message, result.Stopped ? null : result.Report.VerdictGiven(result.Unfinished), result.Unfinished);
 
-        return result;
+        if (result.Unfinished.Count == 0 || result.RunDirectory is not { } runDirectory)
+        {
+            return result;
+        }
+
+        var (run, unread) = _states.AsLeft(runDirectory);
+
+        if (bringsLeftBack && run?.Legs.Any(LeftOnHosts.Left) == true)
+        {
+            await _leftOnHosts.BringAsync(context, result.Command, run, placed, ledger.LeftLost, CancellationToken.None).ConfigureAwait(false);
+            (run, unread) = _states.AsLeft(runDirectory);
+        }
+
+        return result with
+        {
+            AsLeft = run,
+            Details = [.. result.Details, .. run is null ? [unread!] : RunStateReports.LeftUnfinished(run, path => AsOpened(context.Layout.RepositoryRoot, path))],
+        };
     }
 
     /// <summary>
@@ -1119,6 +1261,11 @@ public sealed class LegRunService(
         if (!leg.Synced)
         {
             return;
+        }
+
+        if (leg.Dispatched)
+        {
+            KeepWhatIsBuilt(context, placed.Where(candidate => LegPlan.TreeKeyComparer.Equals(candidate.TreeKey, treeKey)));
         }
 
         // The tree this leg declares, as the run read it when it began - not whatever tree the command was typed in. A
@@ -1165,7 +1312,7 @@ public sealed class LegRunService(
             return;
         }
 
-        await RunLockHandle.WhileHeldAsync([handle], () =>
+        await RunLockHandle.WhileHeldAsync([handle], async () =>
         {
             // A transport that will not start is reported by the runner that starts it, as that host
             // being unavailable. A file that moved since the run began raises as inputs-moved, the
@@ -1174,9 +1321,9 @@ public sealed class LegRunService(
             // holds this run's reading. A leg's own copy on this machine is never taken over: a directory this tool did
             // not make at its path is refused naming what a person can do, not --adopt. One transport for every try, so
             // each waits for the request the one before it lost to end on the host.
-            var transport = _transportFactory.For(leg.Host);
+            await using var transport = _transportFactory.For(leg.Host);
 
-            return StageAsync(
+            await StageAsync(
                     ledger,
                     leg,
                     HostOutageStage.Sync,
@@ -1188,8 +1335,22 @@ public sealed class LegRunService(
                         leg.HostTreeRoot,
                         new SyncOptions { Run = runId, Adoptable = !leg.LocalCopy && leg.KeptIn is null, KeptIn = leg.KeptIn },
                         token),
-                    cancellationToken);
+                    cancellationToken)
+                .ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Records which variants <paramref name="legs"/> build on their host: what tells later that a build there is of one no leg names any more. Without the record that build is only left there, so no leg waits or fails for it.</summary>
+    private void KeepWhatIsBuilt(HarnessContext context, IEnumerable<PlacedLeg> legs)
+    {
+        try
+        {
+            _sent?.Used(context.Layout, legs.Select(leg => new HostVariant(leg.Host.Host.ToString(), leg.KeptIn ?? leg.HostTreeRoot, leg.TreeRoot, leg.Variant.DirectoryName)));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            _output.Detail(SyncService.CommandName, $"what is built on hosts could not be recorded: {ReportText.Sentence(ex.Message)}");
+        }
     }
 
     /// <summary>
@@ -1245,7 +1406,7 @@ public sealed class LegRunService(
         LegLedger ledger,
         CancellationToken cancellationToken)
     {
-        var transport = _transportFactory.For(leg.Host);
+        await using var transport = _transportFactory.For(leg.Host);
         var held = new List<RunLockHandle>();
 
         // The take another run's hold refused: nothing is held then, so nothing giving a lock up meets hides it.
@@ -1550,8 +1711,18 @@ public sealed class LegRunService(
 
                 if (moved is not null)
                 {
-                    return Ended(leg, LegVerdict.InputsMoved, moved, started) with { Tree = tree };
+                    return Ended(leg, LegVerdict.InputsMoved, moved, started) with { Tree = tree, Mend = new EndMend(EndMendedBy.ItsOwnTime) };
                 }
+            }
+
+            // A copy made for this run is the newest there is of the tree, whatever becomes of the leg's work.
+            var moves = _legsService.Machines is not null && leg.MayMove(context.Config, request.Here);
+
+            var leaves = moves && LeavesWhereItIsLookedFor(context, request, leg);
+
+            if (leaves && leg.Synced && !request.UseStaged)
+            {
+                _legsService.Machines!.Left(leg.TreeRoot, leg.Variant.DirectoryName, leg.Named.ToString(), builds: false);
             }
 
             // The rule its machine admits it by, read once as its work begins, and carried with it: its slot, its floor and
@@ -1610,7 +1781,7 @@ public sealed class LegRunService(
                     // It held nothing of its tree while it waited, so a deletion may have taken it.
                     if (!leg.InCopy && admitted is not null && !_fileSystem.IsDirectoryOrUnlooked(leg.HostTreeRoot))
                     {
-                        return check.Restarts.On(Ended(start.Leg, LegVerdict.InputsMoved, $"'{leg.HostTreeRoot}' was removed while the leg waited to be let start: nothing of it ran", started)) with { Tree = tree };
+                        return check.Restarts.On(Ended(start.Leg, LegVerdict.InputsMoved, $"'{leg.HostTreeRoot}' was removed while the leg waited to be let start: nothing of it ran", started)) with { Tree = tree, Mend = new EndMend(EndMendedBy.ItsOwnTime) };
                     }
 
                     // A leg that works in its tree itself holds what the run holds of the tree once it is admitted, for its
@@ -1621,12 +1792,27 @@ public sealed class LegRunService(
 
                     await using var leaving = held.ConfigureAwait(false);
 
-                    // Its memory counted where this process runs it: a leg another machine's process runs - a WSL distribution's -
-                    // takes it there, and what this one starts for it is what carries it alone.
+                    // Its memory counted where it was asked for so (AdmissionRequest.MemoryCounted): by this process where it runs the work, else heard of the one that
+                    // does. In a WSL distribution this one is that: the machine that dispatched the leg holds its slot, and is told.
                     using var told = admitted?.Tells();
-                    using var counted = start.Leg.Dispatched || !request.CountsMemory ? null : admitted?.Counted();
 
-                    var entry = await RunTakenLegAsync(context, start, runId, runDirectory, request, work, commandName, ledger, started, check.Restarts, cancellationToken).ConfigureAwait(false);
+                    if (admitted is not null && request.CountsMemory && RunsElsewhere(start.Leg, request) && start.Leg.Host.MemoryUnread is { } uncounted)
+                    {
+                        ledger.Transition(leg.Name, $"what it takes of the memory is not counted, so a leg after it waits for its start to show: {uncounted}");
+                    }
+
+                    using var counted = admitted?.Counted(hears: RunsElsewhere(start.Leg, request));
+                    using var tells = _origin.Dispatched?.MemoryRests is { } rests && _asks is { } asks ? new ToldMemory(rests, asks.Tell) : null;
+
+                    var builds = request.Workload.On(leg.Os).Build;
+
+                    if (leaves && (builds || !request.UseStaged))
+                    {
+                        _legsService.Machines!.Left(leg.TreeRoot, leg.Variant.DirectoryName, leg.Named.ToString(), builds);
+                    }
+
+                    var began = Stopwatch.GetTimestamp();
+                    var entry = await RunTakenLegAsync(context, start, runId, runDirectory, request, work, commandName, ledger, counted, started, check.Restarts, cancellationToken).ConfigureAwait(false);
 
                     // Another run holds what it builds in there, as the distribution answers it: nothing of the leg ran, and its slot
                     // here is given back, to be asked for again once that run may have let go.
@@ -1639,7 +1825,17 @@ public sealed class LegRunService(
 
                     if (counted is not null)
                     {
-                        counted.Whole = entry.Verdict == LegVerdict.Passed;
+                        counted.Whole = entry.RanToItsEnd;
+                    }
+
+                    // How long it takes there, for where it goes next: of a leg that passed alone, for one that failed may have
+                    // ended early - and without what an ssh host's own admission held it for. Whether it built from nothing is told
+                    // only where the leg was placed by it, so one kept here by an option keeps no time.
+                    if (leaves && request.LocalTrees == LocalTrees.AsConfigured && entry.Verdict == LegVerdict.Passed && request.Workload.On(leg.Os).Heavy && LegPlacement.Candidates(context.Config, leg.Leg).Count > 1)
+                    {
+                        var took = Stopwatch.GetElapsedTime(began) - TimeSpan.FromSeconds(entry.Admission?.WaitedSeconds ?? 0);
+
+                        _legsService.Machines!.Ran(context.Layout.MainCheckoutRoot, TimedAs(request, commandName), leg.Name, leg.Named.ToString(), leg.Cold, took > TimeSpan.Zero ? took : TimeSpan.Zero, DateTimeOffset.UtcNow);
                     }
 
                     // What it built of each file its digest names, taken before its line is kept: as the leg's line is made, it
@@ -1719,7 +1915,8 @@ public sealed class LegRunService(
     /// </remarks>
     private async Task<(CopyReading? Held, string? Moved)> CopyHeldAsync(PlacedLeg leg, RunId runId, bool staged, CancellationToken cancellationToken)
     {
-        var found = await _transportFactory.For(leg.Host).InspectAsync(leg.HostTreeRoot, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await using var transport = _transportFactory.For(leg.Host);
+        var found = await transport.InspectAsync(leg.HostTreeRoot, cancellationToken: cancellationToken).ConfigureAwait(false);
         var copy = $"{leg.Named}: '{leg.HostTreeRoot}'";
 
         if (staged)
@@ -2121,6 +2318,11 @@ public sealed class LegRunService(
                     Why = unit.Why,
                     WorkBegunBy = workBegunBy,
                     Work = request.WorkOf,
+
+                    // By this process, or by a WSL distribution's, which said it can as it was surveyed. A unit of a leg's work is counted with the leg,
+                    // but where the leg holds no slot of its own and each unit does.
+                    MemoryCounted = request.CountsMemory && (workBegunBy is null ? !(RunsElsewhere(leg, request) && leg.Host.MemoryUnread is not null) : unit.CountedAs is not null),
+                    CountedAs = unit.CountedAs is { } alike ? $"{leg.Name}/{alike}" : null,
                     Waited = waited,
                     Told = Told(leg.Name, asking, request.Watch, _notes, _origin),
                     Did = message => wait.Did(Unit(message)),
@@ -2132,11 +2334,12 @@ public sealed class LegRunService(
                     // Room made from the other trees' idle builds on this machine, where it says so: the trees as they are
                     // listed at each look, a worktree made or a run ended since counted.
                     MakeRoom = rule.ReclaimIdleBuilds
-                        ? async (shortfall, read, token) => MadeRoom(_idleBuilds.MakeRoom(
+                        ? async (shortfall, read, token) => MadeRoom(await _idleBuilds.MakeRoomAsync(
                             IdleScope(context, leg, request.Here, runId, await _trees.HereAsync(context, request.Here, token).ConfigureAwait(false)),
                             read,
                             shortfall,
-                            shortfall))
+                            shortfall,
+                            token).ConfigureAwait(false))
                         : null,
                 },
                 cancellationToken)
@@ -2346,6 +2549,27 @@ public sealed class LegRunService(
                 }
             };
 
+    /// <summary>
+    /// What reads the notes the host of a dispatched leg writes as it runs: what the leg takes of this machine's memory there, which <paramref name="counted"/> hears, and
+    /// every other note <paramref name="others"/> does. One of the memory that does not read tells nothing: what was heard before it stands.
+    /// </summary>
+    private static Action<string, string>? HeardBy(CountedLeg? counted, Action<string, string>? others)
+        => counted is null ? others
+            : (kind, text) =>
+            {
+                if (kind != MemoryNote.Kind)
+                {
+                    others?.Invoke(kind, text);
+                }
+                else if (MemoryNote.Read(text) is { } note)
+                {
+                    counted.Hears(note);
+                }
+            };
+
+    /// <summary>Whether another machine's process runs <paramref name="leg"/>'s work for this one: a WSL distribution's, or an ssh host's.</summary>
+    private static bool RunsElsewhere(PlacedLeg leg, LegRunRequest request) => leg.Dispatched && request.Here is null;
+
     /// <summary>A note a host writes as a leg's admission there reaches a stage: the leg, what asked, and what it reached, as one line of JSON.</summary>
     internal sealed record NotedAdmission(string Leg, string Asking, AdmissionTold Told);
 
@@ -2396,7 +2620,7 @@ public sealed class LegRunService(
             // build is stopped: none where all of them would not bring it back to the floor, and else as many as it is short
             // of beneath the floor and its need as it was admitted beyond it.
             MakeRoom = rule.ReclaimIdleBuilds
-                ? (read, least, most) => MadeRoom(_idleBuilds.MakeRoom(IdleScope(context, leg, request.Here, runId, trees), read, least, most))
+                ? async (read, least, most, token) => MadeRoom(await _idleBuilds.MakeRoomAsync(IdleScope(context, leg, request.Here, runId, trees), read, least, most, token).ConfigureAwait(false))
                 : null,
             Need = leg.Need?.Bytes ?? 0,
         };
@@ -2625,7 +2849,7 @@ public sealed class LegRunService(
             }
         }
 
-        if (leg.Dispatched && request.Here is null)
+        if (RunsElsewhere(leg, request))
         {
             // A WSL distribution runs on this machine outside its isolation, and reaches its drives - the slots and every
             // tree's git files among them - under /mnt, written: where the run's step holds its legs' work inside the
@@ -2712,6 +2936,11 @@ public sealed class LegRunService(
             ledger.Transition(leg.Name, sdk);
         }
 
+        foreach (var unlaid in held.UnlaidPackages)
+        {
+            ledger.Transition(leg.Name, unlaid);
+        }
+
         // What a phase's own command line leaves read, said as that phase starts.
         held.Told = said => ledger.Transition(leg.Name, said);
 
@@ -2753,6 +2982,7 @@ public sealed class LegRunService(
         Func<LegWork, CancellationToken, Task<LegEntry>> work,
         string commandName,
         LegLedger ledger,
+        CountedLeg? counted,
         long started,
         HostRestarts checkRestarts,
         CancellationToken cancellationToken)
@@ -2763,9 +2993,9 @@ public sealed class LegRunService(
         // would produce a verdict about the machine that typed the command, under the name of
         // the leg that was supposed to check a different one — which is the whole failure a
         // harness exists to prevent, wearing a green colour.
-        if (leg.Dispatched && request.Here is null)
+        if (RunsElsewhere(leg, request))
         {
-            leg = leg with { ShardsAtOnce = request.Shares?.Each, WaitsForLocks = request.WaitsForLocks && !WaitsHere(leg, request) };
+            leg = leg with { ShardsAtOnce = request.Shares?.Each, WaitsForLocks = request.WaitsForLocks && !WaitsHere(leg, request), MemoryRests = counted?.RestsAfter };
 
             // What lets its shards run here is held only while they may: its process there builds the leg and lists its
             // tests before it asks, and says once the last shard has ended.
@@ -2774,7 +3004,7 @@ public sealed class LegRunService(
             // What one dispatched leg is given of its own, after the command's own options, and what reads the notes its
             // host writes while it runs: asked of it alone, here, once - no other leg is asked for.
             var own = request.RemoteArgumentsOf?.Invoke(leg) ?? [];
-            var onNote = NotesOf(request.HostNotes?.Invoke(leg), request.Watch);
+            var onNote = HeardBy(counted, NotesOf(request.HostNotes?.Invoke(leg), request.Watch));
             LegEntry ended;
 
             // What ended the leg's run there, where it raised: what this machine met answering its asks - a failure, a place
@@ -2795,7 +3025,11 @@ public sealed class LegRunService(
                         checkRestarts,
                         shards,
                         outage => ledger.Outage(leg.Name, outage),
-                        begun => request.Watch?.HostRunNamed(leg.Name, leg.Host.Host, begun, leg.HostTreeRoot),
+                        begun =>
+                        {
+                            ledger.BegunThere(leg.Name, runId);
+                            request.Watch?.HostRunNamed(leg.Name, leg.Host.Host, begun, leg.HostTreeRoot);
+                        },
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -2920,6 +3154,7 @@ public sealed class LegRunService(
         async Task<LegEntry> Work(CancellationToken token)
         {
             using var holding = Inside(start);
+            using var withholding = held is null ? null : PhaseIsolation.Withholding(held.Withheld);
 
             return await work(
                 new LegWork(runsAs, runsIn, runId, runDirectory, request.Time)
@@ -2962,6 +3197,12 @@ public sealed class LegRunService(
                 .ConfigureAwait(false);
 
         entry = setUp is null ? entry : entry with { DeveloperEnvironment = setUp.Fact };
+
+        // A build or a test that reads a name kept from it fails in words of its own, which do not say that it was there.
+        if (entry.Verdict == LegVerdict.Failed && held?.WithheldSaid is { } withheld)
+        {
+            entry = entry with { Detail = entry.Detail.Length == 0 ? withheld : $"{entry.Detail}; {withheld}" };
+        }
 
         // What the leg's work left in the trees' git directories that no git may go on over fails the leg, saying it - looked
         // at however the leg ended, a stop among the ways, within the look's own bound.
@@ -3161,7 +3402,7 @@ public sealed class LegRunService(
         try
         {
             // One transport for every try, so each waits for the request the one before it lost to end on the host.
-            var transport = _transportFactory.For(leg.Host);
+            await using var transport = _transportFactory.For(leg.Host);
 
             await StageAsync(
                     ledger,
@@ -3171,13 +3412,11 @@ public sealed class LegRunService(
                     [leg.Name],
                     async token =>
                     {
-                        await _syncService.BringBackAsync(transport, leg.HostTreeRoot, there, here, token).ConfigureAwait(false);
+                        await LeftOnHosts.BringLogAsync(_syncService, _fileSystem, transport, leg.HostTreeRoot, there, here, token).ConfigureAwait(false);
                         return here;
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
-
-            await StampsBroughtBackAsync(transport, leg, PhaseLogs.ClockOf(there), PhaseLogs.ClockOf(here), cancellationToken).ConfigureAwait(false);
 
             return here;
         }
@@ -3192,23 +3431,6 @@ public sealed class LegRunService(
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// Brings back the stamps of a log just brought back (<see cref="PhaseClock"/>), beside it as they were there. A host that
-    /// kept none - an older build's - or that could not give them leaves the log with none, never one of an earlier log, and
-    /// what reads the log's times then says so: the log stands without them.
-    /// </summary>
-    private async Task StampsBroughtBackAsync(ISyncTransport transport, PlacedLeg leg, string there, string here, CancellationToken cancellationToken)
-    {
-        try
-        {
-            _fileSystem.DeleteFile(here);
-            await _syncService.BringBackAsync(transport, leg.HostTreeRoot, there, here, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when ((ex is HarnessException && KnownCauses.Answerable(ex)) || KnownCauses.FileFailure(ex) || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
-        {
-        }
     }
 
     /// <summary>

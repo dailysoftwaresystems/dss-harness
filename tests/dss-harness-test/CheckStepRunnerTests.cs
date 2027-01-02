@@ -3591,8 +3591,8 @@ public sealed class CheckStepRunnerTests : IDisposable
     {
         var strategy = DssHarness.Core.Testing.Shards.TestShardStrategies.All.Single(one => one.GetType().Name == runner);
         var listing = new DssHarness.Core.Testing.Shards.TestListing([new DssHarness.Core.Testing.Shards.TestUnit(unit, listed is null ? [] : [new DssHarness.Core.Testing.Shards.ListedTest(listed, listed)])]);
-        var names = new NamesCame(strategy, DssHarness.Core.Testing.Shards.ShardedTests.UnitsOf(listing), filtered: false);
-        var alone = new NamesCame(strategy, unitOf: null, filtered: false);
+        var names = new NamesCame(strategy, DssHarness.Core.Testing.Shards.ShardedTests.UnitsOf(listing), filtered: false, parts: new HashSet<string>());
+        var alone = new NamesCame(strategy, unitOf: null, filtered: false, parts: new HashSet<string>());
         var tests = new List<KeyValuePair<string, bool>>();
         var red = new List<DssHarness.Core.Testing.LegRedTest>();
         var problem = DssHarness.Core.Results.ResultFiles.ReadTests(
@@ -4179,7 +4179,7 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>The ledger that keeps <paramref name="entry"/>, by the ledger's own writer.</summary>
-    private static string Ledger(LegEntry entry) => LedgerReport.From([entry], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []);
+    internal static string Ledger(LegEntry entry) => LedgerReport.From([entry], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []);
 
     /// <summary>
     /// A name written in part is refused with each whole name the newest run there gave that ends so - where a part of a name

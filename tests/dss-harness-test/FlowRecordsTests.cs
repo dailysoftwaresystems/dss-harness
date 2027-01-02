@@ -3645,7 +3645,8 @@ public sealed class FlowRecordsTests
             write();
 
             Assert.Equal(0, files.Refusals);
-            output.Received(2).Info(Core.Hosts.ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{layout.FlowFile}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+            // Waited on as often as it was refused, and told once: the next line is due only five seconds on.
+            output.Received(1).Info(Core.Hosts.ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{layout.FlowFile}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
         }
     }
 
@@ -3753,7 +3754,8 @@ public sealed class FlowRecordsTests
             _ = change();
 
             Assert.Equal(0, disk.Refusals);
-            output.Received(2).Info(Core.Hosts.ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{path}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+            // Waited on as often as it was refused, and told once: the next line is due only five seconds on.
+            output.Received(1).Info(Core.Hosts.ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{path}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
         }
     }
 

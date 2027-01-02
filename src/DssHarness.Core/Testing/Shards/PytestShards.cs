@@ -73,6 +73,15 @@ public sealed class PytestShards : ITestShardStrategy
     /// </summary>
     private const string TestCasesVerbosity = "verbosity_test_cases";
 
+    /// <summary>The module a listing has pytest load, which says which tests are of one group of pytest-xdist's (<see cref="ShardReporters.PytestGroups"/>).</summary>
+    private const string Groups = "dssharness_groups";
+
+    /// <summary>Where Python looks for modules before its own places.</summary>
+    private const string ModulesPath = "PYTHONPATH";
+
+    /// <summary>Python's options with which it reads no variable, <see cref="ModulesPath"/> among them.</summary>
+    private const string ReadsNoVariable = "EI";
+
     /// <summary>What has Python write its output in UTF-8, whatever the system's encoding is.</summary>
     private const string OutputEncoding = "PYTHONIOENCODING";
 
@@ -148,6 +157,9 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "pytest";
+
+    /// <inheritdoc/>
+    public string? TakesWhole => null;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pytest, Codebase.CodeTestFrameworks.Unittest];
@@ -1331,6 +1343,21 @@ public sealed class PytestShards : ITestShardStrategy
         }
 
         IReadOnlyList<string> about = version is null ? [] : [version];
+
+        // Which tests one process keeps no listing says: a module of the harness's own does, where Python can be told where it is.
+        var grouping = !start.Before.Any(word => word.Length > 1 && word[0] == '-' && word[1] != '-' && word.AsSpan(1).IndexOfAny(ReadsNoVariable) >= 0);
+        var grouped = Path.Combine(tests.Results, "pytest-groups.json");
+
+        if (grouping)
+        {
+            var modules = Path.Combine(tests.Results, Groups);
+            var before = environment.TryGetValue(ModulesPath, out var given) ? given : tests.Variable(ModulesPath);
+
+            tests.Write(Path.Combine(modules, $"{Groups}.py"), ShardReporters.TextOf(ShardReporters.PytestGroups), cancellationToken);
+            environment[ModulesPath] = string.IsNullOrEmpty(before) ? modules : $"{modules}{Path.PathSeparator}{before}";
+            environment[ShardReporters.ReportVariable] = grouped;
+        }
+
         var (answer, ids) = await ListedAsync([]).ConfigureAwait(false);
 
         // A configuration that sets verbosity_test_cases has pytest print its collection by that, over --verbosity: a tree, or a
@@ -1366,14 +1393,39 @@ public sealed class PytestShards : ITestShardStrategy
 
         var sources = new SourceFiles(tests.Files, tests.Start);
 
-        return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)]) { Source = sources.Name(FileOf(id)) })], about);
+        var groups = grouping && tests.Wrote(grouped) ? ShardReporters.NamesOfEach(tests.ReadText(grouped)) : null;
+        var ties = new Ties();
+        var first = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var (id, group) in (groups ?? new Dictionary<string, IReadOnlyList<string>>()).SelectMany(test => test.Value.Select(name => (test.Key, name))))
+        {
+            Work.Step();
+
+            if (!first.TryAdd(group, id))
+            {
+                ties.Tie(id, first[group]);
+            }
+        }
+
+        return new TestListing(
+            [
+                .. ids.Select(id => new TestUnit(id, [new ListedTest(Reported(id), id)])
+                {
+                    Source = sources.Name(FileOf(id)),
+                    Together = groups?.ContainsKey(id) == true ? $"group of {ties.Of(id)}" : null,
+                }),
+            ],
+            about)
+        {
+            OneAtATime = groups is null ? "which of its tests pytest-xdist's groups keep in one process could not be asked" : null,
+        };
 
         static string FileOf(string id) => id[..id.IndexOf(Separator, StringComparison.Ordinal)];
 
         // The collection asked with what is given last, and the node ids it printed before its first blank line.
         async Task<(ShardAnswer Answer, List<string> Ids)> ListedAsync(IReadOnlyList<string> last)
         {
-            var listing = start.Giving(tests.Command, own.With(["--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
+            var listing = start.Giving(tests.Command, own.With([.. grouping ? (string[])["-p", Groups] : [], "--collect-only", "--verbosity=-1", .. last], null, Report, Alternative)) with { Environment = environment };
             var said = await tests.Ask(listing, cancellationToken).ConfigureAwait(false);
 
             return (said, [.. Processes.LineSplitter.LinesOf(said.Output).TakeWhile(line => line.Length > 0).Where(line => line.Contains(Separator, StringComparison.Ordinal))]);

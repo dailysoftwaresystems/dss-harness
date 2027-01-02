@@ -299,7 +299,9 @@ public sealed class ArmVerdictRecordTests : IDisposable
 
         Assert.Null(sink.Unrecorded);
         Assert.Empty(_harness.StandardError.ToString());
-        Assert.Equal((3, 2), (files.Openings, told.Count));
+        // Waited on as often as it was refused, and told as the wait begins: the next line is due only five seconds on.
+        Assert.Equal(3, files.Openings);
+        Assert.NotEmpty(told);
         Assert.StartsWith($"waits for '{Record.FileOf(Leg)}' to be opened for writing: another program holds it (another writer holds its claim)", told[0], StringComparison.Ordinal);
         Assert.Equal([("passed", "k1")], Entries("charge"));
     }

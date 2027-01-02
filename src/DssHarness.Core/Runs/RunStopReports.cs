@@ -15,6 +15,9 @@ public sealed record RunStopReport(string Run, string RunDirectory)
     /// <summary>The stop record the command names: the request it wrote, or the run's record that its dispatcher took it.</summary>
     public string? Record { get; init; }
 
+    /// <summary>Each leg the run ended with no line of, how far it had come by then, as a run's state holds it (<see cref="RunStateReports.LegsLeft"/>); none where each has its line.</summary>
+    public IReadOnlyList<JsonObject> LegsLeft { get; init; } = [];
+
     /// <summary>Whether the run was stopped by the command: its dispatcher took the stop, or was ended where it stood.</summary>
     public bool Stopped { get; init; }
 }
@@ -66,6 +69,7 @@ public static class RunStopReports
                 ["dispatcher"] = report?.Dispatcher,
                 ["stopped"] = report?.Stopped ?? false,
                 ["records"] = records,
+                ["legsLeft"] = new JsonArray([.. (report?.LegsLeft ?? []).Select(leg => (JsonNode)leg)]),
             });
     }
 }

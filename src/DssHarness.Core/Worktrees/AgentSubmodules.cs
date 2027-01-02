@@ -645,7 +645,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
         if (await gitClient.RunInRepositoryAsync(lender, ["update-ref", WorktreeKeepalive.BaseRef(name), one.Commit], cancellationToken).ConfigureAwait(false) is { Succeeded: false } kept)
         {
-            return $"its commit {ReportText.Commit(one.Commit)} could not be kept alive in '{ReportText.Printable(lender)}': {kept.FailureMessage}";
+            return GitFailure.Said($"its commit {ReportText.Commit(one.Commit)} could not be kept alive in '{ReportText.Printable(lender)}': {kept.FailureMessage}", kept);
         }
 
         var at = Path.Combine(tree, one.Path);
@@ -681,14 +681,14 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         if (from is { Succeeded: true, OutputLines: [var was] }
             && await gitClient.RunAsync(at, AgentRepositories.IndexOf(was), cancellationToken: cancellationToken).ConfigureAwait(false) is { Succeeded: false } unread)
         {
-            return $"git could not compare its files with {ReportText.Commit(was)}: {unread.FailureMessage}";
+            return GitFailure.Said($"git could not compare its files with {ReportText.Commit(was)}: {unread.FailureMessage}", unread);
         }
 
         var checkedOut = await gitClient.RunAsync(at, ["checkout", "--quiet", "--force", "--detach", one.Commit], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         if (!checkedOut.Succeeded)
         {
-            return $"git could not check out {ReportText.Commit(one.Commit)} in it: {checkedOut.FailureMessage}";
+            return GitFailure.Said($"git could not check out {ReportText.Commit(one.Commit)} in it: {checkedOut.FailureMessage}", checkedOut);
         }
 
         // Of one just placed too: its directory may have held what an agent wrote there while it was empty.
@@ -698,7 +698,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
             if (!cleaned.Succeeded)
             {
-                return $"git could not take out of it what it does not track: {cleaned.FailureMessage}";
+                return GitFailure.Said($"git could not take out of it what it does not track: {cleaned.FailureMessage}", cleaned);
             }
 
             // A commit made in it is discarded with the rest, so its log, which a deletion reads, says nothing of it.
@@ -786,7 +786,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     {
         if (asked.NotAsked || asked.TimedOut)
         {
-            throw GitFailure.Of($"git could not be asked what the repository of submodule '{ReportText.Printable(one.Path)}' holds: {asked.FailureSentence}");
+            throw GitFailure.Of($"git could not be asked what the repository of submodule '{ReportText.Printable(one.Path)}' holds: {asked.FailureSentence}", met: asked);
         }
     }
 
@@ -931,7 +931,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     {
         if (!result.Succeeded)
         {
-            throw GitFailure.Of($"git could not list {asked}: {result.FailureMessage}");
+            throw GitFailure.Of($"git could not list {asked}: {result.FailureMessage}", met: result);
         }
     }
 }

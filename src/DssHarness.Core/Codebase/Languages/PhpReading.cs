@@ -1873,6 +1873,13 @@ internal sealed class PhpReading
             || (holder.Testing != Testing.None && (said.Around || AroundTests.Contains(name)))
             || (holder.Testing == Testing.Mixed && name.Length > holder.Name.Length && NameCase.Same(name.AsSpan(name.Length - holder.Name.Length), holder.Name));
 
+    /// <summary>Whether PHP itself calls <paramref name="node"/>, where code that has it do so writes no name of it: a method whose name begins with <c>__</c>, and one of PHP's own interfaces (<see cref="CalledByPhp"/>) of a type that may have one.</summary>
+    internal static bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.WithHolder && node.Parent is not null && (node.Name.StartsWith("__", StringComparison.Ordinal) || CalledByPhp.Contains(node.Name));
+    }
+
     /// <summary>A constructor's promoted parameter: a property of the type, named by its variable, its value's type the parameter's.</summary>
     private void Promoted(PromotedParameter parameter, ScanFrame frame)
     {
@@ -3145,7 +3152,7 @@ internal sealed class PhpReading
 
         var around = inFunction || inClosure ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
         var printed = word == "it" && said is not null ? $"it {said}" : said;
-        node = node with { Only = only };
+        node = node with { Only = only, Skips = ScanCalls.MaySkip(scan, at, last + 1, marks: word == "describe") };
         var key = _extract.Add(word == "describe" ? node : node with { Listed = TitledGroup.Test([CodeTestFrameworks.Pest], around, printed, cases, tags) });
 
         if (ReferenceEquals(scan, _scan))

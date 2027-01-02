@@ -155,7 +155,8 @@ public sealed class MxcProcessContainerTests
     internal static int PutInPlace(TextWriter output, string[] arguments)
     {
         var root = arguments[0];
-        var files = new HarnessFactory().FileSystem;
+        // It changes files alone, so no build of the CLI is laid for it: laying one would write where the isolation lets nothing be written.
+        var files = new IsolatedFiles(new PhysicalFileSystem(FilePermissionsFactory.Create()));
 
         UnfollowedFiles.Write(files, root, Path.Combine(root, "one", "over"), stream => stream.Write("new"u8));
         UnfollowedFiles.Write(files, root, Path.Combine(root, "one", "made"), stream => stream.Write("new"u8));
@@ -992,6 +993,41 @@ public sealed class MxcProcessContainerTests
 
         Assert.Equal((0, "65001\n", string.Empty), (result.ExitCode, result.StandardOutput, result.StandardError));
     }
+
+    /// <summary>
+    /// The tool started by work it isolates starts a contained program inside the container for real, as a repository's own
+    /// tests of the tool do: the pipe its step says the start on is opened there. Each launch is a container of its own, by
+    /// its identifier, so a pipe that names one is opened by no other's program.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_TheToolInside_StartsAContainedProgram_EachLaunchAContainerOfItsOwn_ForReal()
+    {
+        var version = Supported();
+        RealIsolation.NeedsADesktop();
+        using var temp = new TempDirectory();
+
+        var first = await InsideAsync(temp, version, "start-through-the-tool", CliRunner.CliProgram);
+        var second = await InsideAsync(temp, version, "start-through-the-tool", CliRunner.CliProgram);
+
+        Assert.True(first.ExitCode == 0 && second.ExitCode == 0, first.StandardError + second.StandardError);
+        var (one, other) = (first.StandardOutput.Split('\n'), second.StandardOutput.Split('\n'));
+        Assert.Equal(("7", "7"), (one[1], other[1]));
+        Assert.StartsWith("S-1-15-2-", one[0], StringComparison.Ordinal);
+        Assert.StartsWith("S-1-15-2-", other[0], StringComparison.Ordinal);
+        Assert.NotEqual(one[0], other[0]);
+    }
+
+    /// <summary>Runs this assembly's child <paramref name="mode"/> contained and inside MXC's container for real.</summary>
+    private static Task<ProcessResult> InsideAsync(TempDirectory temp, string version, string mode, params string[] arguments)
+        => RealIsolation.Runner().RunAsync(
+            TestHost.ChildRequest(mode, arguments) with
+            {
+                WorkingDirectory = temp.Path,
+                Timeout = TestBound.Hang.Span,
+                Contained = true,
+                Isolation = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), IsolationProfile.Nothing),
+            },
+            Token);
 
     /// <summary>
     /// What is said of each program on this machine for real, as node, git and Git Bash's sh really behave inside MXC's

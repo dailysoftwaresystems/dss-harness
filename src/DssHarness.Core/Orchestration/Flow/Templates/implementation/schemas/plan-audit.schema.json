@@ -3,6 +3,7 @@
   "additionalProperties": false,
   "required": [
     "findings",
+    "smallGaps",
     "unchecked",
     "closure",
     "tests",
@@ -12,6 +13,13 @@
     "findings": {
       "type": "array",
       "description": "Each thing that keeps the plan from being built as it stands, with what you checked. An empty list passes the plan.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "smallGaps": {
+      "type": "array",
+      "description": "Each gap its builder closes by itself, in one entry that begins with the work item's name, exactly, and says what the builder does about it: one that changes neither what is built, nor where, nor how it is proven. Any other gap, and one you are in doubt of, is a finding. Empty where you found none.",
       "items": {
         "type": "string"
       }
@@ -98,7 +106,8 @@
           "where",
           "evidence",
           "blocks",
-          "reaches"
+          "reaches",
+          "belongsTo"
         ],
         "properties": {
           "title": {
@@ -143,6 +152,10 @@
               "more"
             ],
             "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
           }
         }
       }

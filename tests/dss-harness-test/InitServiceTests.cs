@@ -340,7 +340,8 @@ public sealed class InitServiceTests
         {
             Worktrees = new WorktreeSettings { Root = WorktreeSettings.SeededRoot, PathLimit = limit, PathBudgetReserve = reserve, PathBudgetMargin = 1 },
             BuildConfigs = { ["debug"] = new BuildConfiguration() },
-            Legs = { ["native"] = new LegConfig { Os = os, Processor = "x86_64", Config = "debug" } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            Legs = { ["native"] = new LegConfig { Os = os, Processor = "x86_64", Toolchain = "gcc", Config = "debug" } },
             Workflows = [.. workflows],
         };
 
@@ -355,7 +356,7 @@ public sealed class InitServiceTests
         }
 
         var root = (await harness.RepositoryLocator.LocateAsync(temp.Path, token))!.MainCheckoutRoot;
-        var shortest = Path.Combine(root, ".worktrees", "a").Length + "/build/x86_64-none-debug/".Length + 1;
+        var shortest = Path.Combine(root, ".worktrees", "a").Length + "/build/x86_64-gcc-debug/".Length + 1;
 
         // One character short of a reserve of 100: the longest path is one under the limit.
         var worktree = Assert.Single(await NotesAsync(Config(shortest + 100, 100)));
@@ -365,7 +366,7 @@ public sealed class InitServiceTests
             worktree,
             StringComparison.Ordinal);
         Assert.EndsWith(
-            $"needs {shortest + 100} characters but must stay under {shortest + 100}. No name fits here; move the repository to a shorter path. "
+            $"needs {shortest + 100} characters but must stay under {shortest + 100}, 1 too many. No name fits here; move the repository to a shorter path. "
             + "100 of those characters are worktrees.pathBudgetReserve, the longest path a build makes below its build directory: where no build "
             + "of yours makes one longer than 99, set it to 99 in config.json, and this fits.",
             worktree,
@@ -815,15 +816,15 @@ public sealed class InitServiceTests
 
         Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
-            $"'.harness-config/workflows/{name}/agents/planner.md' could not be written: {WillNotWrite.Why.TrimEnd('.')}. 2 of the implementation "
+            $"'.harness-config/workflows/{name}/agents/planner.md' could not be written: {WillNotWrite.Why.TrimEnd('.')}. 3 of the implementation "
                 + $"workflow's {WorkflowTemplates.Files.Count} missing file(s) were written before it, and stay: "
-                + $".harness-config/workflows/{name}/agents/prioritizer.md, .harness-config/workflows/{name}/agents/triage.md; run "
+                + $".harness-config/workflows/{name}/agents/prioritizer.md, .harness-config/workflows/{name}/agents/triage.md, .harness-config/workflows/{name}/agents/place-finder.md; run "
                 + "'dssharness init' again once it can be, which writes what is still missing and keeps every file there.",
             refused.Message);
         Assert.Contains("created .harness-config/config.json (no legs: none of CMakeLists.txt, pubspec.yaml, a .NET solution or a .csproj is at the tree's root, so no project was detected; declare one under \"projects\" and what builds it under \"legs\")", refused.Details!);
         Assert.Empty(WorkflowLines(refused.Details!));
         Assert.Equal(
-            [temp.Combine(".harness-config", "workflows", ".env", ".gitkeep"), WorkflowFile(temp, "agents/prioritizer.md"), WorkflowFile(temp, "agents/triage.md")],
+            [temp.Combine(".harness-config", "workflows", ".env", ".gitkeep"), WorkflowFile(temp, "agents/place-finder.md"), WorkflowFile(temp, "agents/prioritizer.md"), WorkflowFile(temp, "agents/triage.md")],
             Directory.GetFiles(temp.Combine(".harness-config", "workflows"), "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal));
 
         var finished = await harness.InitService.InitializeAsync(temp.Path, token);
@@ -831,8 +832,8 @@ public sealed class InitServiceTests
         Assert.True(finished.Succeeded, finished.Message);
         Assert.Equal(
             [
-                .. WorkflowTemplates.Files.Skip(2).Select(file => $"created .harness-config/workflows/{name}/{file}"),
-                $"kept    .harness-config/workflows/{name}/ (2 file(s) already present)",
+                .. WorkflowTemplates.Files.Skip(3).Select(file => $"created .harness-config/workflows/{name}/{file}"),
+                $"kept    .harness-config/workflows/{name}/ (3 file(s) already present)",
             ],
             WorkflowLines(finished.Details!));
     }
@@ -1391,6 +1392,42 @@ public sealed class InitServiceTests
             StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A global.json at the tree's root that could not be looked at ends init by what kept it, before a configuration is written:
+    /// taken for one that is there, the note that the deciding file is above the tree was left out.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_WhereTheTreesGlobalJsonCannotBeLookedAt_EndsByIt_AndWritesNoConfiguration()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var root = temp.Combine("tree");
+        temp.WriteFile("global.json", """{ "test": { "runner": "Microsoft.Testing.Platform" } }""");
+        temp.WriteFile("tree/App.slnx");
+        await harness.InitializeGitRepositoryAsync(root, TestContext.Current.CancellationToken);
+
+        var init = new InitService(
+            new UnlookedAt(harness.FileSystem, Path.Combine(root, "global.json")),
+            harness.RepositoryLocator,
+            harness.ConfigStore,
+            harness.GitIgnoreManager,
+            harness.ProjectDetector,
+            harness.VerifyGitService,
+            harness.AnchorRegistryLocator,
+            harness.ToolProvisionService,
+            harness.GitClient,
+            new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
+
+        var failure = await Assert.ThrowsAsync<UnauthorizedAccessException>(() => init.InitializeAsync(root, TestContext.Current.CancellationToken));
+
+        Assert.StartsWith(UnlookedAt.Why, failure.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(root, ".harness-config", "config.json")));
+    }
+
     [Fact]
     public async Task InitializeAsync_PreservesExistingGitIgnoreRules()
     {
@@ -1641,7 +1678,7 @@ public sealed class InitServiceTests
         var exclusions = new Core.Sync.SyncExclusions(config.Sync, config.Worktrees.Root);
 
         Assert.True(File.Exists(Path.Combine(temp.Path, config.Worktrees.Root, HarnessLayout.GitKeepFileName)));
-        await exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, token);
+        await exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, await harness.GitClient.ReadStatusAsync(temp.Path, token), token);
     }
 
     /// <summary>
@@ -1664,7 +1701,7 @@ public sealed class InitServiceTests
         var config = harness.ConfigStore.Load(HarnessFactory.ConfigPath(temp.Path));
         var exclusions = new Core.Sync.SyncExclusions(config.Sync, config.Worktrees.Root);
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, token));
+        var refused = await Assert.ThrowsAsync<HarnessException>(async () => await exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, await harness.GitClient.ReadStatusAsync(temp.Path, token), token));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.StartsWith($"the worktrees root '{WorktreeSettings.SeededRoot}' now holds files git neither ignores nor tracks.", refused.Message, StringComparison.Ordinal);
@@ -1694,7 +1731,7 @@ public sealed class InitServiceTests
         var config = harness.ConfigStore.Load(HarnessFactory.ConfigPath(temp.Path));
         var exclusions = new Core.Sync.SyncExclusions(config.Sync, config.Worktrees.Root);
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, token));
+        var refused = await Assert.ThrowsAsync<HarnessException>(async () => await exclusions.RefuseWhenNoLongerIgnoredAsync(harness.GitClient, temp.Path, await harness.GitClient.ReadStatusAsync(temp.Path, token), token));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.StartsWith($"init's '{slot}' now holds files git neither ignores nor tracks.", refused.Message, StringComparison.Ordinal);

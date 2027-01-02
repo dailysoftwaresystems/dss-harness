@@ -441,7 +441,7 @@ public sealed class EngineCopiesTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         string[] names = ["assumed.txt", "skipped.txt", "told.txt", "left.txt"];
         await FilledAsync(elsewhere.Path, async at => await kit.Harness.InitializeGitRepositoryAsync(at, Token));
-        await FilledAsync(kit.Main, at => kit.GitAsync(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib"));
+        await FilledAsync(kit.Main, at => kit.Harness.AddSubmoduleAsync(at, elsewhere.Path, "lib", Token));
         var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
         var copy = kit.Layout.RerunCopy("a1");
         await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
@@ -515,7 +515,7 @@ public sealed class EngineCopiesTests
         await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
         elsewhere.WriteFile("lib.txt", "lib\n");
         await kit.Harness.CommitAllAsync(elsewhere.Path, "the library", Token);
-        await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+        await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Path, "lib", Token);
         await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
         var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
         var copy = kit.Layout.RerunCopy("a1");
@@ -799,7 +799,7 @@ public sealed class EngineCopiesTests
         using var elsewhere = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
-        await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+        await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Path, "lib", Token);
         await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
         var head = await HeadAsync(kit);
         var copy = kit.Layout.RerunCopy("a1");
@@ -1018,6 +1018,11 @@ public sealed class EngineCopiesTests
             Assert.True(await git.RunAsync(tree, asked, cancellationToken: Token) is { NotAsked: true, ExitCode: 128 }, string.Join(' ', asked));
         }
 
+        // What the tool would not run is said as its refusal, which no other try changes, never as a git that did not answer.
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => git.ListWorktreesAsync(tree, Token));
+        Assert.Equal((HarnessExit.FileFailed, true, true), (refused.ExitCode, refused.GitFailed, refused.GitNotAsked));
+        Assert.Null(Unanswered.Ending(refused));
+
         Assert.False(File.Exists(ran), "a program the tree's settings name was started");
     }
 
@@ -1101,6 +1106,76 @@ public sealed class EngineCopiesTests
     private sealed class BackSince(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         public override PathKind KindOf(string path) => Path.GetFileName(path) == "HEAD" ? PathKind.None : base.KindOf(path);
+    }
+
+    /// <summary>
+    /// Where the system denies a look at either record the tool keeps in the account's folder - of the trees it made, of what live launches write - no git runs, and the refusal says to run the tool
+    /// outside where this process runs inside an isolation that is not the tool's, and only there.
+    /// </summary>
+    /// <param name="record">Which record is denied.</param>
+    /// <param name="anothers">Whether the process runs inside another's isolation.</param>
+    [Theory]
+    [InlineData("made-trees", true)]
+    [InlineData("made-trees", false)]
+    [InlineData(GitWorkRecords.FileName, true)]
+    [InlineData(GitWorkRecords.FileName, false)]
+    public async Task ARecordDeniedToTheTool_StartsNoGit_AndSaysToRunItOutside_InAnothersIsolationAlone(string record, bool anothers)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var place = temp.Combine("account", record);
+        var files = new Unlooked(harness.FileSystem, place);
+        var records = new GitWorkRecords(files, new ProcessIdentity(new HostPlatform()), temp.Combine("account", GitWorkRecords.FileName), () => anothers);
+        var git = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: new GitDirectoryPins(records));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => git.RunAsync(temp.Path, ["status", "--porcelain"], cancellationToken: Token));
+
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
+        Assert.Contains(place, refused.Message, StringComparison.Ordinal);
+        Assert.Equal(anothers, refused.Message.EndsWith("This process runs inside an isolation that is not this tool's, which closes the account's folder to it: run it outside that isolation.", StringComparison.Ordinal));
+    }
+
+    /// <summary>A file system that denies every look at a place and below it.</summary>
+    private sealed class Unlooked(IFileSystem inner, string at) : PassThroughFileSystem(inner)
+    {
+        public override FileStanding? StandingOf(string path) => base.StandingOf(Looked(path));
+
+        public override PathKind KindOf(string path) => base.KindOf(Looked(path));
+
+        public override Stream OpenRead(string path) => base.OpenRead(Looked(path));
+
+        private string Looked(string path) => path.StartsWith(at, StringComparison.Ordinal) ? throw new UnauthorizedAccessException("denied") : path;
+    }
+
+    /// <summary>
+    /// The pass over the records of the trees takes out one whose tree is gone, by what stands where it was, and keeps every one whose tree may only be out of reach: on a drive that is not there, the
+    /// tree's or that of the repository it borrows from.
+    /// </summary>
+    [Fact]
+    public void TheRecordOfATree_IsTakenOutOnceItIsGone_AndStandsWhileItsDriveIsNotThere()
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var made = new MadeTrees(files, temp.Combine("account", "made-trees"), inAnothers: () => false);
+        var lender = Directory.CreateDirectory(temp.Combine("main", ".git")).FullName;
+        var away = temp.Combine("away", "main", ".git");
+        var held = Directory.CreateDirectory(temp.Combine("held")).FullName;
+        string[] gone = [temp.Combine("main", ".worktrees", "o1", "a1"), Path.Combine(held, "copy")];
+        string[] kept = [Directory.CreateDirectory(Path.Combine(held, "there")).FullName, temp.Combine("drive", "copies", "one")];
+        var lent = Path.Combine(held, "lent");
+
+        foreach (var tree in gone.Concat(kept))
+        {
+            made.Add(tree, lender);
+        }
+
+        made.Add(lent, away);
+        made.Sweep();
+
+        Assert.All(gone, tree => Assert.Null(made.LenderOf(tree)));
+        Assert.All(kept, tree => Assert.Equal(lender, made.LenderOf(tree)));
+        Assert.Equal(away, made.LenderOf(lent));
     }
 
     /// <summary>

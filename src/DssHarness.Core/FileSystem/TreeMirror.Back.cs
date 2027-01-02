@@ -71,10 +71,10 @@ internal sealed partial class TreeMirror
 
         while (pending.TryPop(out var at))
         {
-            // Another tree of this repository, none of whose files the index holds: nothing of it is this one's to stage.
+            // Another tree, of this repository or of another, none of whose files the index holds: nothing of it is this one's to stage.
             if (_stoodIn.Contains(at.Said))
             {
-                yield return (at.Prefix, new LeftOutOf(at.Said, OthersOut));
+                yield return (at.Prefix, new LeftOutOf(at.Said, _gitMirrored ? OthersOut : GitFileOut));
                 continue;
             }
 

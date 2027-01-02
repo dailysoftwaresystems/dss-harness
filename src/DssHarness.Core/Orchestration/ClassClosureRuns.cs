@@ -256,7 +256,7 @@ internal sealed class ClassClosureRuns
 
         /// <summary>
         /// The newest run after <paramref name="passed"/> that failed without saying what is red and may have run what that one
-        /// ran: one of every unit, or of a unit that one ran, for a unit is run whole; null where none did. Worked out once a run.
+        /// ran: one of every unit, or of a unit that one ran, whole or in part - which of its tests is not asked, so what is not known is not taken for passed; null where none did. Worked out once a run.
         /// </summary>
         private (string Call, ClassClosureMeasured Measured)? UnclearAfter((string Call, ClassClosureMeasured Measured) passed)
         {

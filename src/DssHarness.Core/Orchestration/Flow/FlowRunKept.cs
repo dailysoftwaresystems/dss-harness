@@ -97,6 +97,9 @@ internal sealed class FlowRunKept
     /// </summary>
     private readonly Dictionary<(FlowInstance Source, int Attempt), FlowMadeOrder.Stored> _raisedFor = [];
 
+    /// <summary>For each instance and each attempt of it: each of those that is a handler's visit or the recovery's (<see cref="AnsweringFor"/>).</summary>
+    private readonly Dictionary<(FlowInstance Source, int Attempt), FlowMadeOrder.Stored> _answeringFor = [];
+
     /// <summary>For each plan update, by its id: each instance it raised (<see cref="FlowInstance.RaisedByUpdate"/>).</summary>
     private readonly Dictionary<string, FlowMadeOrder.Stored> _raisedByUpdate = new(StringComparer.Ordinal);
 
@@ -105,6 +108,9 @@ internal sealed class FlowRunKept
 
     /// <summary>For each id of one a redirect followed: each instance that redirect left (<see cref="FlowInstance.LeftBy"/>).</summary>
     private readonly Dictionary<string, FlowMadeOrder.Stored> _leftBy = new(StringComparer.Ordinal);
+
+    /// <summary>For each work item, by its id: each visit of a step, by its scope and the name it is held by there, that the engine answered for that item's folded work (<see cref="FlowInstance.AnsweredFor"/>).</summary>
+    private readonly Dictionary<(Scope Scope, string Name, string Item), FlowMadeOrder.Stored> _answeredFor = [];
 
     /// <summary>For each instance that raised one: each triage it raised whose issue stops it (<see cref="FlowPreExistingReport.Blocks"/>).</summary>
     private readonly Dictionary<FlowInstance, FlowMadeOrder.Stored> _stopping = [];
@@ -402,7 +408,15 @@ internal sealed class FlowRunKept
     public FlowMadeOrder RaisedFor(FlowInstance source, int attempt) => Of(_raisedFor, (source, attempt));
 
     /// <summary>
-    /// Every triage <paramref name="source"/> raised whose issue stops it (<see cref="FlowPreExistingReport.Blocks"/>), save one whose step went on for what a person had decided of it, whatever fixes it since (<see cref="FlowCoordinator.WasDecidedByAPerson"/>), and one whose wait closed a circle (<see cref="FlowCoordinator.WaitIsCut"/>): what a
+    /// Those of them (<see cref="RaisedFor"/>) that are a handler's visit or the recovery's: what is left with an ending the run leaves, read
+    /// without the triages of the issues it reported, however many it did.
+    /// </summary>
+    /// <param name="source">The instance that raised them.</param>
+    /// <param name="attempt">The attempt whose ending raised them.</param>
+    public FlowMadeOrder AnsweringFor(FlowInstance source, int attempt) => Of(_answeringFor, (source, attempt));
+
+    /// <summary>
+    /// Every triage <paramref name="source"/> raised whose issue stops it (<see cref="FlowPreExistingReport.Blocks"/>), save one whose step went on for what a person had decided of it, whatever fixes it since (<see cref="FlowCoordinator.WasDecidedByAPerson"/>), and one whose wait closed a circle (<see cref="FlowCoordinator.WaitIsCut"/>) or was let go for one (<see cref="FlowInstance.WaitsLetGo"/>): what a
     /// step waits to see settled before it runs again, read without a walk of everything else it raised.
     /// </summary>
     /// <param name="source">The step that raised them.</param>
@@ -453,6 +467,12 @@ internal sealed class FlowRunKept
     /// <summary>Every instance the redirect that followed <paramref name="handler"/> left (<see cref="FlowInstance.LeftBy"/>).</summary>
     /// <param name="handler">The id of the instance whose end it followed.</param>
     public FlowMadeOrder LeftBy(string handler) => Of(_leftBy, handler);
+
+    /// <summary>Every visit of the step named <paramref name="name"/> in <paramref name="scope"/> the engine answered for the folded work of <paramref name="item"/> (<see cref="FlowInstance.AnsweredFor"/>).</summary>
+    /// <param name="scope">The scope.</param>
+    /// <param name="name">The name the step is held by there.</param>
+    /// <param name="item">The id of the item's instance.</param>
+    public FlowMadeOrder AnsweredFor(Scope scope, string name, string item) => Of(_answeredFor, (scope, name, item));
 
     /// <summary>
     /// Every instance of the step <paramref name="instance"/> is of that holds its issue and was raised by what raised it -
@@ -852,10 +872,12 @@ internal sealed class FlowRunKept
         Keep(stands.RaisedBy is { } source ? At(_raisedBy, source) : null, instance, by);
         Keep(stands.Fixes && stands.RaisedBy is { } fixingFor ? At(_fixingFor, fixingFor) : null, instance, by);
         Keep(stands.RaisedBy is { } raisedFor ? At(_raisedFor, (raisedFor, stands.RaisedByAttempt)) : null, instance, by);
+        Keep((instance.Step.On is not null || instance.Place.IsRecovery) && stands.RaisedBy is { } answered ? At(_answeringFor, (answered, stands.RaisedByAttempt)) : null, instance, by);
         Keep(stands.Stops && stands.RaisedBy is { } stopped ? At(_stopping, stopped) : null, instance, by);
         Keep(stands.NamedId is { } namedId ? At(_namers, namedId) : null, instance, by);
         Keep(stands.RaisedByUpdate is { } update ? At(_raisedByUpdate, update) : null, instance, by);
         Keep(stands.LeftBy is { } handler ? At(_leftBy, handler) : null, instance, by);
+        Keep(stands.AnsweredFor is { } folded ? At(_answeredFor, folded) : null, instance, by);
         Keep(stands.Issue is { } issue ? At(_ofIssue, issue) : null, instance, by);
         Keep(stands.Issue is { } reported ? At(_ofReport, (reported.Title, reported.Where, instance.Step.Name, stands.RaisedBy)) : null, instance, by);
         Keep(stands.HoldsIssue && stands.Issue is { } holding ? At(_holdingIssue, holding) : null, instance, by);
@@ -1306,6 +1328,7 @@ internal sealed class FlowRunKept
     /// </param>
     /// <param name="RaisedByUpdate">The plan update that raised it; null where none did.</param>
     /// <param name="LeftBy">The id of the one whose redirect left it; null where none did.</param>
+    /// <param name="AnsweredFor">The work item whose folded work the engine answered it for, by its scope and its name there; null where it did for none.</param>
     /// <param name="Issue">The issue it holds, by its title at its place; null where it holds none.</param>
     /// <param name="HoldsIssue">Whether it holds its issue and may hold a repeat of it (<see cref="FlowInstance.MayHoldIssue"/>).</param>
     /// <param name="StartedAt">When it began, for a step; null for a group and for one that never did.</param>
@@ -1354,6 +1377,7 @@ internal sealed class FlowRunKept
         FlowInstance? TakesInFor,
         string? RaisedByUpdate,
         string? LeftBy,
+        (Scope Scope, string Name, string Item)? AnsweredFor,
         (string Title, string Where)? Issue,
         bool HoldsIssue,
         DateTimeOffset? StartedAt,
@@ -1406,17 +1430,18 @@ internal sealed class FlowRunKept
                 instance.Lingering.Count > 0,
                 handled,
                 triages,
-                triages && instance.Issue is { Blocks: true } && !FlowCoordinator.WasDecidedByAPerson(instance) && !FlowCoordinator.WaitIsCut(instance),
+                triages && instance.Issue is { Blocks: true } && !FlowCoordinator.WasDecidedByAPerson(instance) && !FlowCoordinator.WaitIsCut(instance) && !instance.ItsWaitIsLetGo,
                 fixes,
                 fixes ? instance.RaisedBy?.Issue?.Key() : null,
-                done && instance.IsRecoveryVisit ? instance.RaisedBy?.Issue?.Key() : null,
+                done && instance.IsRecoveryVisit && instance.RaisedBy is { } source && !FlowCoordinator.IsHandedBack(source) ? source.Issue?.Key() : null,
                 instance.RaisedBy,
                 instance.RaisedByAttempt,
                 instance.RaisedBy is null ? null : instance.EndedIn,
-                instance.BoundIn is { } loop && !instance.WentOnAnew && (instance.RaisedBy is not null || instance.RaisedByRecord is not null) ? (loop, instance.Place) : null,
+                instance.BoundIn is { } loop && !instance.WentOnAnew && instance.AnsweredFor is null && (instance.RaisedBy is not null || instance.RaisedByRecord is not null) ? (loop, instance.Place) : null,
                 instance.Step.RaisedBySendBack && !FlowCoordinator.Ended(instance) ? instance.RaisedBy : null,
                 instance.RaisedByUpdate,
                 instance.LeftBy,
+                instance is { AnsweredFor: { } mender and not FlowStepRecord.ForOlderFailures, DeclaredScope: { } within } ? (within, instance.HeldAs, mender) : null,
                 instance.Issue?.Key(),
                 instance.Issue is not null && instance.MayHoldIssue,
                 instance.Step.IsGroup ? null : instance.StartedAt,

@@ -35,7 +35,7 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
 
     public virtual SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone) => _system.CreateFile(parent, name, path, ownersAlone);
 
-    public virtual void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => _system.KeepMode(parent, name, written);
+    public virtual void KeepMode(SafeFileHandle parent, string name, string temporary, SafeFileHandle written) => _system.KeepMode(parent, name, temporary, written);
 
     public virtual void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
         => _system.Replace(parent, temporary, written, name, path);
@@ -44,6 +44,15 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
         => _system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
 
     public virtual void Remove(SafeFileHandle parent, string name, bool directory, string path) => _system.Remove(parent, name, directory, path);
+
+    /// <summary>Removed as this double removes, and counted as the system would.</summary>
+    public virtual long RemoveCounted(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        var length = _system.StandingAt(parent, name, path.Text) is { Regular: true } standing ? standing.Length : 0;
+
+        Remove(parent, name, directory: false, path.Text);
+        return length;
+    }
 
     public virtual HeldOpen OpenToRename(SafeFileHandle parent, string name, WalkedPath path) => _system.OpenToRename(parent, name, path);
 
@@ -97,6 +106,8 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
     public virtual void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path) => _system.CloseToContainers(parent, name, path);
 
     public virtual void Synced(SafeFileHandle handle, string path) => _system.Synced(handle, path);
+
+    public virtual void EntriesSynced(string directory) => _system.EntriesSynced(directory);
 
     public virtual SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path) => _system.OpenLock(parent, name, path);
 
@@ -299,7 +310,7 @@ internal sealed class Asking : PassThroughNative
 
     public override SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone) => Asked("make file", name, () => base.CreateFile(parent, name, path, ownersAlone));
 
-    public override void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => Asked("keep mode", name, () => base.KeepMode(parent, name, written));
+    public override void KeepMode(SafeFileHandle parent, string name, string temporary, SafeFileHandle written) => Asked("keep mode", name, () => base.KeepMode(parent, name, temporary, written));
 
     public override void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
         => Asked("replace", name, () => base.Replace(parent, temporary, written, name, path));

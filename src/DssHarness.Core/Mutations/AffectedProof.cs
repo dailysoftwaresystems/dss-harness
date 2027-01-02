@@ -148,6 +148,7 @@ public sealed class AffectedProof(
                     // leg was sent to, the tree it was sent to is that copy.
                     LocalTrees = LocalTrees.Copy,
                     Watch = request.Watch,
+                    BringsLeftBack = request.BringsLeftBack,
                     Isolation = request.Isolation,
                     Priority = request.Priority,
                 },

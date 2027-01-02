@@ -1,4 +1,7 @@
+using System.Runtime.CompilerServices;
+
 using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Repository;
 
@@ -15,6 +18,9 @@ namespace DssHarness.Core.Repository;
 /// </remarks>
 public static class TreeFloor
 {
+    /// <summary>Each floor asked of, its places keyed once: a move asks it of every path it weighs.</summary>
+    private static readonly ConditionalWeakTable<IReadOnlyList<string>, RefusingKey[]> Keyed = [];
+
     /// <summary>The floor of a tree whose worktrees root is <paramref name="worktreesRoot"/>, relative to the tree.</summary>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
     public static IReadOnlyList<string> Of(string worktreesRoot)
@@ -45,8 +51,20 @@ public static class TreeFloor
         return [.. Of(worktreesRoot).Concat(HarnessLayout.SecretSlots).Distinct(StringComparer.Ordinal)];
     }
 
-    /// <summary>Whether <paramref name="relativePath"/> is on <paramref name="floor"/>, or beneath a directory on it.</summary>
+    /// <summary>
+    /// Whether <paramref name="relativePath"/> is on <paramref name="floor"/>, or beneath a directory on it, in any spelling a
+    /// file system takes for it, as a check that refuses compares (<see cref="PathCase.Refusing"/>), on every system alike: what
+    /// Linux keeps as a place of its own lands in the place itself once Windows or macOS has it.
+    /// </summary>
     /// <param name="floor">A floor, as <see cref="Of"/> gives it.</param>
     /// <param name="relativePath">A path relative to the tree.</param>
-    public static bool Covers(IReadOnlyList<string> floor, string relativePath) => PathPatterns.Matches(floor, relativePath);
+    public static bool Covers(IReadOnlyList<string> floor, string relativePath)
+    {
+        ArgumentNullException.ThrowIfNull(floor);
+
+        var path = PathCase.Refusing(PathPatterns.Normalize(relativePath));
+
+        return Keyed.GetValue(floor, static places => [.. places.Select(place => PathCase.Refusing(PathPatterns.Normalize(place))).Where(place => place.Text.Length > 0)])
+            .Any(place => PathCase.RefusingAtOrBelow(place, path));
+    }
 }

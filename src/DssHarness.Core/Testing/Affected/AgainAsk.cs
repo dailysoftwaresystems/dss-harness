@@ -87,7 +87,7 @@ public sealed record AgainAsk(IReadOnlyList<LegRedTest> Tests)
             // alone, one its command runs only where it is named, or only under the filter, would be gone.
             _ => new AgainAsk([])
             {
-                Ran = new AffectedTogether([.. chose.Units.Where(unit => unit.Source is not (AffectedSources.Named or AffectedSources.Filter)).Select(unit => unit.Name)], chose.NamedFor) { Filters = chose.Filters },
+                Ran = new AffectedTogether([.. chose.Units.Where(unit => unit.Source is not (AffectedSources.Named or AffectedSources.Filter)).SelectMany(unit => unit.Naming)], chose.NamedFor) { Filters = chose.Filters },
             },
         };
     }
@@ -305,15 +305,16 @@ public static class AgainOutcomes
 /// and in one process.
 /// </summary>
 /// <remarks>
-/// A run given a filter as written ran some tests of a unit, and none knows which it left: a unit is told by it only where a
-/// test of it is red, never as a whole. Where nothing was listed, the names are the first its runner says it lists such a test
+/// A run given a filter as written ran some tests of a unit, and none knows which it left; and a unit chosen in part ran those
+/// alone: a unit is told by either only where a test of it is red, never as a whole, for a part that passed is no unit that did. Where nothing was listed, the names are the first its runner says it lists such a test
 /// by (<see cref="Shards.ITestShardStrategy.ListedAs"/>) - never a later one, which only a listing tells from another test's -
 /// and the class its report names it of. A file's word that it was loaded tells nothing unless it is red.
 /// </remarks>
 /// <param name="strategy">The strategy that serves the leg's runner.</param>
 /// <param name="unitOf">Each name the listing's units list, with the unit that holds it (<see cref="Shards.ShardedTests.UnitsOf"/>); <see langword="null"/> where nothing was listed.</param>
 /// <param name="filtered">Whether the leg ran under a filter given as written.</param>
-internal sealed class NamesCame(Shards.ITestShardStrategy strategy, IReadOnlyDictionary<string, string>? unitOf, bool filtered)
+/// <param name="parts">The units that ran in part (<see cref="AffectedUnit.Only"/>), by name; none where every one ran whole.</param>
+internal sealed class NamesCame(Shards.ITestShardStrategy strategy, IReadOnlyDictionary<string, string>? unitOf, bool filtered, IReadOnlySet<string> parts)
 {
     private readonly Dictionary<string, string> _came = new(StringComparer.Ordinal);
 
@@ -388,16 +389,21 @@ internal sealed class NamesCame(Shards.ITestShardStrategy strategy, IReadOnlyDic
 
     private IEnumerable<string> Names(ReportedTest test)
     {
-        // A red test is its unit's whatever the run left out; anything else says nothing of a unit a filter may have cut.
-        var unitToo = !filtered || test.Red;
-
+        // A red test is its unit's whatever the run left out; anything else says nothing of a unit a filter may have cut, or
+        // of which only a part ran.
         if (unitOf is null)
         {
-            return unitToo ? strategy.ListedAs(test).Take(1).Concat(test.Class is { } of ? [of] : []).Distinct(StringComparer.Ordinal) : [];
+            return !filtered || test.Red ? strategy.ListedAs(test).Take(1).Concat(test.Class is { } of ? [of] : []).Distinct(StringComparer.Ordinal) : [];
         }
 
-        return Shards.ShardedTests.UnitOf(strategy, unitOf, test) is not var (name, unit) ? []
-            : name == unit ? unitToo ? [unit] : []
+        if (Shards.ShardedTests.UnitOf(strategy, unitOf, test) is not var (name, unit))
+        {
+            return [];
+        }
+
+        var unitToo = test.Red || (!filtered && !parts.Contains(unit));
+
+        return name == unit ? unitToo ? [unit] : []
             : unitToo ? [unit, name] : [name];
     }
 }

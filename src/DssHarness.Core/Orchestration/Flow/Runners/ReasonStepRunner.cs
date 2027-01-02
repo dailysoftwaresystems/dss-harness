@@ -96,6 +96,21 @@ public sealed class ReasonStepRunner(
     /// <inheritdoc/>
     public string Type => "reason";
 
+    /// <summary>What <paramref name="work"/> makes, the run told that the step waits <paramref name="on"/> while it is made, however it ends.</summary>
+    private static async Task<T> ToldAsync<T>(FlowStepRun run, string on, Func<Task<T>> work)
+    {
+        run.Events.Held([on], []);
+
+        try
+        {
+            return await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            run.Events.Held([], []);
+        }
+    }
+
     /// <summary>
     /// The red legs of <paramref name="agent"/>'s newest red build or test (<see cref="FlowRunHeld.NewestRedLegsOf"/>), each
     /// as the step's conversation is handed it (<see cref="RedHands.Legs"/>), what its record says is not read of one
@@ -137,21 +152,27 @@ public sealed class ReasonStepRunner(
 
     /// <summary>
     /// What is found wrong with the step's answer for its agent to put right in its own conversation: what the checks that read
-    /// it find (<paramref name="found"/>), and, of a triage that asks a person about its issue, why the issue could not be filed
-    /// were the person to answer so (<see cref="FlowStepRun.MayFile"/>), by the registries' own door - of an answer that reads alone. Null where nothing judges it.
+    /// it find (<paramref name="found"/>), why the run could not act on it (<see cref="FlowStepRun.AnswerRefused"/>), and, of a triage that asks a person about its issue, why the issue could not be filed
+    /// were the person to answer so (<see cref="FlowStepRun.MayFile"/>), by the registries' own door - the last two of an answer that reads alone. Null where nothing judges it.
     /// </summary>
     private static Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? CorrectionsOf(
         FlowStepRun run,
         Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? found,
         IAgentIssues? registries,
         CancellationToken cancellationToken)
-        => run.MayFile is not { } mayFile || registries is null
+    {
+        var mayFile = registries is null ? null : run.MayFile;
+        var refused = run.AnswerRefused;
+
+        return mayFile is null && refused is null
             ? found
             : async answer =>
             [
                 .. found is null ? [] : await found(answer).ConfigureAwait(false),
-                .. answer.Unread.Count > 0 ? [] : await RefusedOf(mayFile(answer.Output), registries, cancellationToken).ConfigureAwait(false),
+                .. refused is null || answer.Unread.Count > 0 ? [] : await refused(answer.Output, cancellationToken).ConfigureAwait(false),
+                .. mayFile is null || answer.Unread.Count > 0 ? [] : await RefusedOf(mayFile(answer.Output), registries!, cancellationToken).ConfigureAwait(false),
             ];
+    }
 
     /// <summary>Why each of <paramref name="issues"/> could not be filed, naming the member of the answer it stands under where that answers for several.</summary>
     private static async Task<IReadOnlyList<string>> RefusedOf(IReadOnlyList<(string? Member, FlowIssueToFile Issue)> issues, IAgentIssues registries, CancellationToken cancellationToken)
@@ -184,7 +205,8 @@ public sealed class ReasonStepRunner(
     /// waits nowhere. Where no launch of the attempt ever began it is a new attempt (<see cref="FlowStepResult.NothingBegan"/>).
     /// An attempt that goes on with an answer has its conversation, which a new attempt would begin again and pay again: the
     /// engine runs the same one (<see cref="FlowStepResult.GoesOn"/>). One that fails there by anything but that conversation's
-    /// own records keeps the answer too, for the attempt that runs it again (<see cref="FlowStepResult.KeepsItsAnswer"/>).
+    /// own records keeps the answer too, for the attempt that runs it again (<see cref="FlowStepResult.KeepsItsAnswer"/>): whatever
+    /// was raised, a file's failure and a defect of this tool's among them, for the answer is paid for whoever is at fault.
     /// </remarks>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
@@ -198,16 +220,23 @@ public sealed class ReasonStepRunner(
         {
             result = await RunAskedAsync(run, launched, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception raised) when (!launched.Began && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && (goesOn || Unanswered.Ending(raised) is not null))
+        catch (Exception raised) when (!launched.Began && (goesOn
+            ? !cancellationToken.IsCancellationRequested && !KnownCauses.Stopped(raised)
+            : (KnownCauses.Answerable(raised) || raised is ProgramStartException) && EndingOf(raised) is not null))
         {
-            result = Unanswered.Ending(raised) is { } ending ? FlowStepResult.Refused(ending) : FlowStepResult.Raised(raised);
+            result = EndingOf(raised) is { } ending ? FlowStepResult.Refused(ending) : FlowStepResult.Raised(raised);
         }
 
         return launched.Began || result.Passed ? result
+            : result.HeldBy is not null ? result with { NothingBegan = true, KeepsItsAnswer = goesOn }
             : result.NotAnswered ? goesOn ? result with { GoesOn = true } : result with { NothingBegan = true }
             : goesOn && !launched.ReadsItsConversation ? result with { KeepsItsAnswer = true }
             : result;
     }
+
+    /// <summary>What <paramref name="raised"/> ends the step with where the machine did not answer, or another process's launch keeps a git of it from running; null for any other.</summary>
+    private static HarnessException? EndingOf(Exception raised)
+        => Unanswered.Ending(raised) ?? (Git.LaunchHold.Of(raised) is null ? null : raised as HarnessException);
 
     /// <summary>
     /// Names this attempt in the record of <paramref name="agent"/> as the one its tree stands for, once a launch began on the
@@ -375,6 +404,33 @@ public sealed class ReasonStepRunner(
         order = program.Order;
 
         var workspace = launch.Workspace(agentRecord, context.Layout, layout.AgentPlaceAt(fileSystem, agent).WorkDirectory, layout, store.MadeAt(layout));
+
+        // An older issue an agent reported whose evidence cites red tests is asked of no model before the engine has run those
+        // tests on the run's base commit, which the triage's tree is: none red there, and the issue is none.
+        ReportedReds? reported = null;
+
+        if (goingOn is null && run.Issue is { Cited: { Count: > 0 } cited } told && workspace.Worktree is { } atBase && place.StartCommit is { } baseCommit && agentRecord is { Reads: true } && string.Equals(agentRecord.Base, baseCommit, StringComparison.Ordinal))
+        {
+            var directory = layout.InstanceDirectory(fileSystem, run.Instance, agent);
+
+            reported = await ReportedReds.FindAsync(
+                fileSystem,
+                directory,
+                baseCommit,
+                cited,
+                (records, asks, skipBuild, token) => legTools.AgainAsync(
+                    new FlowStepLegsRequest(context.Config, context.Layout.MainCheckoutRoot, atBase, directory, records, RedLogs: false, $"'{run.Spelling}'", Type),
+                    FlowUse.PriorityOf(place.Definition, run.DeclaredIn(place.Definition)),
+                    asks,
+                    skipBuild,
+                    new LegStepRunner.StepWatch(run.Events, letsTheTreeGo: false, tellsPlaces: false), token),
+                cancellationToken).ConfigureAwait(false);
+
+            if (reported.FallsAway)
+            {
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: reported.Answer(told));
+            }
+        }
 
         // Its tree holds the submodules its commit records, but for one the main checkout has nothing to lend of.
         var (submodules, empty) = workspace.Worktree is { } itsTree && agentRecord.Base is { } itsCommit
@@ -630,6 +686,11 @@ public sealed class ReasonStepRunner(
 
         // An attempt that goes on in a tree brought there again since it waited is told so first, before what it goes on
         // with: whatever it remembers writing there is gone.
+        if (reported is not null)
+        {
+            filled = $"{filled}\n\n{reported.Said()}";
+        }
+
         if (broughtAgain is not null)
         {
             filled = $"{broughtAgain}\n\n{filled}";
@@ -665,10 +726,10 @@ public sealed class ReasonStepRunner(
             (webSearch, mask) = webSearch.Renewing(began, logins, context.Layout);
         }
 
-        // The step's graph holds the read its view was made from until the step ends.
+        // The step's graph holds the read its view was made from until the step ends. What its making takes is told as the wait it is.
         using var stepGraph = graphService is null || itemChanges is null
             ? null
-            : await FlowStepGraph.OfAsync(
+            : await ToldAsync(run, FlowWaits.CodebaseGraph, () => FlowStepGraph.OfAsync(
                 graphService,
                 itemChanges,
                 store,
@@ -687,7 +748,7 @@ public sealed class ReasonStepRunner(
                 ground,
                 seeds,
                 mask,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken)).ConfigureAwait(false);
 
         // The conversation this attempt goes on with, where its answers gave it one to go on with: the session the
         // step's own stream names last, there for the handing only where the engine stored one. A client that renders
@@ -790,10 +851,10 @@ public sealed class ReasonStepRunner(
             Conversation: conversation,
             new AgentLimits(
                 definition?.MaxTurns,
-                FlowRunBudget.Bound(definition?.MaxBudgetUsd, run.BudgetLeftUsd),
+                definition?.MaxBudgetUsd,
                 definition?.MaxMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
                 definition?.StallSeconds,
-                place.Definition.HandoffSeconds),
+                place.Definition.HandoffSeconds) { RunsDollars = place.Definition.Budget?.Usd is not null },
             Mask: mask)
         {
             RecordDirectory = layout.InstanceDirectory(fileSystem, run.Instance, agent),
@@ -845,6 +906,7 @@ public sealed class ReasonStepRunner(
             // The notes to them, for a step that writes its own slice's code: a reviewer sends none, and is given none.
             Notes = run.WritesItsItem && workspace.Worktree is { } sendsFrom ? notes.Of(place, context, run.Instance, sendsFrom) : null,
             KeepsStanding = true,
+            WaitsFor = why => run.Events.Held(why is null ? [] : [FlowWaits.Launch(why)], []),
             TreeMark = mark,
             HandsOffFull = true,
             Calls = calls,
@@ -866,6 +928,7 @@ public sealed class ReasonStepRunner(
                     RedLogs: workspace.Worktree is not null)
                 {
                     Scratch = workspace is { Worktree: not null, OnlyReads: true },
+                    Listings = layout.ListedDirectory,
                     Priority = FlowUse.PriorityOf(place.Definition, run.DeclaredIn(place.Definition)),
                 },
                 cancellationToken).ConfigureAwait(false),
@@ -935,6 +998,12 @@ public sealed class ReasonStepRunner(
 
         try
         {
+            // A run that was stopped takes in nothing more: the next step of its tree compares all of it as it begins.
+            if (stepGraph is not null && !cancellationToken.IsCancellationRequested)
+            {
+                await stepGraph.UpToDateAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             graphUse = stepGraph?.Ended(graphService!, fileSystem, platform.PathComparison, layout);
         }
         catch (Exception ex)
@@ -951,7 +1020,12 @@ public sealed class ReasonStepRunner(
         };
 
         FlowStepResult Answered()
-            => Ended(result!, run.Spelling, stored, FlowRunBudget.RunsShareBinds(definition?.MaxBudgetUsd, run.BudgetLeftUsd)) with
+            => Ended(
+                result!,
+                run.Spelling,
+                stored,
+                evidence => ReportedReds.CitedIn(fileSystem, evidence, NumbersOf(layout, agent, layout.InstanceDirectory(fileSystem, run.Instance, agent)).Of, Path.GetDirectoryName(layout.InstanceDirectory(fileSystem, run.Instance, agent))!),
+                evidence => ReportedReds.RestsOnARefusal(fileSystem, evidence, NumbersOf(layout, agent, layout.InstanceDirectory(fileSystem, run.Instance, agent)).Of, Path.GetDirectoryName(layout.InstanceDirectory(fileSystem, run.Instance, agent))!)) with
             {
                 LimitHandoff = result is { Status: AgentRunStatus.ContextHandedOff, Handoff.Answer: { } left } ? WithCalls(left, layout, agent, layout.InstanceDirectory(fileSystem, run.Instance, agent)) : null,
             };
@@ -1265,16 +1339,15 @@ public sealed class ReasonStepRunner(
     /// incomplete, whatever it ended, and the stop's own answer (<see cref="FlowStepResult.AnswersTheStop"/>) - what it left
     /// carried apart (<see cref="FlowStepResult.StopLeft"/>), so an end that replaces it says the stop once, never its words
     /// again as something met beside it; the person asked is the step's question; a limit of the step's own asks, saying
-    /// whether a stored conversation of the attempt can be handed, which is where the answer <c>more</c> is offered - save
-    /// a budget the run's share of its own budget bounded, which is the run's reserve reached and pauses the run for its
-    /// budget; every account at its limit, or the provider's service failing past the client's own tries, pauses the run
+    /// whether a stored conversation of the attempt can be handed, which is where the answer <c>more</c> is offered; every account at its limit, or the provider's service failing past the client's own tries, pauses the run
     /// safely and resumes this very step; and a failure or a refusal ends the step with its own words.
     /// </summary>
     /// <param name="result">How the agent's run ended.</param>
     /// <param name="instance">The step instance's name, for the words that name it.</param>
     /// <param name="storedConversation">Whether a stored conversation of the attempt exists for a client to be handed.</param>
-    /// <param name="runsShare">Whether the agent's budget was the run's share before its reserve, and not its own bound (<see cref="FlowRunBudget.RunsShareBinds"/>).</param>
-    private static FlowStepResult Ended(AgentRunResult result, string instance, bool storedConversation, bool runsShare)
+    /// <param name="cited">The red tests the evidence of an issue it reports cites.</param>
+    /// <param name="refused">Whether the evidence of an issue it reports rests on refused calls alone.</param>
+    private static FlowStepResult Ended(AgentRunResult result, string instance, bool storedConversation, Func<JsonNode?, IReadOnlyList<FlowCitedRed>> cited, Func<JsonNode?, bool> refused)
     {
         if (result.Problem() is { } wrong)
         {
@@ -1291,7 +1364,7 @@ public sealed class ReasonStepRunner(
                 passed: true,
                 HarnessExit.Success,
                 output: output,
-                preExisting: FlowPreExistingReport.In(output))
+                preExisting: FlowPreExistingReport.In(output, cited, refused))
                 with { Assumptions = result.Assumptions },
             AgentRunStatus.Asked => FlowStepResult.Asking(
                 new FlowQuestion(FlowQuestions.RunsOwn, "ask", instance, AskedProblemOf(result, instance), FlowQuestions.OptionsOf("ask", step: null))
@@ -1314,7 +1387,6 @@ public sealed class ReasonStepRunner(
             AgentRunStatus.Stalled or AgentRunStatus.TimedOut or AgentRunStatus.Truncated
                 => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, result.Error ?? "the step's agent ended incomplete"),
             AgentRunStatus.MaxTurns => AtLimit(result, "turns", instance, storedConversation),
-            AgentRunStatus.BudgetSpent when runsShare => FlowStepResult.AtTheRunsReserve($"'{instance}' spent what was left of the run's budget before its reserve{(result.Error is { } spent ? $" ({spent})" : string.Empty)}"),
             AgentRunStatus.BudgetSpent => AtLimit(result, "budget", instance, storedConversation),
             AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff => AtLimit(result, "context", instance, storedConversation),
             _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, result.Error ?? $"'{instance}'s agent failed") with { Assumptions = result.Assumptions },
@@ -1502,12 +1574,14 @@ public sealed class ReasonStepRunner(
         => step.Outputs is { } named
             ? new AgentOutput(
                 step.Name,
-                run.Checks.Count > 0 ? FlowIssueGroup.SchemaOf(SchemaWholeOf(files, layout, workflow, step, named), run.Checks) : SchemaWholeOf(files, layout, workflow, step, named),
-                MaxRepairs: 2,
+                run.Checks.Count > 0 ? FlowIssueGroup.SchemaOf(SchemaWholeOf(files, layout, workflow, step, named), run.Checks)
+                    : run.SmallMends.Count > 0 ? FlowMendAnswers.SchemaOf(SchemaWholeOf(files, layout, workflow, step, named), run.SmallMends)
+                    : SchemaWholeOf(files, layout, workflow, step, named),
                 AskRounds: step.Ask == true ? Math.Max(0, (step.AskRounds ?? 2) - run.Answers.Count(given => given.Kind == "ask" && run.Holds(given))) : null)
             {
                 Holds = run.Checks.Count > 0 ? answer => FlowIssueGroup.Problems(answer, run.Checks, run.AnswerHolds) : run.AnswerHolds,
                 Corrections = run.AnswerCorrections,
+                JudgedAfter = run.AnswerJudgedAfter,
             }
             : null;
 

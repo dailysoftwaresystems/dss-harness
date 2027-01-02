@@ -523,7 +523,7 @@ public sealed partial class FlowCoordinator
             ChainsTurned(IsTriage(instance) ? instance : instance.RaisedBy);
         }
 
-        if (instance.ChecksToo.Count > 0)
+        if (instance.ChecksToo.Count > 0 || instance.CheckedIn is not null)
         {
             _holds.Release(new CheckedBy(instance.Id));
         }

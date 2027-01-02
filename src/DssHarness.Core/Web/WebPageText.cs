@@ -224,6 +224,8 @@ public static class WebPageText
 
         for (var mark = first; mark is not null && !ReferenceEquals(mark, end); mark = mark.After)
         {
+            Work.Step();
+
             if (++walked % MarksBetweenLooks == 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();

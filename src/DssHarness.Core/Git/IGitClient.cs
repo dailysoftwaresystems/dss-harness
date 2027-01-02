@@ -16,6 +16,9 @@ namespace DssHarness.Core.Git;
 /// </remarks>
 public interface IGitClient
 {
+    /// <summary>The trees whose git directories are pinned while isolated work writes there, which this client's git is run by; null where it keeps none.</summary>
+    GitDirectoryPins? Pins => null;
+
     /// <summary>
     /// Whether git is not known missing: a usable git executable on PATH, or one whose place a look made before it starts
     /// cannot establish - the PATH listing an entry that is no whole path, which git's own start reads from where it starts
@@ -153,6 +156,19 @@ public interface IGitClient
     async Task<GitStatusAtHead> ReadStatusAtHeadAsync(string directory, CancellationToken cancellationToken = default)
         => new(
             await ReadStatusAsync(directory, cancellationToken).ConfigureAwait(false),
+            await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// <see cref="ReadStatusAtHeadAsync(string, CancellationToken)"/>, with what lies under each of <paramref name="leftOut"/> left
+    /// out, as <see cref="ReadStatusAsync(string, IReadOnlyList{string}, CancellationToken)"/> leaves it out.
+    /// </summary>
+    /// <param name="directory">The work tree's top.</param>
+    /// <param name="leftOut">Directories in it, each as this machine spells it, under <paramref name="directory"/>.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">git could not read the status.</exception>
+    async Task<GitStatusAtHead> ReadStatusAtHeadAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => new(
+            await ReadStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false),
             await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
 
     /// <summary>
@@ -526,10 +542,10 @@ public interface IGitClient
     /// both came from, else as the other side's: the entry git itself keeps the mode of.
     /// </summary>
     /// <param name="directory">The work tree's root.</param>
+    /// <param name="own">What its own index lists (<see cref="ListIndexAsync(string, CancellationToken, NestedRepository?)"/>), as the asker was told it.</param>
     /// <param name="nested">Each directory below it that holds a <c>.git</c> of its own, by its path from it with forward separators.</param>
-    /// <param name="cancellationToken">Cancels the git processes: one listing for each repository.</param>
-    /// <exception cref="HarnessException">git could not read the tree's own index.</exception>
-    Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default);
+    /// <param name="cancellationToken">Cancels the git processes: one listing for each repository nested.</param>
+    Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyList<GitIndexEntry> own, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Makes the index of the repository at <paramref name="directory"/> hold exactly <paramref name="paths"/>:
@@ -683,6 +699,21 @@ public interface IGitClient
     /// </summary>
     /// <exception cref="HarnessException">git could not walk the history.</exception>
     Task<int> CountRepositoryCommitsAsync(
+        string gitDirectory,
+        IReadOnlyList<string> revisions,
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null);
+
+    /// <summary>
+    /// How many of the commits <see cref="CountRepositoryCommitsAsync"/> counts were committed by the person whose git this is: by the address git would commit
+    /// with in that repository now, in any case. None where git has none there, as it commits nothing then. The address is compared here and told to nobody.
+    /// </summary>
+    /// <param name="gitDirectory">The repository's git directory.</param>
+    /// <param name="revisions">The commits, as <c>git rev-list</c> takes them.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="kept">Commits left out, with all each reaches.</param>
+    /// <exception cref="HarnessException">git could not walk the history.</exception>
+    Task<int> CountCommittedHereAsync(
         string gitDirectory,
         IReadOnlyList<string> revisions,
         CancellationToken cancellationToken = default,
@@ -890,6 +921,18 @@ public interface IGitClient
     /// </summary>
     /// <exception cref="HarnessException">git could not say where the record is kept, or it could not be read.</exception>
     Task<IReadOnlyList<string>> ListMergeHeadsAsync(string directory, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What <see cref="GetBranchAsync"/> and <see cref="ListMergeHeadsAsync"/> answer, told by one git where HEAD names a commit; asked
+    /// one by one where it names none yet, or where git calls one of the names ambiguous.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <exception cref="HarnessException">git could not answer, or the record could not be read.</exception>
+    async Task<(string? Branch, IReadOnlyList<string> MergeHeads)> GetBranchAndMergeHeadsAsync(string directory, CancellationToken cancellationToken = default)
+        => (
+            await GetBranchAsync(directory, cancellationToken).ConfigureAwait(false),
+            await ListMergeHeadsAsync(directory, cancellationToken).ConfigureAwait(false));
 
     /// <summary>
     /// Whether the clone holding <paramref name="directory"/> is shallow, its history cut short, or <see langword="null"/>
@@ -1172,6 +1215,16 @@ public interface IGitClient
     Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default, bool ofASubmodule = false);
 
     /// <summary>
+    /// <see cref="DescribeHistoryAsync(string, bool, CancellationToken, bool)"/> of a tree of the asker's own whose HEAD names <paramref name="commit"/>, as the
+    /// same asker was just told with what changed since (<see cref="ReadStatusAtHeadAsync(string, CancellationToken)"/>): the commit is not asked again, so it and the changes are of one moment.
+    /// </summary>
+    /// <param name="directory">The tree.</param>
+    /// <param name="commit">The commit its HEAD names; null where it names none yet.</param>
+    /// <param name="whole">Whether every commit behind it is asked for.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    Task<GitHistoryWanted> DescribeHistoryAsync(string directory, string? commit, bool whole, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Writes, into the directory <paramref name="into"/>, a pack of what <paramref name="wanted"/> asks for: the commit
     /// and all its tree names, and every commit behind it where they are all asked for - less what
     /// <paramref name="leftOut"/>, a commit the other repository holds, already gives it.
@@ -1216,6 +1269,16 @@ public interface IGitClient
     Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false);
 
     /// <summary>
+    /// <see cref="ReadHistoryAsync"/>, where <paramref name="directory"/> is the top of a repository of its own; null where it is in another's work tree, or in
+    /// none. By one git, where its HEAD names a commit.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="wanted">What is asked of it; null for how it stands alone.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <param name="ours">Whether the repository holds nothing of anybody's.</param>
+    Task<GitHistoryHeld?> ReadOwnHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false);
+
+    /// <summary>
     /// Keeps <paramref name="piece"/>, the bytes of the pack named <paramref name="pack"/> from <paramref name="offset"/>
     /// on, aside in the repository whose top is <paramref name="directory"/>, until <see cref="TakeHistoryAsync"/> takes
     /// the pack whole. A piece at the start begins the pack again, and clears what an earlier one left unfinished.
@@ -1236,6 +1299,19 @@ public interface IGitClient
     /// object of the repository is touched.
     /// </exception>
     Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default, string? within = null);
+
+    /// <summary>
+    /// The hashes of the pieces kept of the pack <paramref name="pack"/> names by a carrying whose connection was lost, from its
+    /// start and as far as each follows the last, taken now (<see cref="Sync.ArrivingPieces.Held"/>); every other pack's are removed.
+    /// </summary>
+    /// <param name="directory">The top of the repository's own work tree.</param>
+    /// <param name="pack">The name git gave the pack.</param>
+    /// <param name="bytes">How many bytes the pack holds.</param>
+    /// <param name="pieceBytes">How many bytes each piece but the last holds.</param>
+    /// <param name="cancellationToken">Cancels the git process, and the reading.</param>
+    /// <param name="within">As <see cref="ReceiveHistoryAsync"/> takes it.</param>
+    /// <exception cref="HarnessException">What is kept could not be read or removed (<see cref="Sync.SyncRefusals.Unwritten"/>).</exception>
+    Task<Sync.PiecesHeld> HeldHistoryAsync(string directory, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default, string? within = null);
 
     /// <summary>
     /// Makes the HEAD of the repository whose top is <paramref name="directory"/> name the commit
@@ -1332,6 +1408,47 @@ public interface IGitClient
     /// <summary>Says that the tree at <paramref name="tree"/>, one the tool made (<see cref="Laid"/>), is gone.</summary>
     /// <param name="tree">Where its root was, whole.</param>
     void TakenAway(string tree);
+
+    /// <summary>
+    /// Notes, where no isolated work writes and on the disk before it answers, that the deletion of the tree at <paramref name="tree"/> begins, whose every check has passed: a deletion cut off then is finished by
+    /// that note (<see cref="DeletionBegan"/>), for git tells nothing of a tree half gone. Gone with the tree (<see cref="TakenAway"/>).
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="mainCheckoutRoot">The main checkout it is a tree of.</param>
+    /// <param name="address">Its address there.</param>
+    /// <returns>Whether it is noted: not from inside an isolation of the tool's, nor where the account has no home to keep it in, or the tree's volume tells no directory from another.</returns>
+    /// <exception cref="HarnessException">It could not be noted.</exception>
+    bool DeletionBegins(string tree, string mainCheckoutRoot, string address);
+
+    /// <summary>Whether the deletion of the very directory at <paramref name="tree"/> as the tree <paramref name="address"/> of <paramref name="mainCheckoutRoot"/> was noted to begin (<see cref="DeletionBegins"/>).</summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
+    /// <param name="address">Its address there.</param>
+    /// <exception cref="HarnessException">It could not be told.</exception>
+    bool DeletionBegan(string tree, string mainCheckoutRoot, string address);
+
+    /// <summary>
+    /// How many gits of the tool's wrote the tree at <paramref name="tree"/> through its mirror, in any process, once whoever has the mirror now let go of it: asked before a last look at the tree, for
+    /// <see cref="HoldMirrorAsync"/> to tell one that wrote since.
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    /// <exception cref="IOException">The lock could not be taken for another reason than its holder.</exception>
+    Task<long> MirrorWritesAsync(string tree, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Holds the mirror of the tree at <paramref name="tree"/> alone, once every git of the tool's in any process has let go of it, until the answer is disposed: for the tree's removal, which on Windows
+    /// a file such a git has open stops part way. No git of the tool's is to be asked over the tree meanwhile, for it would wait for this.
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="writes">What <see cref="MirrorWritesAsync"/> answered before the tree was looked at last; null where no look is to be kept true.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    /// <returns>
+    /// Whether a git of the tool's wrote the tree since <paramref name="writes"/>, and then nothing is held; else the hold, null where no git of the tool's can meet a mirror of it: the tree has no git directory of its
+    /// own, or no launch ever made a place for locks.
+    /// </returns>
+    /// <exception cref="IOException">The lock could not be taken for another reason than its holder.</exception>
+    Task<(bool Written, IDisposable? Hold)> HoldMirrorAsync(string tree, long? writes, CancellationToken cancellationToken);
 
     /// <summary>
     /// Runs git in a git directory alone, named to it, whose work tree need not be there: a submodule's, in the main

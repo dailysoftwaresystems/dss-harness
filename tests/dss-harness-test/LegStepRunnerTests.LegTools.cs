@@ -259,6 +259,69 @@ public sealed partial class LegStepRunnerTests
     }
 
     /// <summary>
+    /// Every leg tool's answer says who mends what ended its leg where no change of the code does - by the leg's line, by the whole run's end and by a refusal raised before a leg ran - and says nothing
+    /// of a red leg, which the code mends, nor of a call that asked for what there is not. A problem shown by such calls alone rests on a refusal, read of the calls' own records; one that cites any other
+    /// call does not. Red where a tool leaves it out, or a refusal is read as a finding of the code.
+    /// </summary>
+    [Theory]
+    [InlineData("leg", LegVerdict.FileFailed, HarnessExit.FileFailed, "person")]
+    [InlineData("leg", LegVerdict.NotAdmitted, LegExit.NotAdmitted, "time")]
+    [InlineData("leg", LegVerdict.Failed, HarnessExit.CommandFailed, null)]
+    [InlineData("ended", LegVerdict.Passed, HarnessExit.Refused, "person")]
+    [InlineData("raised", LegVerdict.Passed, HarnessExit.ConfigInvalid, "person")]
+    [InlineData("raised", LegVerdict.Passed, HarnessExit.UsageError, null)]
+    public async Task EveryLegToolsAnswer_SaysWhoMendsARefusal_AndAProblemShownByItAloneRestsOnIt(string where, LegVerdict verdict, int exit, string? mend)
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var refusal = new HarnessException(exit, "the tool refused");
+        var legs = new FakeLegs
+        {
+            Answer = Result([new LegEntry { Leg = "native", Verdict = verdict, Detail = "why" }], exit, "the run ended") with { Stopped = where == "ended", EndedBy = where == "ended" ? refusal : null },
+            Answering = where == "raised" ? _ => throw refusal : null,
+        };
+        var steps = repository.Combine("steps");
+        var step = Path.Combine(steps, "one");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false);
+        var given = (await Tools(harness, legs, new TestIsolation()).OfAsync(at, Token))!;
+
+        string Records(string tool) => AgentLegCalls.RecordsOf(step, tool, "c");
+        var measure = new AgentMeasureCall("c", "native", [], "the cell", Records(AgentMeasureSupport.ToolName));
+        var list = new AgentListTestsCall("c", "native", Records(AgentLegCalls.ListTestsToolName));
+        var build = new AgentBuildCall("c", ["native"], KeepGoing: false, Records(AgentLegCalls.BuildToolName));
+        var run = new AgentRunnerCall("c", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), Records(AgentLegCalls.RunRunnerToolName));
+
+        (string Tool, string Records, JsonObject Said)[] answers =
+        [
+            (AgentMeasureSupport.ToolName, measure.Records, AgentMeasureSupport.Said(measure, await given.Measure!(measure, Token))),
+            (AgentLegCalls.ListTestsToolName, list.Records, AgentLegCalls.ListedSaid(list, await given.ListTests!(list, Token))),
+            (AgentLegCalls.BuildToolName, build.Records, AgentLegCalls.Said([], await given.Build!(build, Token), build.Records)),
+            (AgentLegCalls.RunRunnerToolName, run.Records, AgentLegCalls.Said([], await given.RunRunner!(run, Token), run.Records)),
+        ];
+
+        foreach (var (tool, records, said) in answers)
+        {
+            Assert.Equal((tool, mend), (tool, (string?)said["mend"]));
+            Assert.Equal((tool, where == "raised" && mend is not null ? HarnessLayout.ConfigFileRelative : null), (tool, (string?)said["file"]));
+
+            Directory.CreateDirectory(records);
+            File.WriteAllText(Path.Combine(records, tool == AgentMeasureSupport.ToolName ? AgentMeasureSupport.RecordFileName : AgentLegCalls.CallFileName), said.ToJsonString());
+        }
+
+        AgentCitedCall? Calls(int number) => number switch
+        {
+            >= 1 and <= 4 => new AgentCitedCall(number, "c", "one", answers[number - 1].Tool, "{}", "refused"),
+            5 => new AgentCitedCall(5, "s", "one", AgentTools.ViewFile, "{}", "12 lines"),
+            _ => null,
+        };
+        bool Rests(string evidence) => ReportedReds.RestsOnARefusal(harness.FileSystem, JsonNode.Parse(evidence), Calls, steps);
+
+        Assert.Equal(mend is not null, Rests("""[{"call":1},{"call":2},{"call":3},{"call":4},"the build ends at once"]"""));
+        Assert.False(Rests("""[{"call":3},{"call":5}]"""));
+        Assert.False(Rests("""["the build ends at once"]"""));
+    }
+
+    /// <summary>
     /// A measure's and a build_leg's answer name where the leg builds and what its project declares the build to make: from the
     /// agent's tree's root where that is in it - a leg's copy too - else as the leg's machine spells it; nothing of a leg that
     /// builds nothing. Red where an agent is left to look for what it built.
@@ -802,6 +865,56 @@ public sealed partial class LegStepRunnerTests
 
         Assert.Equal(((IReadOnlyList<LegListedUnit>?)null, "no leg 'absent' is declared: the run's legs are native"), (undeclared.Units, undeclared.Reason));
         Assert.Equal(4, legs.Asked.Count);
+    }
+
+    /// <summary>
+    /// A leg's tests are listed once for a tree in a run: a second call on a tree that holds the same - another agent's, by
+    /// other tools of the run, or one that asks at the same moment - is answered the first's listing with nothing built, and
+    /// says so; a tree with a file changed is listed on its own build, and one changed while its leg ran is kept for no call.
+    /// Red where the second builds again, or a changed tree is answered of the unchanged.
+    /// </summary>
+    [Fact]
+    public async Task ATreeTheRunListedAlready_IsAnsweredFromThatListing_AndNothingIsBuilt()
+    {
+        using var run = new TempDirectory();
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        LegListedUnit[] units = [new("Shop.CartTests", ["Shop.CartTests.Adds"])];
+        Action? meanwhile = null;
+        var legs = new FakeLegs
+        {
+            Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.SkippedNotSelected, Listed = units }], HarnessExit.Success, "listed"),
+            WhileItRuns = _ => meanwhile?.Invoke(),
+        };
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), run.Combine("step"), run.Combine(CommittedHarness.DirectoryName), "'plan'", "reason", RedLogs: false) { Listings = run.Combine("listed") };
+        var tools = Tools(harness, legs, new TestIsolation());
+        var one = (await tools.OfAsync(at, Token))!;
+        var other = (await tools.OfAsync(at with { StepDirectory = run.Combine("other"), Who = "'audit'" }, Token))!;
+
+        var both = await Task.WhenAll(List(one, "l1"), List(other, "l2"));
+
+        Assert.All(both, listed => Assert.Equal(["Shop.CartTests.Adds"], Assert.Single(listed.Units!).Tests));
+        _ = Assert.Single(legs.Asked);
+        Assert.Contains("nothing was built: this run listed the leg on a tree that held the same already, what git ignores not compared, in '/runs/r'", both.Select(listed => listed.Detail));
+
+        // A later process of the run reads it from the run's own place.
+        var later = (await Tools(harness, legs, new TestIsolation()).OfAsync(at, Token))!;
+        Assert.NotNull((await List(later, "l3")).Units);
+        _ = Assert.Single(legs.Asked);
+
+        repository.WriteFile("added.txt", "one\n");
+        meanwhile = () => repository.WriteFile("added.txt", "two\n");
+        _ = await List(one, "l4");
+        meanwhile = null;
+        Assert.Equal(2, legs.Asked.Count);
+
+        repository.WriteFile("added.txt", "one\n");
+        _ = await List(one, "l5");
+        Assert.Equal(3, legs.Asked.Count);
+        _ = await List(one, "l6");
+        Assert.Equal(3, legs.Asked.Count);
+
+        Task<AgentTestListing> List(AgentLegs given, string id) => given.ListTests!(new AgentListTestsCall(id, "native", run.Combine("calls", id)), Token);
     }
 
     /// <summary>

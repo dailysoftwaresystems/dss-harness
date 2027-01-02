@@ -252,7 +252,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
 
         foreach (var step in run.Kept.NotStarted
             .Where(step => !step.Step.IsGroup)
-            .OrderBy(step => step.RaisedByUpdate is null)
+            .OrderBy(step => step.RaisedByUpdate is null && step.Issue is not { Blocks: true } && !step.MendsABlocker)
             .ThenBy(step => step.DrawnIn == 0 ? long.MaxValue : step.DrawnIn)
             .ThenBy(step => step.Place.Turn))
         {
@@ -775,7 +775,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             && group.Children.All(ScopeEnded);
 
     /// <summary>
-    /// The redirect made next: the first the run owes, once nothing it resets runs and what its source did in the main tree
+    /// The redirect made next: the first the run owes, once nothing it resets runs, nor what was raised for the ending of one of those, and what its source did in the main tree
     /// is taken in. One that asks holds all behind it, as one that waits does; one that resets anything outside the scope a plan update is
     /// planned in waits for the update and holds none.
     /// </summary>
@@ -797,6 +797,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             var quiet = redirect.SentBack is { PlansFor: not null } || redirect.Set
                 .Select(entry => entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name))
                 .OfType<FlowInstance>()
+                .Concat(redirect.Left)
                 .SelectMany(instance => instance.Step.IsGroup ? ScopesOf(instance).SelectMany(StepsWithin) : [instance])
                 .All(step => step.Step.IsGroup || step.State is not FlowInstanceState.Running);
 
@@ -877,9 +878,11 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         return WaitsOf(wired, scope, step.IsAlways) is { Count: > 0 } waits ? waits
             : run.WaitsForTheIssues(step) && run.IssuesUndecidedAnew ? [FlowWaits.IssuesDecided]
             : step is { CheckedIn: { } by, Verdict: null } && run.At(by) is { Left: true, Verdicts: null } visit ? [FlowWaits.CheckedIn(visit.Spelling)]
+            : run.StillToJoin(step) is { } joining ? [FlowWaits.MendedTogether(joining.Spelling)]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
             : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
             : HeldByAFoldPartWay(step) is { } fold ? [FlowWaits.RestOfFold(fold.Spelling)]
+            : run.MenderWaitedForAnew(step) is { } mended ? [mended]
             : run.WaitsForTheDisk(step) is { } shortOf ? [shortOf]
             : run.NeedsASeat(step) ? [FlowWaits.OpenAgents]
             : [];

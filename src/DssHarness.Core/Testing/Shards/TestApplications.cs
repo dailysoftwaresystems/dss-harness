@@ -284,8 +284,20 @@ internal static class TestApplications
 
         IReadOnlyList<string> report = ReportOf(handed, offered) is { } asked ? [asked] : [];
 
-        return new TestListing(UnitsOf(listed.SelectMany(application => application.Tests), given), [given, .. report])
+        var alone = AloneBy(given, handed, offered, listed.SelectMany(application => application.Tests));
+
+        // Which never run beside each other no listing says: read of each application's own assembly.
+        var marks = listed.Select(application => (application.Tests, Read: DotnetMarks.Read(tests, application.Application.Path, tests.Start))).ToList();
+
+        return new TestListing(
+            UnitsOf(
+                listed.SelectMany(application => application.Tests),
+                given,
+                alone,
+                [.. marks.Where(assembly => assembly.Read.Marks is not null).Select(assembly => (assembly.Read.Marks!, assembly.Tests.Select(test => test.Class!)))]),
+            [given, alone ?? given, .. report])
         {
+            OneAtATime = marks.Select(assembly => assembly.Read.Unread).FirstOrDefault(unread => unread is not null) ?? OneWorker.OfApplication(tests, handed, tests.ApplicationsStart),
             MayBeGone = "a theory whose data is made anew each time - of a new GUID, the time, a random value - may have had other rows when it ran",
         };
     }
@@ -322,8 +334,10 @@ internal static class TestApplications
     /// <summary>The units of <paramref name="tests"/>: a class each, over every application it is in.</summary>
     /// <param name="tests">The tests of every application, each of a class.</param>
     /// <param name="given">The option they are given by: their classes, their methods, or any other by their ids.</param>
-    public static IReadOnlyList<TestUnit> UnitsOf(IEnumerable<ApplicationTest> tests, string given)
-        => DotnetClasses.Of(tests.Select(test => (test.Class!, new ListedTest(test.Full, NameBy(test, given)) { Off = test.Off })));
+    /// <param name="alone">The option one of them is given by with no other of its class (<see cref="AloneBy"/>); <see langword="null"/> where none can be.</param>
+    /// <param name="marks">What each application's own assembly says of its classes (<see cref="DotnetClasses.Of"/>).</param>
+    public static IReadOnlyList<TestUnit> UnitsOf(IEnumerable<ApplicationTest> tests, string given, string? alone, IReadOnlyList<(DotnetMarks Marks, IEnumerable<string> Classes)>? marks = null)
+        => DotnetClasses.Of(tests.Select(test => (test.Class!, new ListedTest(test.Full, NameBy(test, given)) { Off = test.Off, Alone = alone is null ? null : NameBy(test, alone) })), marks);
 
     /// <summary>
     /// A run given <paramref name="units"/> in a file after <paramref name="arguments"/>, and asked for the
@@ -346,8 +360,11 @@ internal static class TestApplications
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var given = listing.About[0];
-        var told = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).ToLookup(name => given != ById || LineOf(name) is not null);
+        // Its options that name a class and a method choose only what both do, so where any unit is a part, all are given as its tests are.
+        IReadOnlyList<TestUnit> dealt = [.. units];
+        var parts = dealt.Any(unit => unit.Part);
+        var given = listing.About[parts ? 1 : 0];
+        var told = dealt.SelectMany(unit => unit.Tests).Select(test => parts ? test.Alone! : test.Given).Distinct(StringComparer.Ordinal).ToLookup(name => given != ById || LineOf(name) is not null);
         var lines = told[true].Select(name => given == ById ? LineOf(name)! : name).ToList();
         var beside = GivenText.Divide(told[false], GivenText.LengthOf, GivenText.LengthOf(given), out var tooLong, GivenText.RoomOf(tests.Command))
             ?? throw new HarnessException(
@@ -373,7 +390,7 @@ internal static class TestApplications
                 {
                     Command = run.Command with
                     {
-                        Arguments = [.. arguments(run), .. file, .. names.Count == 0 ? [] : names.Prepend(given), .. listing.About.Skip(1)],
+                        Arguments = [.. arguments(run), .. file, .. names.Count == 0 ? [] : names.Prepend(given), .. listing.About.Skip(2)],
                         Environment = new EnvironmentVariables(run.Command.Environment) { [IgnoredVariable] = ignoring },
                     },
                 };
@@ -507,6 +524,17 @@ internal static class TestApplications
                     && offered.All(options => options.Contains(option))
                     && tests.All(test => NameBy(test, option).All(IsPlain)))
                 ?? ById;
+
+    /// <summary>
+    /// The option a test is given by with no other of its class but the rows of one theory, where a unit is run in part
+    /// (<see cref="ListedTest.Alone"/>): that all are given by, where it is no class's; else their methods, where each is read
+    /// as itself. <see langword="null"/> where a class is the least they are given by: an id holds for the one process that
+    /// listed it where a theory's data is made anew, so none is given by it where a class's name could be.
+    /// </summary>
+    private static string? AloneBy(string given, IReadOnlyList<string> handed, IReadOnlyList<IReadOnlySet<string>> offered, IEnumerable<ApplicationTest> tests)
+        => given != ByClass ? given
+            : !Asks(handed, ByMethod) && offered.All(options => options.Contains(ByMethod)) && tests.All(test => NameBy(test, ByMethod).All(IsPlain)) ? ByMethod
+            : null;
 
     /// <summary>Whether a character is read as itself in a name: never a <c>*</c>, which stands for any text, nor what a line of a file of arguments is divided at.</summary>
     private static bool IsPlain(char character) => char.IsLetterOrDigit(character) || character is '.' or '+' or '_';

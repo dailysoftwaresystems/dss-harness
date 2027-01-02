@@ -1,5 +1,6 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -59,6 +60,8 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return null;
         }
 
+        await RefuseAWorkTreeElsewhereAsync(startDirectory, cancellationToken).ConfigureAwait(false);
+
         // Asking git for the main worktree is what makes worktree handling correct
         // without parsing the ".git" file ourselves. A worktree created on Windows
         // records a drive-lettered gitdir path that a POSIX git cannot follow, and
@@ -110,6 +113,15 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
 
         if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot, WorkWrites) is { } mark)
         {
+            // One whose deletion began has its git directory whole until its files are gone, and nothing done in it outlasts it.
+            if (_gitClient.DeletionBegan(repositoryRoot, mark.MainCheckout, mark.Agent))
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"'{ReportText.Printable(repositoryRoot)}' is an agent's repository of '{ReportText.Printable(mark.MainCheckout)}' whose deletion has begun and is not finished, so nothing is run from here. "
+                    + $"Where no command is at it, '{ToolPackage.Command} {Worktrees.WorktreeService.DeleteCommand} {mark.Agent}', from that checkout, finishes it.");
+            }
+
             if (await mark.NotLentAsync(_gitClient, _fileSystem, repositoryRoot, WorkWrites, cancellationToken).ConfigureAwait(false) is { } why)
             {
                 throw new HarnessException(
@@ -132,6 +144,65 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         {
             Start = prefix.Length > 0 ? new HarnessLayout.StartBelow(prefix.Split('/', StringSplitOptions.RemoveEmptyEntries), listed) : null,
         };
+    }
+
+    /// <summary>
+    /// Refuses a start in a checkout whose own configuration has git take another place for its work tree: every path of the run would be there, and what the command builds,
+    /// cleans or writes too. Asked of the checkout itself, never of what git tells of it: a place above the checkout holds the start as the checkout does.
+    /// </summary>
+    /// <param name="startDirectory">Where the command was started.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task RefuseAWorkTreeElsewhereAsync(string startDirectory, CancellationToken cancellationToken)
+    {
+        for (var checkout = Path.GetFullPath(startDirectory); checkout is not null; checkout = Path.GetDirectoryName(checkout))
+        {
+            (string File, string Named)? elsewhere;
+
+            try
+            {
+                if (await GitDirectoryOfAsync(checkout, cancellationToken).ConfigureAwait(false) is not { } git)
+                {
+                    continue;
+                }
+
+                elsewhere = GitOwnReach.WorkTreeElsewhere(_fileSystem, git, checkout);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw KnownCauses.OfADirectory(ex, why => $"which place git takes for the work tree of '{ReportText.Printable(checkout)}' could not be read: {why}");
+            }
+
+            if (elsewhere is var (file, named))
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"'{ReportText.Printable(checkout)}' is a checkout whose '{ReportText.Printable(file)}' names '{ReportText.Printable(named)}' as its work tree (core.worktree), "
+                    + "so every command here would read, build and write there. Take that setting out, or run it from there.");
+            }
+
+            return;
+        }
+    }
+
+    /// <summary>
+    /// The git directory of <paramref name="checkout"/>, as git finds it from there: its <c>.git</c>, every link followed, or the one a <c>.git</c> file names; null where git looks
+    /// on above, for there is none, or a directory with no HEAD, which is no repository to git.
+    /// </summary>
+    private async Task<string?> GitDirectoryOfAsync(string checkout, CancellationToken cancellationToken)
+    {
+        var git = Path.Combine(checkout, GitFile.Name);
+
+        if (_fileSystem.KindOf(git) == PathKind.None)
+        {
+            return null;
+        }
+
+        if (await GitFile.NamedAsync(_fileSystem, checkout, cancellationToken).ConfigureAwait(false) is { } named)
+        {
+            return _fileSystem.ResolveLinks(named);
+        }
+
+        return _fileSystem.StandsAtNameOrUnlooked(Path.Combine(git, "HEAD")) ? _fileSystem.ResolveLinks(git) : null;
     }
 
     /// <summary>Whether any live launch's work may write <paramref name="place"/>, whole: none known where no pins are given.</summary>

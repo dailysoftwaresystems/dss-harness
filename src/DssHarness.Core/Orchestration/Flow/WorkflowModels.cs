@@ -124,6 +124,13 @@ public sealed record WorkflowDefinition(
     public FlowRecover? Recover { get; init; } = null;
 
     /// <summary>
+    /// The files the definition's check read, each as it was written (<see cref="WorkflowFilesRead"/>): kept with a run, so a
+    /// later version of the tool that reads the same files in another way does not take them for changed. No part of what the
+    /// definition says; null where no check made it.
+    /// </summary>
+    public IReadOnlyList<WorkflowFileRead>? FilesRead { get; init; } = null;
+
+    /// <summary>
     /// The shape of the run's one codebase graph, said once for the run since every <c>graphify-codebase</c> step syncs
     /// the same graph; <see langword="null"/> where the workflow says nothing, and every default holds.
     /// </summary>
@@ -171,7 +178,8 @@ public sealed record FlowCodebaseGraph(
 /// choices. Within it - and where it says nothing, within <see cref="MostVisits"/> - a step that fails again after the
 /// recovery goes to it again, by its own <c>onFailure: recover</c>; the recovery never sends itself anything. It bounds
 /// that loop alone: the recovery takes the failures of any number of steps, and any number of issues, each counted on
-/// its own.
+/// its own. It is the most, too, that may stand one behind the other, each brought about by the one before it, whatever each
+/// was for (<see cref="FlowStepRecord.Behind"/>): what is met behind that many is asked about as well.
 /// </param>
 /// <param name="Steps">The recovery's own steps, which take every key the flow's steps take.</param>
 /// <param name="OnSuccess">Where the run goes once the recovery's steps are done: <see cref="FailedStep"/>.</param>
@@ -194,11 +202,15 @@ public sealed record FlowRecover(
 
     /// <summary>
     /// How many visits the recovery may make for one thing it takes - one step's failures in one scope, or one issue -
-    /// before the run asks: its <c>maxVisits</c>, else <see cref="MostVisits"/> - the one bound the engine holds the
+    /// and how many may stand one behind the other, before the run asks: its <c>maxVisits</c>, else <see cref="MostVisits"/> - the one bound the engine holds the
     /// recovery to and the facts of a run count by.
     /// </summary>
     [JsonIgnore]
     public int VisitsAllowed => MaxVisits ?? MostVisits;
+
+    /// <summary>Whether it only asks a person, in the workflow's own words, and sets no agent to anything: each of its steps is a <c>pause</c> no configuration answers (<see cref="WorkflowStep.Person"/>), save the take-in a send-back raises.</summary>
+    [JsonIgnore]
+    public bool AsksOnly => Steps.All(step => step is { Type: "pause", Person: true } || step.RaisedBySendBack);
 
     /// <summary>
     /// The recovery as a group of the flow: its steps under the reserved name (<see cref="FlowScope.Recovery"/>), its
@@ -706,6 +718,21 @@ public sealed record FlowUse(
     }
 
     /// <summary>
+    /// How many shards the <c>test</c> step <paramref name="placed"/> runs its legs' tests in, the one rule everything that asks reads:
+    /// those it says; where it says <c>auto</c>, as many as the parallel processes it counts against
+    /// (<see cref="ParallelProcessesOf"/>), never more than a leg's tests may be split into; null where it says nothing.
+    /// </summary>
+    /// <param name="definition">The resolved definition the run holds.</param>
+    /// <param name="placed">The step among the definition's placed steps; null for one of no place in it.</param>
+    /// <param name="step">The step.</param>
+    public static int? ShardsOf(WorkflowDefinition definition, FlowScope.Placed? placed, WorkflowStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return step.ShardsAuto ? Math.Clamp(ParallelProcessesOf(definition, placed), Testing.Shards.ShardDealer.Fewest, Testing.Shards.ShardDealer.Most) : step.Shards;
+    }
+
+    /// <summary>
     /// The priority the legs of the step <paramref name="placed"/> ask the machine's dispatch queue at: the
     /// <c>priority</c> of the use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
     /// the least a run has where neither says - the one rule every leg step's request reads.
@@ -975,8 +1002,8 @@ public sealed record WorkflowStep
     public string? Resume { get; init; } = null;
 
     /// <summary>
-    /// The step of the flow's top level that triages each issue this reason step reports as there before the run: one
-    /// that says <c>raised: preExisting</c>, raised once for each issue.
+    /// The step of the flow's top level that triages each issue this step meets as there before the run - a reason step's own reports, and a work item's
+    /// test step's red tests that are no item's (<see cref="OlderReds"/>): one that says <c>raised: preExisting</c>, raised once for each issue.
     /// </summary>
     public string? OnPreExisting { get; init; } = null;
 
@@ -1011,6 +1038,12 @@ public sealed record WorkflowStep
     /// repository keeps any. Said by the step that begins the work: one that goes on with it is given what it is given.
     /// </summary>
     public bool? FilesIssues { get; init; } = null;
+
+    /// <summary>
+    /// Whether the step, where a visit of the recovery mends what a triage judged small (<see cref="OlderIssueSize"/>), goes on with that triage's
+    /// conversation: the agent that found the cause mends it. Anywhere else it begins its own work, as if it said nothing.
+    /// </summary>
+    public bool? FromTriage { get; init; } = null;
 
     /// <summary>
     /// Which audit the step is, where the tests its answer names for the run's work items (<see cref="FlowTestNames"/>) are kept with them and run
@@ -1248,6 +1281,12 @@ public sealed record WorkflowStep
     public int? Shards { get; init; } = null;
 
     /// <summary>
+    /// Whether a <c>test</c> step asks for as many shards as it may run at once (<see cref="Testing.Shards.ShardSplit.Auto"/>),
+    /// <see cref="Shards"/> absent then: how many that is, <see cref="FlowUse.ShardsOf"/> says.
+    /// </summary>
+    public bool ShardsAuto { get; init; }
+
+    /// <summary>
     /// Whether each shard of a <c>test</c> step would have its own instances of its leg's set-ups: read so it is refused by
     /// its name, whatever it says, until a build supports it.
     /// </summary>
@@ -1396,6 +1435,9 @@ public sealed record WorkflowStep
 
     /// <summary>An expression yielding the classes a class-closure check judges - the item's planned classes.</summary>
     public string? Classes { get; init; } = null;
+
+    /// <summary>An expression yielding what the builder answered of the tests its change took out, had skipped or loosened, which a class-closure check holds to what the change shows (<see cref="TestsKept"/>).</summary>
+    public string? TestsChanged { get; init; } = null;
 
     /// <summary>An expression yielding the closing record a class-closure check judges - the builder's answer.</summary>
     public string? Record { get; init; } = null;

@@ -97,6 +97,9 @@ public sealed record FlowRunResult(
     /// <summary>Each older issue the run is fixing at once because it is critical, that holds no step (<see cref="FlowBlocker.Critical"/>); null where the command read none of the run's steps.</summary>
     public IReadOnlyList<FlowBlocker>? Critical { get; init; }
 
+    /// <summary>What the end of the run took away of what nothing uses any more, and what it left; null where the session's end took nothing away, as a pause's.</summary>
+    public Space.LeftoversTaken? Freed { get; init; }
+
     /// <summary>A command of a run that reached no run's state: its code and its line, and nothing else.</summary>
     /// <param name="exitCode">The code it exits with.</param>
     /// <param name="summary">The line it ends on.</param>
@@ -193,6 +196,58 @@ public static class FlowReports
     }
 
     /// <summary>
+    /// Each test a leg of <paramref name="flow"/> left out as it ran inside an isolation, with every leg that did: what the run owes to one outside, whatever it ended with. The
+    /// one owner of it, for the run's last line, its report and the pull request it opens.
+    /// </summary>
+    /// <param name="flow">The run.</param>
+    internal static IReadOnlyList<(string Test, IReadOnlyList<string> Legs)> NotRunIsolated(FlowFile flow)
+        => [.. flow.Steps
+            .SelectMany(step => step.Measure?.Attempts ?? [])
+            .SelectMany(attempt => attempt.Legs ?? [])
+            .SelectMany(leg => (leg.NotRunIsolated ?? []).Select(test => (Test: test, leg.Leg)))
+            .GroupBy(unrun => unrun.Test, unrun => unrun.Leg, StringComparer.Ordinal)
+            .Select(unrun => (unrun.Key, (IReadOnlyList<string>)[.. unrun.Distinct(StringComparer.Ordinal)]))];
+
+    /// <summary><paramref name="summary"/>, a session's end, with how many tests the run did not run for the isolation it works in: whoever reads that line alone reads that something is owed.</summary>
+    /// <param name="summary">How the session ended.</param>
+    /// <param name="flow">The run.</param>
+    internal static string WithNotRun(string summary, FlowFile flow)
+        => NotRunIsolated(flow) is { Count: > 0 } unrun
+            ? $"{summary.TrimEnd('.')}; not run, and owed to a run outside its isolation: {ReportText.Counted(unrun.Count, "test")}"
+            : summary;
+
+    /// <summary>
+    /// What the pull request a run opens says of those tests, in no more than <paramref name="room"/> characters, for a forge refuses a longer text whole: how many they
+    /// are, always, as many of them as there is room for, and where the rest stand. Null where the run left none out.
+    /// </summary>
+    /// <param name="flow">The run.</param>
+    /// <param name="room">How many characters it may take.</param>
+    internal static string? NotRunInPullRequest(FlowFile flow, int room)
+    {
+        if (NotRunIsolated(flow) is not { Count: > 0 } unrun)
+        {
+            return null;
+        }
+
+        var head = "## Tests that were not run\n\n"
+            + $"{ReportText.Counted(unrun.Count, "test")} needed an isolation of its own, and the run worked inside one. Nothing here proves them; a run outside, as CI's is, has to:\n\n";
+        var lines = unrun.Select(each => $"- {ReportText.AsCode(each.Test)} ({string.Join(", ", each.Legs.Select(ReportText.AsCode))})\n").ToList();
+
+        if (head.Length + lines.Sum(line => (long)line.Length) <= room)
+        {
+            return head + string.Concat(lines);
+        }
+
+        string Rest(int count) => $"\nAnd {ReportText.Counted(count, "test")} more, each in the run's own report ({OrchestratorLayout.ReportFileName}).\n";
+
+        // The longest it gets: every test left to the report.
+        var left = room - head.Length - Rest(unrun.Count).Length;
+        var told = lines.TakeWhile(line => (left -= line.Length) >= 0).ToList();
+
+        return head + string.Concat(told) + Rest(unrun.Count - told.Count);
+    }
+
+    /// <summary>
     /// The <c>--json</c> document of a command of a run - a session, a pause, a stop, an answer handed over, and the
     /// same command stopped before it reached a run (<paramref name="result"/> empty): its code and its line, the end of the
     /// session it began where that is not the command's own (<see cref="FlowRunResult.Session"/>), then the run's own
@@ -241,6 +296,7 @@ public static class FlowReports
                 })]),
                 ["passedOver"] = new JsonArray([.. result.PassedOver.Select(id => JsonValue.Create(id))]),
                 ["handoffs"] = new JsonArray([.. result.Handoffs.Select(HandoffOf)]),
+                ["freed"] = result.Freed?.ToJson(),
                 ["leftForAPerson"] = new JsonArray([.. result.LeftForAPerson.Select(line => JsonValue.Create(line))]),
                 ["spent"] = result.Spent is { } spent ? SpentOf(spent) : null,
                 [RecordsMember] = records,
@@ -451,7 +507,8 @@ public static class FlowReports
     /// run's engine is doing (<see cref="FlowAnswerRules.NextStepOf"/>) - its answer, taken now while a live engine's
     /// advisor seeks the recommendation, or, where the recommendation is still owed, the pause's advice, the resume, or the
     /// resume once a stopping engine has gone, which seeks it first; each plan update that waits or was
-    /// refused, so what became of a change a person asked for is never lost; and what each of the run's loops left.
+    /// refused, so what became of a change a person asked for is never lost; the tests the run's legs did not run, for each starts an isolation of its own
+    /// and those legs ran inside one (<see cref="FlowStepLeg.NotRunIsolated"/>); and what each of the run's loops left.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
     /// <param name="flow">The run's state whole.</param>
@@ -500,6 +557,14 @@ public static class FlowReports
             left.Add(
                 $"{ReportText.Counted(ignored.Count, "path")} folded, ignored by git, never committed: {Names.Line([.. ignored.Select(path => $"'{path}'")], "the ignored of each commit step's record")} - "
                 + "the run commits no path git ignores, and committing one, or leaving it out, is a person's");
+        }
+
+        // By what was left out, once: every leg of the run inside an isolation leaves the same out, and none of them ran it, whatever each came to.
+        foreach (var (test, legs) in NotRunIsolated(flow))
+        {
+            left.Add(
+                $"tests '{test}' were not run on {string.Join(", ", legs.Select(leg => $"'{leg}'"))}: each needs an isolation of its own, and the system makes none inside the one the "
+                + "run's legs work in - they are owed to a run outside it, as CI's is, and no leg that passed says anything of them");
         }
 
         foreach (var question in questions?.Open ?? [])

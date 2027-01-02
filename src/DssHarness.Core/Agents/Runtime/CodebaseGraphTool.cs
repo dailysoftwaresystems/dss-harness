@@ -14,6 +14,9 @@ namespace DssHarness.Core.Agents.Runtime;
 /// <summary>What an agent asks the codebase graph.</summary>
 public enum GraphOp
 {
+    /// <summary>Every use of one or several declarations, by file.</summary>
+    Uses,
+
     /// <summary>The nodes that match a query, best first.</summary>
     Find,
 
@@ -280,7 +283,7 @@ public sealed record GraphWholeRead(bool Narrowed, string Text, string? Escape, 
 /// none - a side-task's following its last message's pack; null, or answering null, where it has none.
 /// </param>
 /// <param name="changes">The pages of the codebase changes the step's message began, read at each <c>changes</c>; null, or answering null, where it was told none.</param>
-/// <param name="map">A page of the run's repository map, read at each <c>map</c> by its number - every page, from page 1, where its first message pushed none; null, or answering none, where it was given no map.</param>
+/// <param name="map">A page of the run's repository map, read at each <c>map</c> by its number, the map made where none was yet - every page, from page 1, where its first message pushed none; null, or answering none, where it was given no map.</param>
 /// <param name="charsetsOf">Gives what says the character set of the files of the view's tree, by their paths, for one call (<see cref="ICodebaseGraphService.CharsetsOf"/>); null where a file is read in the one the view read it in.</param>
 public sealed partial class CodebaseGraphTool(
     CodebaseGraphQueries queries,
@@ -293,7 +296,7 @@ public sealed partial class CodebaseGraphTool(
     Execution.ILineMask? mask = null,
     Func<GraphTextPages?>? pack = null,
     Func<GraphTextPages?>? changes = null,
-    Func<int, GraphMapPage>? map = null,
+    Func<int, CancellationToken, Task<GraphMapPage>>? map = null,
     Func<Func<string, Func<CharacterSet?>?>>? charsetsOf = null)
 {
     /// <summary>
@@ -324,6 +327,7 @@ public sealed partial class CodebaseGraphTool(
     /// <summary>The names of the operations, as <c>op</c> says them.</summary>
     private static readonly IReadOnlyDictionary<GraphOp, string> Names = new Dictionary<GraphOp, string>
     {
+        [GraphOp.Uses] = "uses",
         [GraphOp.Find] = "find",
         [GraphOp.Node] = "node",
         [GraphOp.Related] = "related",
@@ -342,27 +346,29 @@ public sealed partial class CodebaseGraphTool(
     private readonly AgentFiles _files = files ?? throw new ArgumentNullException(nameof(files));
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
     private readonly DecidedPlaces _places = places ?? throw new ArgumentNullException(nameof(places));
-    private readonly SemaphoreSlim _extracting = new(1, 1);
     private readonly SemaphoreSlim _editing = new(1, 1);
     private readonly GraphPageStore? _pages = pages;
 
     /// <summary>The pages of each result the store holds, laid out once (<see cref="GraphPages.Lay"/>), by the result: a later page is given from its layout, never filled again.</summary>
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GraphPageKept, PageLayout<GraphEntry>> _layouts = new();
     private readonly Execution.ILineMask? _mask = mask;
-    private CodebaseGraphQueries _queries = queries ?? throw new ArgumentNullException(nameof(queries));
+    private readonly CodebaseGraphQueries _given = queries ?? throw new ArgumentNullException(nameof(queries));
+
+    /// <summary>What the owner's tools know of the tree since the view was made: shared with every other tool of the owner's, as the view is.</summary>
+    private readonly CodebaseGraphSince _since = checkAgain?.Held.Since ?? new();
 
     /// <summary>How the tree's file system compares names, as it answers for itself: asked once, the tree being the tool's for its life.</summary>
     private StringComparison? _case;
 
     /// <summary>The read operations, which a step with the <c>read</c> capability and the verb are given.</summary>
-    public static IReadOnlyList<GraphOp> Read { get; } = [GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites];
+    public static IReadOnlyList<GraphOp> Read { get; } = [GraphOp.Uses, GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites];
 
     /// <summary>
     /// The view the tool answers from now: the one it was handed, or the one taken in its place since - its last check's of
     /// the files it asked again, or the one a sync after a write or a writing runner handed it (<see cref="RefreshAsync"/>),
-    /// whichever came last, each held by its owner's holder (<see cref="CodebaseGraphCheckAgain.Held"/>).
+    /// whichever came last and whichever of the owner's tools it came by, each held by the owner's holder (<see cref="CodebaseGraphCheckAgain.Held"/>).
     /// </summary>
-    public CodebaseGraphQueries Queries => _queries;
+    public CodebaseGraphQueries Queries => checkAgain?.Held.Last ?? _given;
 
     /// <summary>The name <c>op</c> says <paramref name="op"/> by.</summary>
     /// <param name="op">An operation.</param>
@@ -394,8 +400,8 @@ public sealed partial class CodebaseGraphTool(
     /// <param name="narrow">Whether the step's reads are narrowed (<c>graphReads: narrow</c>).</param>
     /// <param name="pack">Whether the step's context pack has a page its first message does not hold.</param>
     /// <param name="changes">Whether the codebase changes the step is told have a page after its message's.</param>
-    /// <param name="mapPages">How many pages the repository map the step's tool serves holds; 0 where there is none.</param>
-    public static IReadOnlySet<GraphOp> Operations(bool write, bool narrow, bool pack = false, bool changes = false, int mapPages = 0)
+    /// <param name="map">Whether the step's tool serves a repository map, made already or once it is asked.</param>
+    public static IReadOnlySet<GraphOp> Operations(bool write, bool narrow, bool pack = false, bool changes = false, bool map = false)
     {
         var ops = new HashSet<GraphOp>(Read);
 
@@ -419,7 +425,7 @@ public sealed partial class CodebaseGraphTool(
             ops.Add(GraphOp.Changes);
         }
 
-        if (mapPages > 0)
+        if (map)
         {
             ops.Add(GraphOp.Map);
         }
@@ -457,7 +463,7 @@ public sealed partial class CodebaseGraphTool(
             return GraphWholeRead.Passed;
         }
 
-        if (_queries.UnsureOfFile(held) is { } why)
+        if (Queries.UnsureOfFile(held) is { } why)
         {
             return new GraphWholeRead(Narrowed: false, why, GraphEscapeLine.LowConfidence, held);
         }
@@ -465,7 +471,7 @@ public sealed partial class CodebaseGraphTool(
         return lines > NarrowLines
             ? new GraphWholeRead(
                 Narrowed: true,
-                $"'{ReportText.Printable(held)}' is {lines.ToString(CultureInfo.InvariantCulture)} lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
+                $"'{ReportText.Printable(held)}' is {lines.ToString(CultureInfo.InvariantCulture)} lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its name, or, if you need the file whole, say why with graph's wholeFile",
                 null,
                 held)
             : GraphWholeRead.Passed;
@@ -477,13 +483,13 @@ public sealed partial class CodebaseGraphTool(
 
     /// <summary>The path the view holds a parsed file at that <paramref name="path"/> names, where no <c>wholeFile</c> lifted it; null otherwise.</summary>
     private string? Narrowable(string path)
-        => Held(path) is { } held && _queries.Parsed(held) && !_lifted.ContainsKey(held) ? held : null;
+        => Held(path) is { } held && Queries.Parsed(held) && !_lifted.ContainsKey(held) ? held : null;
 
     /// <summary>
     /// The path the view holds the file <paramref name="path"/> names at, by the tree's own rule of case: as given, or the one
     /// file the view holds in another case where the tree's file system finds a name in any case; null where it holds none.
     /// </summary>
-    private string? Held(string path) => Held(_queries, path);
+    private string? Held(string path) => Held(Queries, path);
 
     /// <summary>The path <paramref name="view"/> holds the file <paramref name="path"/> names at, as <see cref="Held(string)"/> reads it of the view the tool answers from now.</summary>
     private string? Held(CodebaseGraphQueries view, string path)
@@ -497,6 +503,7 @@ public sealed partial class CodebaseGraphTool(
     /// <param name="op">An operation.</param>
     public static (IReadOnlyList<string> Reads, IReadOnlyList<string> Needs) Members(GraphOp op) => op switch
     {
+        GraphOp.Uses => (["symbols", "also", "path", "page"], ["symbols"]),
         GraphOp.Find => (["query", "kind", "path", "page"], ["query"]),
         GraphOp.Node => (["symbol", "path", "page"], ["symbol"]),
         GraphOp.Related => (["symbol", "relation", "depth", "path", "page"], ["symbol", "relation"]),
@@ -563,14 +570,15 @@ public sealed partial class CodebaseGraphTool(
 
         var said = new Dictionary<GraphOp, string>
         {
+            [GraphOp.Uses] = "uses - who uses these? every use of all the names you give, in one answer: by file, each declaration that uses one with its own lines, and beneath it every line that does, with what it does - calls, makes, reads (or writes), implements, names - and its text. Read on only where a line is not enough, and then that declaration's lines, never the file. A type is asked with its members, its extension methods and what stands for them through an interface or an override; a quoted text gives the lines that hold it. What no binding tells - comments, texts, files bound to nothing - is counted. path keeps one file's or directory's. With also, only the members that use one of symbols and each of also - which tests call this and that too -, a line each, in the order of its lines, and after them those that reach some only through what they call, with the way. Ask this, once with every name, before you search for a name",
             [GraphOp.Find] = $"find - which nodes have this name? those whose name holds the whole of it: the name itself, then one that begins with it, then one with it inside; where none does, those that hold every word of it - {FindLines} a page",
-            [GraphOp.Node] = $"node - what is this node, and what is joined to it? its card; how many references name it, by project, then each at its line with its code, by file and by the declaration that makes it; and what it names and is built on, by kind, {NodeLinesAKind} of each a page - path keeps one file's or directory's",
-            [GraphOp.Related] = $"related - what does one relation reach from it? one hop off, what calls, uses, references, reads, includes or tests it is given at each line with its code, as node gives it; the rest, and further hops, by distance, {RelatedLines} a page - path keeps one file's or directory's. node and related take a declaration outside the repository too, by its name - System.IO.Directory.EnumerateFiles, msvcrt.getwch",
-            [GraphOp.Outline] = $"outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations; with neither, the repository's; {OutlineLines} a page",
+            [GraphOp.Node] = $"node - what is this node, and what is joined to it? its card; how many references name it, by project, then their lines, by file and by the declaration that makes them; and what it names and is built on, by kind, {NodeLinesAKind} of each a page - path keeps one file's or directory's",
+            [GraphOp.Related] = $"related - what does one relation reach from it? one hop off, what calls, uses, references, reads, includes or tests it is given at its lines, as node gives it; the rest by name and lines, further hops by distance - path keeps one file's or directory's. node and related take a declaration outside the repository too, by its name - System.IO.Directory.EnumerateFiles, msvcrt.getwch",
+            [GraphOp.Outline] = $"outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations, by name and lines; with neither, the repository's; {OutlineLines} a page",
             [GraphOp.Around] = $"around - where does this node stand? what it is declared in - file, namespace, type - its siblings, its members, the declarations just before and after it, its callers and callees, {NodeLinesAKind} of each a page",
             [GraphOp.Impact] = $"impact - what does changing it reach? what calls or makes it at every distance - of a type, any member of it -, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, {RelatedLines} of each a page - path keeps one file's or directory's",
             [GraphOp.Body] = $"body - what are its lines? the lines of the nodes you name, read fresh and numbered, {BodyLines} lines a page",
-            [GraphOp.Sites] = $"sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, {RelatedLines} places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with one line naming what the languages of its files do not see, 'help {HelpTopicNames.CodebaseGraphLanguages}' saying each",
+            [GraphOp.Sites] = $"sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - by file, each declaration with every way it decides and the lines; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with one line naming what the languages of its files do not see, 'help {HelpTopicNames.CodebaseGraphLanguages}' saying each",
             [GraphOp.Edit] = "edit - a node's lines replaced where the hash you give is its hash now",
             [GraphOp.WholeFile] = "wholeFile - lifts the narrowing of reads for one file for the rest of the step, with why",
             [GraphOp.Pack] = "pack - a page of your task's context pack - the part of the graph your task and the work before it reach - best first, from page 1 (where your first message holds a codebase part, that is page 1), its last line saying how to ask for the next",
@@ -586,14 +594,14 @@ public sealed partial class CodebaseGraphTool(
         // What it answers, of what the step may ask it, before how each is asked.
         List<string> answers = [
             .. ops.Contains(GraphOp.Find) || ops.Contains(GraphOp.Node) ? ["where a name is declared"] : Array.Empty<string>(),
-            .. ops.Contains(GraphOp.Node) || ops.Contains(GraphOp.Related) ? ["what uses it"] : Array.Empty<string>(),
+            .. ops.Contains(GraphOp.Uses) || ops.Contains(GraphOp.Node) || ops.Contains(GraphOp.Related) ? ["what uses it"] : Array.Empty<string>(),
             .. ops.Contains(GraphOp.Impact) ? ["what a change of it reaches"] : Array.Empty<string>(),
         ];
 
         return (answers.Count > 0 ? $"Answers {ReportText.Listed(answers, "and")}. " : string.Empty)
             + "Asks the codebase graph of the tree you work in: "
             + string.Join("; ", Ordered(ops).Select(op => said[op]))
-            + $". Every node is named with its handle and path:start-end #hash - read a range of a file by those lines - and every answer of a read is pages of whole entries, a line wider than a page given in pieces marked …: one of more than one page starts with the line 'page k of n' and any page is asked for with page, from 1; an answer with no header holds all of it. Each link of a file its language's own resolver binds - its compiler or type checker - is a reference that resolver bound, never a name, and node's answer says what of a node it could not bind, with why: a doubt, which may reach what no link names. Where nothing is bound for what you ask and the graph is not sure, the answer adds text: lines that hold the name."
+            + $". uses, related, outline and sites name each declaration by its name and its lines, a name that begins with a dot being of the type named before it; but for uses they give no code: body gives a declaration's, by its name. Every other node is named with its handle and path:start-end #hash; and every answer of a read is pages of whole entries, a line wider than a page given in pieces marked …: one of more than one page starts with the line 'page k of n' and any page is asked for with page, from 1; an answer with no header holds all of it. Each link of a file its language's own resolver binds - its compiler or type checker - is a reference that resolver bound, never a name, and node's answer says what of a node it could not bind, with why: a doubt, which may reach what no link names. Where nothing is bound for what you ask and the graph is not sure, the answer adds text: lines that hold the name."
             + navigating;
     }
 
@@ -625,8 +633,12 @@ public sealed partial class CodebaseGraphTool(
             return Usage(misused);
         }
 
+        // What the builds say of their files' character set is read once for the whole call, whatever of it searches and whatever gives lines.
+        _charsets.Value = charsetsOf is null ? null : new(charsetsOf);
+
         return op switch
         {
+            GraphOp.Uses => await UsesAsync(input, cancellationToken).ConfigureAwait(false),
             GraphOp.Find => await FindAsync(input, cancellationToken).ConfigureAwait(false),
             GraphOp.Node => await NodeAsync(input, cancellationToken).ConfigureAwait(false),
             GraphOp.Related => await RelatedAsync(input, cancellationToken).ConfigureAwait(false),
@@ -638,7 +650,7 @@ public sealed partial class CodebaseGraphTool(
             GraphOp.Edit => await OneEditAtATimeAsync(input, cancellationToken).ConfigureAwait(false),
             GraphOp.Pack => PageOfAsk(TextPage(pack?.Invoke(), "pack", "context pack", Int(input, "page")!.Value, lists: true), GraphOp.Pack, GraphPageStore.KeyOf(NameOf(GraphOp.Pack), new JsonObject()), Int(input, "page")!.Value),
             GraphOp.Changes => PageOfAsk(TextPage(changes?.Invoke(), "changes", "codebase changes", Int(input, "page")!.Value, lists: false), GraphOp.Changes, GraphPageStore.KeyOf(NameOf(GraphOp.Changes), new JsonObject()), Int(input, "page")!.Value),
-            GraphOp.Map => PageOfAsk(MapPage(map?.Invoke(Int(input, "page")!.Value), Int(input, "page")!.Value), GraphOp.Map, GraphPageStore.KeyOf(NameOf(GraphOp.Map), new JsonObject()), Int(input, "page")!.Value),
+            GraphOp.Map => PageOfAsk(MapPage(map is null ? null : await map(Int(input, "page")!.Value, cancellationToken).ConfigureAwait(false), Int(input, "page")!.Value), GraphOp.Map, GraphPageStore.KeyOf(NameOf(GraphOp.Map), new JsonObject()), Int(input, "page")!.Value),
             _ => WholeFile(input),
         };
     }
@@ -681,7 +693,7 @@ public sealed partial class CodebaseGraphTool(
     {
         var query = Str(input, "query")!;
         var kind = Str(input, "kind");
-        var view = _queries;
+        var view = Queries;
         var path = Str(input, "path");
 
         return await PagedAsync(input, view, GraphOp.Find, new JsonObject { ["query"] = query, ["kind"] = kind, ["path"] = path }, $"find {ReportText.Printable(query)}", async (on, token) =>
@@ -710,7 +722,7 @@ public sealed partial class CodebaseGraphTool(
     private async Task<GraphToolAnswer> NodeAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var symbol = Str(input, "symbol")!;
-        var view = _queries;
+        var view = Queries;
 
         if (Resolved(view, symbol) is not { } card)
         {
@@ -748,7 +760,7 @@ public sealed partial class CodebaseGraphTool(
             var references = on.ReferencesTo(card.Id, GraphRelations.Naming);
             var naming = references.Where(reference => !built.Contains((reference.Holder.Id, reference.Path, reference.Line)));
 
-            if (await ReferencesAsync(on, string.Empty, naming, kept, one => left.Add(one.Id), token).ConfigureAwait(false) is { } named)
+            if (ReferencesSaid(on, string.Empty, naming, kept, one => left.Add(one.Id)) is { } named)
             {
                 sections.Add(named);
             }
@@ -800,7 +812,7 @@ public sealed partial class CodebaseGraphTool(
         var symbol = Str(input, "symbol")!;
         var relation = Str(input, "relation")!;
         var depth = Int(input, "depth") ?? 1;
-        var view = _queries;
+        var view = Queries;
 
         if (Resolved(view, symbol) is not { } card)
         {
@@ -833,7 +845,7 @@ public sealed partial class CodebaseGraphTool(
             if (depth == 1 && GraphRelations.Names(relation))
             {
                 var left = new HashSet<string>(StringComparer.Ordinal);
-                var named = await ReferencesAsync(on, $"{relation} of '{ReportText.Printable(card.Qualified)}': ", on.ReferencesTo(card.Id, GraphRelations.Edges(relation), GraphRelations.Into(relation), GraphRelations.ReachesThroughHeld(relation)), within, one => left.Add(one.Id), token).ConfigureAwait(false);
+                var named = ReferencesSaid(on, $"{relation} of '{ReportText.Printable(card.Qualified)}': ", on.ReferencesTo(card.Id, GraphRelations.Edges(relation), GraphRelations.Into(relation), GraphRelations.ReachesThroughHeld(relation)), within, one => left.Add(one.Id));
                 notes.AddRange(Notes(left.Count));
 
                 if (named is not null)
@@ -849,8 +861,12 @@ public sealed partial class CodebaseGraphTool(
 
             var held = reached.Select(one => PartIn(on, one.Card, within) is { } part ? one with { Card = part } : null).OfType<GraphReached>().ToList();
             var kept = held.Where(one => Reads(one.Card)).ToList();
-            var lines = kept.Select(one => $"{one.Distance}: {GraphLines.Of(one.Card)}{(one.Candidates ? $" | {CodeConfidences.Candidates}" : string.Empty)}{GraphLines.Through(one.Through)}").ToList();
-            var leading = lines.Count == 0 ? [none] : Array.Empty<string>();
+            var lines = kept.GroupBy(one => one.Distance).OrderBy(hop => hop.Key).Select(hop => Section(depth == 1 ? null : $"{Number(hop.Key)} away:", GraphLines.ByFile(hop.Select(one => Place(on, one.Card, string.Join(' ', new[]
+            {
+                one.Through is { } through ? $"through {on.NameInType(through)}" : string.Empty,
+                one.Candidates ? $"({CodeConfidences.Candidates})" : string.Empty,
+            }.Where(word => word.Length > 0))))), int.MaxValue)).ToList();
+            var leading = new[] { lines.Count == 0 ? none : $"{relation} of '{ReportText.Printable(card.Qualified)}': {ReportText.Counted(kept.Count, "node")}{within.Said}" };
             notes.AddRange(Notes(held.Count - kept.Count));
 
             if (lines.Count == 0 && on.Unsure(card.Id))
@@ -861,13 +877,13 @@ public sealed partial class CodebaseGraphTool(
                 notes.AddRange(searched.Notes);
             }
 
-            return new GraphAnswer(leading, lines.Count == 0 ? sections : [.. sections.Prepend(Section(null, [.. lines.Select(line => new GraphEntry(line))], RelatedLines))], notes, [card.Id], []).Partly(Partly(lines.Count == 0), 0);
+            return new GraphAnswer(leading, lines.Count == 0 ? sections : lines, notes, [card.Id], []).Partly(Partly(lines.Count == 0), 0);
         }, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<GraphToolAnswer> OutlineAsync(JsonObject input, CancellationToken cancellationToken)
     {
-        var view = _queries;
+        var view = Queries;
 
         if (Str(input, "path") is { } given)
         {
@@ -908,7 +924,7 @@ public sealed partial class CodebaseGraphTool(
 
                 return Task.FromResult(new GraphAnswer(
                     MembersOf(card, kept),
-                    kept.Count == 0 ? [] : [Section(null, [.. kept.Select(one => new GraphEntry("  " + GraphLines.Of(one)))], OutlineLines)],
+                    kept.Count == 0 ? [] : [Section(null, [.. Outlined(kept, card.Path)], OutlineLines)],
                     Notes(left),
                     [],
                     []));
@@ -990,17 +1006,17 @@ public sealed partial class CodebaseGraphTool(
         var block = ReportText.Printable(path);
         var node = CodeGraphIds.FileId(path);
         var entry = view.FileAt(path)!;
-        var head = view.Part(node, path) is { } file ? GraphLines.Of(file) : block;
+        var head = view.Part(node, path) is { } file ? $"{block}:{GraphLines.Lines(file.Start, file.End)}" : block;
         var read = view.ReadByALanguage(path) && entry.Language is { } language ? language : entry.State;
 
         yield return new GraphEntry($"{head} | {read}{(view.TestFile(path) ? " | test" : string.Empty)}", GoesOn: block, Node: node);
 
         foreach (var top in view.TopDeclarations(path))
         {
-            var tests = top.Tests.Where(Reads).Select(target => $"{ReportText.Printable(target.Name)} ({target.Handle})").ToList();
+            var tests = top.Tests.Where(Reads).Select(target => ReportText.Printable(view.NameInType(target))).ToList();
             var tested = tests.Count == 0 ? string.Empty : $" | tests {string.Join(", ", tests)}";
 
-            yield return new GraphEntry($"  {GraphLines.Of(top.Card)}{tested}", Lines: 0, GoesOn: block, Node: node);
+            yield return new GraphEntry($"  {ReportText.Printable(top.Card.Name)} {GraphLines.Lines(top.Card.Start, top.Card.End)}{tested}", Lines: 0, GoesOn: block, Node: node);
         }
     }
 
@@ -1022,16 +1038,44 @@ public sealed partial class CodebaseGraphTool(
 
         return new(
             leading,
-            [.. unread.Count == 0 ? [] : new[] { Section(null, unread, OutlineLines) }, .. cards.Count == 0 ? [] : new[] { Section(null, [.. cards.Select(card => new GraphEntry(GraphLines.Of(card)))], OutlineLines) }],
+            [.. unread.Count == 0 ? [] : new[] { Section(null, unread, OutlineLines) }, .. cards.Count == 0 ? [] : new[] { Section(null, [.. Outlined(cards, path)], OutlineLines) }],
             [],
             [],
             []);
     }
 
+    /// <summary>
+    /// The declarations of an outline, each by its name and its lines, one in another beneath it: no signature, no summary - <c>body</c> gives what is chosen. One with no name of its own, a lambda, is
+    /// none to ask by, and is left out. Those of another file than <paramref name="path"/>, which the answer's head names, stand beneath their own file's path.
+    /// </summary>
+    private static IEnumerable<GraphEntry> Outlined(IReadOnlyList<GraphCard> cards, string path)
+    {
+        var around = new Stack<GraphCard>();
+        var within = cards.All(card => card.Path == path) ? path : null;
+
+        foreach (var card in cards.Where(card => !card.Name.StartsWith('<')))
+        {
+            while (around.TryPeek(out var above) && !(above.Start <= card.Start && card.End <= above.End && above.Path == card.Path))
+            {
+                around.Pop();
+            }
+
+            if (card.Path != within)
+            {
+                within = card.Path;
+                yield return new(ReportText.Printable(within), Lines: 0, GoesOn: ReportText.Printable(within), Node: CodeGraphIds.FileId(within)) { NamesFile = true };
+            }
+
+            var block = within == path ? null : ReportText.Printable(within);
+            yield return new($"{new string(' ', around.Count + 1)}{ReportText.Printable(card.Name)} {GraphLines.Lines(card.Start, card.End)}", GoesOn: block, Node: block is null ? null : CodeGraphIds.FileId(within));
+            around.Push(card);
+        }
+    }
+
     /// <summary>A type outline's leading lines: its card, and where it holds none, that said.</summary>
     private IReadOnlyList<string> MembersOf(GraphCard card, IReadOnlyList<GraphCard> members)
     {
-        var leading = new List<string> { GraphLines.Of(card) };
+        var leading = new List<string> { $"{ReportText.Printable(card.Qualified)} {ReportText.Printable(card.Path)}:{GraphLines.Lines(card.Start, card.End)}" };
 
         if (members.Count == 0)
         {
@@ -1066,7 +1110,7 @@ public sealed partial class CodebaseGraphTool(
     private async Task<GraphToolAnswer> AroundAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var symbol = Str(input, "symbol")!;
-        var view = _queries;
+        var view = Queries;
 
         if (Resolved(view, symbol) is not { } card)
         {
@@ -1148,7 +1192,7 @@ public sealed partial class CodebaseGraphTool(
     private async Task<GraphToolAnswer> ImpactAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var symbol = Str(input, "symbol")!;
-        var view = _queries;
+        var view = Queries;
 
         if (Resolved(view, symbol) is not { } card)
         {
@@ -1186,7 +1230,7 @@ public sealed partial class CodebaseGraphTool(
             var settled = new Dictionary<string, GraphWalked>(StringComparer.Ordinal);
             var reached = new List<GraphWalked>();
 
-            foreach (var one in CodebaseContextPack.Impact(on, sources, Through))
+            foreach (var one in CodebaseContextPack.Impact(on, sources, id => Through(on.Card(id))))
             {
                 settled[one.Id] = one;
 
@@ -1253,8 +1297,8 @@ public sealed partial class CodebaseGraphTool(
     private async Task<GraphToolAnswer> BodyAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var full = Flag(input, "full");
-        var symbols = Strings(input, "symbols");
-        var view = _queries;
+        var view = Queries;
+        var symbols = SymbolsOf(view, input);
         var ask = new JsonObject
         {
             ["symbols"] = new JsonArray([.. symbols.Select(symbol => (JsonNode)(Resolved(view, symbol)?.Id ?? symbol))]),
@@ -1338,12 +1382,12 @@ public sealed partial class CodebaseGraphTool(
                 {
                     // A symbol that names no one node is said inside the answer, as its own lines are: a body is one
                     // stream. The lines a text search adds for it are the fallback's own section, at its own size a page.
-                    var (said, word) = Unresolved(on, symbol);
+                    var (said, word, scope) = Unresolved(on, symbol);
                     entries.AddRange(said);
 
                     if (word is not null)
                     {
-                        await searched.AddAsync(word, token).ConfigureAwait(false);
+                        await searched.AddAsync(word, scope, token).ConfigureAwait(false);
                     }
 
                     continue;
@@ -1422,14 +1466,13 @@ public sealed partial class CodebaseGraphTool(
     /// among them - so a hub is listed and never walked through), every literal that holds it,
     /// and every line that holds it of the files the graph does not answer of it
     /// (<see cref="CodebaseGraphQueries.TextScopeOf"/>) - each place one card, the node at it, saying every way it decides,
-    /// the cards grouped by file kind and tier (<see cref="CodebaseGraphQueries.KindOf"/>,
-    /// <see cref="CodebaseGraphQueries.TierOf"/>), and a raw line where the graph read no node of its file. A
+    /// the places by file (<see cref="GraphLines.ByFile"/>), and a raw line where the graph read no node of its file. A
     /// data that names a node by itself - its handle, its id, a <c>path:line</c> - asks of that node, its name, as a source
     /// writes it and read off its qualified name however the data asks (<see cref="GraphSitesSearch.Named"/>), the word its
     /// literals and the text are searched for, and a selector is searched for as it is written; a name written with its
     /// scopes, or a key path in any spelling its reader reads - but for a name a definer, none of them a key, is found by as it
     /// is written, by its name, its qualified name or with some of its scopes, which is searched for as that name - is searched
-    /// for by its last name, as code and data write it, and each key path it names by its places as an environment variable
+    /// for by its last name, as code and data write it - one written after another that nothing declares by the lines that hold both, those that hold its last name alone counted -, and each key path it names by its places as an environment variable
     /// writes them too (<see cref="CodebaseGraphQueries.SitesSearch"/>, <see cref="GraphSitesSearch"/>: no pattern, whatever the
     /// word's length and however many key paths it names); a quoted one asks by its value alone, never the symbols. Every place
     /// passes the step's reads at one gate (<see cref="SiteList"/>), and those they do not reach are counted. The coverage
@@ -1439,7 +1482,7 @@ public sealed partial class CodebaseGraphTool(
     private async Task<GraphToolAnswer> SitesAsync(JsonObject input, CancellationToken cancellationToken)
     {
         var data = Str(input, "data")!;
-        var view = _queries;
+        var view = Queries;
 
         return await PagedAsync(input, view, GraphOp.Sites, new JsonObject { ["data"] = data }, $"sites {ReportText.Printable(data.Trim())}", async (on, token) =>
         {
@@ -1476,8 +1519,19 @@ public sealed partial class CodebaseGraphTool(
             // search's characters alone, no pattern compiled however long the word or however many key paths it names.
             var searched = quoted is null ? on.SitesSearch(written, definers) : GraphSitesSearch.Literal(quoted);
 
+            // A name nothing declares, written after another as code writes one: a place that holds its last name alone is most often another's, so those are counted. A key path's last key stands alone where data writes it.
+            var scoped = quoted is null && definers.Count == 0 && !written.Replace("::", ".", StringComparison.Ordinal).Contains(':') && !written.Contains("__", StringComparison.Ordinal) ? Scoped(written) : null;
+            var after = scoped is { } one ? GraphWord.Whole(one.Scope) : null;
+            var rest = 0L;
+
             foreach (var place in on.LiteralSites(searched))
             {
+                if (after?.In(place.Value) == false)
+                {
+                    rest++;
+                    continue;
+                }
+
                 sites.AddLiteral(place);
             }
 
@@ -1509,6 +1563,12 @@ public sealed partial class CodebaseGraphTool(
                 },
                 hit =>
                 {
+                    if (after?.In(hit.Text) == false)
+                    {
+                        rest++;
+                        return;
+                    }
+
                     var scope = scopes[hit.Path];
                     hits[scope] = hits.GetValueOrDefault(scope) + 1;
                     sites.AddHit(hit, scope);
@@ -1520,13 +1580,18 @@ public sealed partial class CodebaseGraphTool(
             notes.AddRange(Unseen(on, sites.Paths, isOfText: definers.Any(card => on.PartsOf(card.Id).Any(part => part.Node.Textual))));
             notes.AddRange(search.LeftOut(ReportText.Printable));
 
+            if (rest > 0)
+            {
+                notes.Add(WithoutScope(rest, scoped!.Value.Name, scoped.Value.Scope));
+            }
+
             // A place left out may be a node or a literal's line where the graph read no node: places, either way.
             if (sites.Left > 0)
             {
                 notes.Add($"{ReportText.Counted(sites.Left, "place")} left out: in files your reads do not reach");
             }
 
-            var leading = new List<string> { quoted is null ? $"every place that decides '{ReportText.Printable(written)}':" : $"every place that decides the literal '{ReportText.Printable(quoted)}':" };
+            var leading = new List<string> { quoted is null ? $"every place that decides '{ReportText.Printable(written)}':" : $"every place that holds '{ReportText.Printable(quoted)}':" };
             var sections = sites.Sections();
 
             // Said of what was searched alone: the files the graph answers of were read from the graph, never by text.
@@ -1550,7 +1615,7 @@ public sealed partial class CodebaseGraphTool(
     /// <summary>
     /// The coverage lines a <c>sites</c> answer ends with, of the files its text search read - each file once it was read,
     /// by why it was searched (<paramref name="read"/>), with the hits it gave: the files the graph lists only and the files it
-    /// is unsure of always, said where none was; and, where any was, the files held in another state no implementation of a
+    /// is unsure of; the files held in another state no implementation of a
     /// language read them in, by the state, those the graph does not hold, those whose extract it no longer holds, those it
     /// outlines, those holding a reference named the data it bound to nothing of that name, and those read for a value; the
     /// forms a selector was searched in, and how many key paths it names were searched as an environment variable writes
@@ -1573,7 +1638,10 @@ public sealed partial class CodebaseGraphTool(
         var unbound = new GraphTextScope(GraphTextReason.Unbound);
         var value = new GraphTextScope(GraphTextReason.Value);
 
-        yield return read.ContainsKey(listed) ? Searched(listed, $"the graph lists only ({Kinds(listed)})") : "coverage: no file the graph lists only was searched by text";
+        if (read.ContainsKey(listed))
+        {
+            yield return Searched(listed, $"the graph lists only ({Kinds(listed)})");
+        }
 
         foreach (var state in CodeFileStates.All.Where(state => state != CodeFileStates.Listed && read.ContainsKey(new(GraphTextReason.Unread, state))))
         {
@@ -1591,7 +1659,10 @@ public sealed partial class CodebaseGraphTool(
             yield return Searched(unextracted, $"whose extract the graph no longer holds, their declarations in no answer ({Kinds(unextracted)}),");
         }
 
-        yield return read.ContainsKey(unsure) ? Searched(unsure, "the graph is unsure of,", too: true) : "coverage: no file the graph is unsure of was searched by text";
+        if (read.ContainsKey(unsure))
+        {
+            yield return Searched(unsure, "the graph is unsure of,", too: true);
+        }
 
         if (read.ContainsKey(outlined))
         {
@@ -1703,15 +1774,13 @@ public sealed partial class CodebaseGraphTool(
         /// <summary>The place of a literal that holds the data: under its node's card, where the step may read its file.</summary>
         public void AddLiteral(GraphLiteralPlace place)
         {
-            var said = $"{ReportText.Printable(place.Path)}:{place.Line.ToString(CultureInfo.InvariantCulture)} holds the literal '{ReportText.Printable(place.Value)}'";
-
             if (place.Node is { } node)
             {
-                Of(node)?.Hold(place.Path, place.Line, said);
+                Of(node)?.Hold(place.Path, place.Line);
             }
             else if (tool.MayRead(place.Path))
             {
-                _raw.Add((place.Path, place.Line, said, false));
+                _raw.Add((place.Path, place.Line, GraphSiteHows.HoldsTheLiteral, false));
             }
             else
             {
@@ -1730,37 +1799,19 @@ public sealed partial class CodebaseGraphTool(
 
             if (scope.Reason is not (GraphTextReason.Unheld or GraphTextReason.Unread or GraphTextReason.Unextracted) && view.AtLine(held, (int)hit.Line) is { } card)
             {
-                Of(card)?.Find(held, hit.Line, HitLine(held, hit));
+                Of(card)?.Find(held, hit.Line);
                 return;
             }
 
-            _raw.Add((held, hit.Line, HitLine(held, hit), true));
+            _raw.Add((held, hit.Line, GraphSiteHows.Text, true));
         }
 
-        /// <summary>
-        /// The answer's sections: one for each file kind and tier the places stand in, in order, each of how many places it
-        /// holds - every place's card and its lines, by path, then line, then id, at <see cref="RelatedLines"/> places a page,
-        /// each place a block its card heads (<see cref="Site.Entries"/>), so its lines never stand on a page without it.
-        /// </summary>
+        /// <summary>How many places the answer gives.</summary>
+        public int Count => _sites.Count + _raw.Count;
+
+        /// <summary>The places by file (<see cref="GraphLines.ByFile"/>): each declaration with every way it decides, then the lines a literal or a hit of the text stands on in it.</summary>
         public IReadOnlyList<GraphSection> Sections()
-        {
-            var placed = _sites.Values
-                .Select(site => (site.Card.Path, Line: (long)site.Card.Start, Id: site.Card.Id, Entries: site.Entries()))
-                .Concat(_raw.Select(raw => (raw.Path, raw.Line, Id: string.Empty, Entries: (IReadOnlyList<GraphEntry>)[new GraphEntry("  " + raw.Said, Lines: 1, Hit: raw.Hit)])));
-
-            return [.. placed
-                .GroupBy(place => (Kind: view.KindOf(place.Path), Tier: view.TierOf(place.Path)))
-                .OrderBy(group => group.Key.Kind, StringComparer.Ordinal)
-                .ThenBy(group => group.Key.Tier, StringComparer.Ordinal)
-                .Select(group => Section(
-                    $"{ReportText.Printable(group.Key.Kind)} in {group.Key.Tier} ({group.Count().ToString(CultureInfo.InvariantCulture)}):",
-                    [.. group
-                        .OrderBy(place => place.Path, StringComparer.Ordinal)
-                        .ThenBy(place => place.Line)
-                        .ThenBy(place => place.Id, StringComparer.Ordinal)
-                        .SelectMany(place => place.Entries)],
-                    RelatedLines))];
-        }
+            => Count == 0 ? [] : [Section(null, GraphLines.ByFile(_sites.Values.SelectMany(site => site.Places(view)).Concat(_raw.Select(raw => new GraphListed(raw.Path, (null, string.Empty), (int)raw.Line, raw.Said) { Hit = raw.Hit }))), int.MaxValue)];
 
         /// <summary>The place of <paramref name="card"/>'s node, made where it is first named; null where the step's reads do not reach its file, counted once.</summary>
         private Site? Of(GraphCard card)
@@ -1783,7 +1834,7 @@ public sealed partial class CodebaseGraphTool(
         private sealed class Site(GraphCard card)
         {
             private readonly Dictionary<string, string> _hows = new(StringComparer.Ordinal);
-            private readonly List<(string Path, long Line, string Said, bool Hit)> _lines = [];
+            private readonly List<(string Path, long Line, bool Hit)> _lines = [];
             private readonly HashSet<(string Path, long Line)> _held = [];
 
             public GraphCard Card { get; } = card;
@@ -1793,47 +1844,36 @@ public sealed partial class CodebaseGraphTool(
                 => _hows[how] = _hows.TryGetValue(how, out var was) ? CodeConfidences.Surer(was, confidence) : confidence;
 
             /// <summary>A literal that holds the data, on its line.</summary>
-            public void Hold(string path, long line, string said)
+            public void Hold(string path, long line)
             {
-                Say(GraphSiteHows.HoldsTheLiteral, CodeConfidences.Exact);
                 _held.Add((path, line));
-                _lines.Add((path, line, said, false));
+                _lines.Add((path, line, false));
             }
 
             /// <summary>A line of text that holds the data - passed over where a literal there already says the place.</summary>
-            public void Find(string path, long line, string said)
+            public void Find(string path, long line)
             {
                 if (_held.Contains((path, line)))
                 {
                     return;
                 }
 
-                Say(GraphSiteHows.Text, CodeConfidences.Exact);
-                _lines.Add((path, line, said, true));
+                _lines.Add((path, line, true));
             }
 
             /// <summary>
-            /// Its entries, one block of its node (<see cref="GraphEntry.Node"/>, named by its qualified name): its card with
-            /// every way it decides, in the order <see cref="GraphSiteHows.All"/> says them, each edge's of other than exact with
-            /// how sure it is - the place, counted once, at the block's head; then its lines, by path and line, each counting no
-            /// place, a text hit's a hit. A page gives the block whole where a page holds it - one that cannot ends before it -
-            /// and one wider than a page in parts, each page after its first beginning with the card again
-            /// (<see cref="Paging"/>).
+            /// Where it stands, with every way it decides in the order <see cref="GraphSiteHows.All"/> says them, each edge's of other than exact with how sure it is; and each line a literal or
+            /// a hit of the text stands on in it.
             /// </summary>
-            public IReadOnlyList<GraphEntry> Entries()
+            public IEnumerable<GraphListed> Places(CodebaseGraphQueries on)
             {
                 var hows = GraphSiteHows.All
                     .Where(_hows.ContainsKey)
-                    .Select(how => string.Equals(_hows[how], CodeConfidences.Exact, StringComparison.Ordinal) ? how : $"{how} ({_hows[how]})");
-                var block = ReportText.Printable(Card.Qualified);
+                    .Select(how => string.Equals(_hows[how], CodeConfidences.Exact, StringComparison.Ordinal) ? how : $"{how} ({_hows[how]})")
+                    .ToList();
 
-                return [
-                    new GraphEntry($"  {GraphLines.Of(Card)} | {string.Join(", ", hows)}", GoesOn: block, Node: Card.Id),
-                    .. _lines
-                        .OrderBy(line => line.Path, StringComparer.Ordinal)
-                        .ThenBy(line => line.Line)
-                        .ThenBy(line => line.Hit)
-                        .Select(line => new GraphEntry("      " + line.Said, Lines: 0, GoesOn: block, Node: Card.Id, Hit: line.Hit))];
+                return (hows.Count == 0 ? [] : new[] { Place(on, Card, string.Join(", ", hows)) })
+                    .Concat(_lines.Distinct().Select(line => new GraphListed(line.Path, Called(on, Card), (int)line.Line, line.Hit ? GraphSiteHows.Text : GraphSiteHows.HoldsTheLiteral) { Hit = line.Hit }));
             }
         }
     }
@@ -1844,7 +1884,7 @@ public sealed partial class CodebaseGraphTool(
     /// </summary>
     private sealed class Searches(CodebaseGraphTool tool)
     {
-        private readonly HashSet<string> _words = new(StringComparer.Ordinal);
+        private readonly HashSet<(string Word, string? Scope)> _words = [];
 
         /// <summary>The hits' sections, in the order the words were searched.</summary>
         public List<GraphSection> Sections { get; } = [];
@@ -1852,15 +1892,15 @@ public sealed partial class CodebaseGraphTool(
         /// <summary>The notes the searches end the answer with.</summary>
         public List<string> Notes { get; } = [];
 
-        /// <summary>Searches <paramref name="word"/>, where no search of this answer searched it.</summary>
-        public async Task AddAsync(string word, CancellationToken cancellationToken)
+        /// <summary>Searches <paramref name="word"/>, written after <paramref name="scope"/> where that is given, where no search of this answer searched it so.</summary>
+        public async Task AddAsync(string word, string? scope, CancellationToken cancellationToken)
         {
-            if (!_words.Add(word.Trim()))
+            if (!_words.Add((word.Trim(), scope)))
             {
                 return;
             }
 
-            var searched = await tool.SearchAsync(word, cancellationToken).ConfigureAwait(false);
+            var searched = await tool.SearchAsync(word, cancellationToken, scope: scope).ConfigureAwait(false);
             Sections.AddRange(searched.SectionsOf(word));
             Notes.AddRange(searched.NoHitsOf(word));
             Notes.AddRange(searched.Notes);
@@ -1904,9 +1944,9 @@ public sealed partial class CodebaseGraphTool(
         var hash = Str(input, "hash")!.TrimStart('#');
         var text = Str(input, "text")!;
 
-        var view = _queries;
+        var view = Queries;
 
-        if (Resolved(view, symbol) is not { } card)
+        if ((Resolved(view, symbol) ?? LaidNamed(symbol)) is not { } card)
         {
             return await UnresolvedAsync(input, view, GraphOp.Edit, symbol, cancellationToken).ConfigureAwait(false);
         }
@@ -1944,10 +1984,10 @@ public sealed partial class CodebaseGraphTool(
 
         var now = Hash(CodeFileText.Lines(reading.Text!.Text), card);
 
-        // The node may only have moved since the view was read: its file is checked again, and the hash compared where it stands now.
+        // The node may only have moved since the view was read: its file is read again, and the hash compared where it stands now.
         if (!Same(now, hash))
         {
-            if ((await ExtractedAgainAsync([card.Path], cancellationToken).ConfigureAwait(false)).Part(card.Id, card.Path) is not { } found)
+            if ((await DeclaredNowAsync(card.Path, cancellationToken).ConfigureAwait(false)).FirstOrDefault(one => one.Id == card.Id) is not { } found)
             {
                 return Said($"'{ReportText.Printable(card.Qualified)}' is no longer declared in '{ReportText.Printable(card.Path)}': find it again");
             }
@@ -1986,13 +2026,13 @@ public sealed partial class CodebaseGraphTool(
             return new GraphToolAnswer(landed.Reason, GraphToolOutcome.Refused, card.Path, landed);
         }
 
-        var after = await ExtractedAgainAsync([card.Path], cancellationToken).ConfigureAwait(false);
+        var after = await DeclaredNowAsync(card.Path, cancellationToken).ConfigureAwait(false);
         var written = card.End - card.Start + 1 + moved;
         var shift = moved == 0 ? "no later declaration moved" : $"the file's later declarations moved {ReportText.Counted(Math.Abs(moved), "line")} {(moved > 0 ? "down" : "up")}";
-        var held = (after.OutlineFile(card.Path) ?? []).Where(one => one.Start >= card.Start && one.Start < card.Start + written).Select(one => "  " + GraphLines.Of(one)).ToList();
+        var held = after.Where(one => one.Start >= card.Start && one.Start < card.Start + written).Select(one => "  " + GraphLines.Of(one)).ToList();
         var qualified = ReportText.Printable(card.Qualified);
         var path = ReportText.Printable(card.Path);
-        IReadOnlyList<string> said = after.Part(card.Id, card.Path) is { } refound ? [GraphLines.Of(refound)]
+        IReadOnlyList<string> said = after.FirstOrDefault(one => one.Id == card.Id) is { } refound ? [GraphLines.Of(refound)]
             : written == 0 ? [$"the new lines are none: '{qualified}' is gone from '{path}'"]
             : held.Count == 0 ? [$"the new lines no longer declare '{qualified}', nor anything else"]
             : [$"the new lines no longer declare '{qualified}'; they hold:", .. held];
@@ -2021,16 +2061,71 @@ public sealed partial class CodebaseGraphTool(
     private async Task<CodebaseGraphQueries> ExtractedAgainAsync(IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
         var again = checkAgain ?? throw new InvalidOperationException("a view is checked again only by a tool given how to check again");
-        await _extracting.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _since.Taking.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            return _queries = again.Held.Take(await again.Check(paths, cancellationToken).ConfigureAwait(false));
+            return again.Held.Take(await again.Check(paths, cancellationToken).ConfigureAwait(false));
         }
         finally
         {
-            _extracting.Release();
+            _since.Taking.Release();
         }
+    }
+
+    /// <summary>How many writes the tool was told of: a sync that reads it before it lists the tree takes in each of them (<see cref="RefreshAsync"/>).</summary>
+    internal long Writes => _since.Writes;
+
+    /// <summary>Tells the tool that the files at <paramref name="paths"/>, absolute, were written: what is said of one from now on is read from it as it stands, until a sync took it in.</summary>
+    internal void WrittenOver(IReadOnlyList<string> paths)
+    {
+        var at = _since.Write();
+
+        foreach (var path in paths.Select(PathOf).OfType<string>())
+        {
+            _since.Written[path] = at;
+        }
+    }
+
+    /// <summary>What is laid of the file at <paramref name="path"/>, where it was read since the file's last write; null otherwise.</summary>
+    private IReadOnlyList<GraphCard>? LaidOf(string path)
+        => _since.Laid.TryGetValue(path, out var laid) && laid.At >= _since.Written.GetValueOrDefault(path) ? laid.Cards : null;
+
+    /// <summary>Whether the file at <paramref name="path"/> was written and not read since.</summary>
+    private bool Unlaid(string path) => _since.Written.ContainsKey(path) && LaidOf(path) is null;
+
+    /// <summary>
+    /// What the file at <paramref name="path"/> declares as it stands now, each with its lines and its hash: read alone where the tool may
+    /// (<see cref="CodebaseGraphCheckAgain.Alone"/>), waiting for no sync, else by a check of the file; none where it does not read.
+    /// </summary>
+    private async Task<IReadOnlyList<GraphCard>> DeclaredNowAsync(string path, CancellationToken cancellationToken)
+    {
+        if (checkAgain?.Alone is not { } alone)
+        {
+            return (await ExtractedAgainAsync([path], cancellationToken).ConfigureAwait(false)).OutlineFile(path) ?? [];
+        }
+
+        await LayAsync(alone, [path], cancellationToken).ConfigureAwait(false);
+        return LaidOf(path) ?? [];
+    }
+
+    /// <summary>Reads each file of <paramref name="paths"/> alone and lays what it declares over the view's; nothing is laid of one that does not read.</summary>
+    private async Task LayAsync(Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlyDictionary<string, FileExtract>>> alone, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var at = Writes;
+        var read = await alone(paths, cancellationToken).ConfigureAwait(false);
+
+        foreach (var path in paths)
+        {
+            _since.Laid[path] = (read.TryGetValue(path, out var extract) ? Queries.Laid(path, extract) : [], at);
+        }
+    }
+
+    /// <summary>The declaration <paramref name="symbol"/> names - by its handle, its id or its qualified name - among those of files read alone since the view was made; null where none, or more than one, is named so, or its file is one the step's reads do not reach.</summary>
+    private GraphCard? LaidNamed(string symbol)
+    {
+        var named = _since.Laid.Values.SelectMany(laid => laid.Cards).Where(card => (card.Handle == symbol || card.Id == symbol || card.Qualified == symbol) && Reads(card)).Take(2).ToList();
+        return named is [var one] ? one : null;
     }
 
     /// <summary>
@@ -2039,8 +2134,9 @@ public sealed partial class CodebaseGraphTool(
     /// earlier read gave never replaces one a later read gave. Where nothing may be synced (the verb), nothing changes.
     /// </summary>
     /// <param name="read">Reads the view as it now stands.</param>
+    /// <param name="through">The writes the view holds: those told by the time its sync listed the tree (<see cref="Writes"/>).</param>
     /// <param name="cancellationToken">Stops the wait and the read.</param>
-    public async Task RefreshAsync(Func<CancellationToken, Task<CodebaseGraphQueries>> read, CancellationToken cancellationToken)
+    public async Task RefreshAsync(Func<CancellationToken, Task<CodebaseGraphQueries>> read, long through, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(read);
 
@@ -2049,15 +2145,26 @@ public sealed partial class CodebaseGraphTool(
             return;
         }
 
-        await _extracting.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _since.Taking.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            _queries = again.Held.Take(await read(cancellationToken).ConfigureAwait(false));
+            again.Held.Take(await read(cancellationToken).ConfigureAwait(false));
+
+            // What each write the view holds left is taken in; what was laid of a file written since stands over the view still.
+            foreach (var (path, _) in _since.Written.Where(written => written.Value <= through))
+            {
+                _since.Written.TryRemove(path, out _);
+            }
+
+            foreach (var (path, _) in _since.Laid.Where(laid => laid.Value.At <= through && !_since.Written.ContainsKey(laid.Key)))
+            {
+                _since.Laid.TryRemove(path, out _);
+            }
         }
         finally
         {
-            _extracting.Release();
+            _since.Taking.Release();
         }
     }
 
@@ -2072,7 +2179,7 @@ public sealed partial class CodebaseGraphTool(
         var path = Str(input, "path")!;
         var reason = Str(input, "reason")!;
 
-        if (Held(path) is not { } held || !_queries.Parsed(held) || _queries.FileAt(held) is not { Lines: > 0 and var lines } file)
+        if (Held(path) is not { } held || !Queries.Parsed(held) || Queries.FileAt(held) is not { Lines: > 0 and var lines } file)
         {
             return Usage($"the view holds no file it parsed at '{ReportText.Printable(path)}': wholeFile lifts the narrowing of a file the graph parsed, and no whole read of any other is narrowed");
         }
@@ -2122,7 +2229,7 @@ public sealed partial class CodebaseGraphTool(
                 return op == GraphOp.Edit ? Said([$"'{printed}' is in a file your reads do not reach"]) : Said(input, asked, $"'{printed}' is in a file your reads do not reach");
 
             default:
-                var none = $"'{printed}' is not a node the view holds";
+                var none = NoNode(view, symbol);
 
                 async Task<GraphAnswer> SearchedAsync(CodebaseGraphQueries on, CancellationToken token)
                 {
@@ -2130,7 +2237,7 @@ public sealed partial class CodebaseGraphTool(
 
                     if (Simple(symbol) is { } name)
                     {
-                        await searched.AddAsync(name, token).ConfigureAwait(false);
+                        await searched.AddAsync(name, Scoped(symbol)?.Scope, token).ConfigureAwait(false);
                     }
 
                     return (new GraphAnswer([none], searched.Sections, searched.Notes, [], []) { IsNoAnswer = true }).Partly(on.NotBound.Of(new(null) { Declarations = true, MayRead = MayRead }), 0);
@@ -2147,7 +2254,7 @@ public sealed partial class CodebaseGraphTool(
     /// file is one the reads do not reach, or that the view holds no node of it - and the word its text search is for,
     /// where one is searched: a name the view does not hold.
     /// </summary>
-    private (IReadOnlyList<GraphEntry> Said, string? Searched) Unresolved(CodebaseGraphQueries view, string symbol)
+    private (IReadOnlyList<GraphEntry> Said, string? Searched, string? Scope) Unresolved(CodebaseGraphQueries view, string symbol)
     {
         var printed = ReportText.Printable(symbol);
 
@@ -2159,32 +2266,54 @@ public sealed partial class CodebaseGraphTool(
                 return ([
                     new GraphEntry($"'{printed}' is not one name: {ReportText.Counted(kept.Count, "node")} carry it - ask again by a handle", Lines: 0),
                     .. kept.Select(card => new GraphEntry(GraphLines.Of(card), Lines: 0)),
-                    .. Notes(left).Select(note => new GraphEntry(note, Lines: 0))], null);
+                    .. Notes(left).Select(note => new GraphEntry(note, Lines: 0))], null, null);
 
             case GraphResolve.Found:
-                return ([new($"'{printed}' is in a file your reads do not reach", Lines: 0)], null);
+                return ([new($"'{printed}' is in a file your reads do not reach", Lines: 0)], null, null);
 
             default:
-                return ([new($"'{printed}' is not a node the view holds", Lines: 0)], Simple(symbol));
+                return ([new(NoNode(view, symbol), Lines: 0)], Simple(symbol), Scoped(symbol)?.Scope);
         }
+    }
+
+    /// <summary>That the view holds no node <paramref name="symbol"/> names; and, where the type it is written after is one the step may read, that the type is there, so what is wrong is the member's name.</summary>
+    private string NoNode(CodebaseGraphQueries view, string symbol)
+    {
+        var none = $"'{ReportText.Printable(symbol)}' is not a node the view holds";
+
+        return Scoped(symbol) is { } scoped && view.Declared(scoped.Written) is { Count: > 0 } types && types.All(card => card.Kind == CodeNodeKinds.Type && Reads(card))
+            ? $"{none}: '{ReportText.Printable(scoped.Written)}' is, and outline gives its members"
+            : none;
     }
 
     /// <summary>What a text search gave: its hits as entries, and the notes of what it did not read.</summary>
     /// <param name="Hits">The hits, each one line - entries of a section of their own, at the text fallback's size a page (<see cref="TextHits"/>).</param>
     /// <param name="Notes">The notes of the files the search did not read, said at the answer's end.</param>
-    private sealed record Searched(IReadOnlyList<GraphEntry> Hits, IReadOnlyList<string> Notes)
+    /// <param name="Scope">The name the word was written after, which each hit's line holds too; null where it was written alone.</param>
+    /// <param name="Rest">How many more lines hold the word, and not <paramref name="Scope"/>.</param>
+    private sealed record Searched(IReadOnlyList<GraphEntry> Hits, IReadOnlyList<string> Notes, string? Scope = null, long Rest = 0)
     {
+        /// <summary>What each hit's line holds, as the answer says it.</summary>
+        private string Of(string word) => $"'{ReportText.Printable(word.Trim())}'{(Scope is null || (Hits.Count == 0 && Rest == 0) ? string.Empty : $" and '{ReportText.Printable(Scope)}'")}{HeldAs}";
+
         /// <summary>A search that gave nothing and said nothing.</summary>
         public static Searched None { get; } = new([], []);
 
         /// <summary>The answer's sections of the hits: one, captioned with what it holds.</summary>
         public IReadOnlyList<GraphSection> SectionsOf(string word)
-            => Hits.Count == 0 ? [] : [new GraphSection($"text: lines that hold '{ReportText.Printable(word.Trim())}'{HeldAs}", Hits, TextHits)];
+            => Hits.Count == 0 ? [] : [new GraphSection($"text: lines that hold {Of(word)}", Hits, TextHits)];
 
-        /// <summary>The note that ends an answer whose search gave nothing, where the word was one to search.</summary>
+        /// <summary>The notes that end an answer whose search gave nothing, where the word was one to search, or gave lines that hold the word alone.</summary>
         public IReadOnlyList<string> NoHitsOf(string word)
-            => Hits.Count == 0 && word.Trim().Length > 0 ? [$"text: no line holds '{ReportText.Printable(word.Trim())}'{HeldAs}"] : [];
+            => [
+                .. Hits.Count == 0 && word.Trim().Length > 0 ? [$"text: no line holds {Of(word)}"] : (IReadOnlyList<string>)[],
+                .. Rest > 0 ? [WithoutScope(Rest, word.Trim(), Scope!)] : (IReadOnlyList<string>)[],
+            ];
     }
+
+    /// <summary>That <paramref name="rest"/> more lines hold <paramref name="word"/> and not the name it was written after, and what gives them.</summary>
+    private static string WithoutScope(long rest, string word, string scope)
+        => $"{ReportText.Counted(rest, "more line")} hold '{ReportText.Printable(word)}' without '{ReportText.Printable(scope)}': sites '{ReportText.Printable(word)}' gives them";
 
     /// <summary>How a line of the text search holds the name, said where its lines are and where there are none.</summary>
     private const string HeldAs = " (whole word, same case)";
@@ -2193,7 +2322,8 @@ public sealed partial class CodebaseGraphTool(
     /// <param name="name">The name to search for.</param>
     /// <param name="cancellationToken">Stops the search.</param>
     /// <param name="within">What the answer is narrowed to, and its search with it; the whole tree where it is null.</param>
-    private async Task<Searched> SearchAsync(string name, CancellationToken cancellationToken, Narrowed? within = null)
+    /// <param name="scope">The name it is written after, where it is: a line that holds the last name alone is most often another's, so those are counted and not given.</param>
+    private async Task<Searched> SearchAsync(string name, CancellationToken cancellationToken, Narrowed? within = null, string? scope = null)
     {
         var word = name.Trim();
 
@@ -2205,12 +2335,31 @@ public sealed partial class CodebaseGraphTool(
         // No bound on the hits, nor on a file's bytes, nor on a hit's line: the answer's pages hold them all, at the text
         // fallback's size a page, a line wider than a page given in pieces.
         var hits = new List<AgentSearchHit>();
+        var rest = 0L;
         var whole = GraphWord.Whole(word);
-        var search = await TextSearchAsync(_queries, _ => line => whole.In(line), take: within?.Files is null ? null : within.Holds, hit => hits.Add(hit), read: null, cancellationToken).ConfigureAwait(false);
+        var after = scope is null ? null : GraphWord.Whole(scope);
+        var search = await TextSearchAsync(
+            Queries,
+            _ => line => whole.In(line),
+            take: within?.Files is null ? null : within.Holds,
+            hit =>
+            {
+                if (after?.In(hit.Text) == false)
+                {
+                    rest++;
+                    return;
+                }
+
+                hits.Add(hit);
+            },
+            read: null,
+            cancellationToken).ConfigureAwait(false);
 
         return new(
             [.. hits.Select(hit => new GraphEntry("  " + HitLine(hit.Path, hit), Lines: 1, Hit: true))],
-            [.. search.LeftOut(ReportText.Printable)]);
+            [.. search.LeftOut(ReportText.Printable)],
+            scope,
+            rest);
     }
 
     /// <summary>
@@ -2373,7 +2522,7 @@ public sealed partial class CodebaseGraphTool(
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        return Path.Combine(_queries.Tree, path.Replace('/', Path.DirectorySeparatorChar));
+        return Path.Combine(Queries.Tree, path.Replace('/', Path.DirectorySeparatorChar));
     }
 
     /// <summary>
@@ -2389,7 +2538,7 @@ public sealed partial class CodebaseGraphTool(
     {
         ArgumentNullException.ThrowIfNull(full);
 
-        var view = _queries;
+        var view = Queries;
         return view.PathOf(full, _case ??= _places.Paths.ComparisonIn(view.Tree));
     }
 
@@ -2397,9 +2546,12 @@ public sealed partial class CodebaseGraphTool(
     /// <param name="path">The file, as the view names it.</param>
     internal Func<CharacterSet?>? CharsetOf(string path) => CharsetsNow()(path);
 
+    /// <summary>What the builds say of it as the call that runs here began (<see cref="RunAsync"/>); null outside a call.</summary>
+    private readonly AsyncLocal<Lazy<Func<string, Func<CharacterSet?>?>>?> _charsets = new();
+
     /// <summary>What says the character set of each file as <see cref="CharsetOf"/> does, for one call that reads several: the tree's builds are read once for them all.</summary>
     internal Func<string, Func<CharacterSet?>?> CharsetsNow()
-        => charsetsOf?.Invoke() ?? (path => CharacterSet.Asked(_queries.Files.GetValueOrDefault(path)?.Charset));
+        => _charsets.Value?.Value ?? charsetsOf?.Invoke() ?? (path => CharacterSet.Asked(Queries.Files.GetValueOrDefault(path)?.Charset));
 
     private bool Reads(GraphCard card) => MayRead(card.Path);
 
@@ -2640,6 +2792,47 @@ public sealed partial class CodebaseGraphTool(
         return CodeKeyPaths.LastName(CodeKeyPaths.OutsideQuotedNames(symbol, run => run.Replace(':', '.').Replace('\\', '.')));
     }
 
+    /// <summary>
+    /// What <paramref name="symbol"/> is written after, where it is written with a scope - <c>Order</c> of <c>Shop.Order.Total</c>, whole <c>Shop.Order</c> -, and its last name (<see cref="Simple"/>);
+    /// null where it is written alone, or its last name is a quoted one.
+    /// </summary>
+    private static (string Scope, string Written, string Name)? Scoped(string symbol)
+    {
+        if (Simple(symbol) is not { Length: > 0 } name)
+        {
+            return null;
+        }
+
+        var dotted = symbol.Trim().Replace("::", ".", StringComparison.Ordinal).Replace(':', '.').Replace('\\', '.').TrimStart('.');
+        var written = dotted.EndsWith("." + name, StringComparison.Ordinal) ? dotted[..^(name.Length + 1)] : string.Empty;
+
+        return written.Length > 0 && Simple(written) is { Length: > 0 } scope ? (scope, written, name) : null;
+    }
+
+    /// <summary>
+    /// The names <paramref name="input"/>'s <paramref name="member"/> holds, each once: an entry that names nothing as it is written is the names it holds parted by commas, where one of them names something, or by white space alone,
+    /// where each does - a sentence that holds one name is no list of names.
+    /// </summary>
+    private static IReadOnlyList<string> SymbolsOf(CodebaseGraphQueries view, JsonObject input, string member = "symbols")
+    {
+        return [.. Strings(input, member).Select(symbol => symbol.Trim()).SelectMany(Names).Distinct(StringComparer.Ordinal)];
+
+        IEnumerable<string> Names(string symbol)
+        {
+            if (CodebaseGraphQueries.QuotedValue(symbol) is not null || Holds(symbol))
+            {
+                return [symbol];
+            }
+
+            var listed = symbol.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            return listed.Length > 1 ? listed.Any(Holds) ? listed : [symbol]
+                : symbol.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } several && several.All(Holds) ? several : [symbol];
+        }
+
+        bool Holds(string symbol) => view.Resolve(symbol) is not GraphResolve.NotFound || view.OutsideNamed(symbol).Count > 0;
+    }
+
     private static IEnumerable<GraphOp> Ordered(IEnumerable<GraphOp> ops) => ops.Order();
 
     /// <summary>
@@ -2654,12 +2847,13 @@ public sealed partial class CodebaseGraphTool(
     [
         GraphMember.Of("query", GraphMemberType.String, "the words to match, split at case changes, underscores, digits and dots as a name is."),
         GraphMember.Of("kind", GraphMemberType.String, $"the one kind to keep: {string.Join(", ", CodeNodeKinds.Extracted)}."),
-        GraphMember.Of("path", GraphMemberType.String, "a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of find, node, related and impact, the files to keep."),
+        GraphMember.Of("path", GraphMemberType.String, "a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of uses, find, node, related and impact, the files to keep."),
         GraphMember.Whole("page", 1, int.MaxValue, "which page of the answer to give, from 1; the first where it is left out."),
         GraphMember.Of("symbol", GraphMemberType.String, "a node: its handle, its id, a path:line, or a qualified or simple name."),
         GraphMember.Choice("relation", GraphRelations.All, $"which edge to follow: {string.Join("; ", GraphRelations.Described.Select(relation => $"{relation.Name}, {relation.Meaning}"))}."),
         GraphMember.Whole("depth", 1, int.MaxValue, "how many hops, from 1; 1 where it is left out."),
-        GraphMember.Of("symbols", GraphMemberType.Array, "the nodes to read, one or more, each a handle, an id or a name."),
+        GraphMember.Of("symbols", GraphMemberType.Array, "the nodes asked of, one or more, each a handle, an id or a name; of uses a quoted text too."),
+        GraphMember.Of("also", GraphMemberType.Array, "names, each as one of symbols, each of which a member must use too."),
         GraphMember.Of("full", GraphMemberType.Boolean, "whether a type's members' bodies are given too."),
         GraphMember.Of("data", GraphMemberType.String, "the data whose deciding places are asked: a symbol as symbol accepts one - a node's handle, its id, a path:line, or a qualified or simple name - a key path, dotted - a key whose own name holds a dot or a bracket quoted in brackets, in double or single quotes, Logging.LogLevel[\"Microsoft.AspNetCore\"] or Logging.LogLevel['Microsoft.AspNetCore'], or with its names' own dots as they are, Logging.LogLevel.Microsoft.AspNetCore, which asks of every key it may mean - or as .NET's configuration writes one (Payments:TimeoutSeconds, Payments__TimeoutSeconds, Logging:LogLevel:Microsoft.AspNetCore), or a diagnostic id, a rule's selector as a rule writes it (.btn, #main), asked by its name as a class list writes it too, or a quoted literal, asked by its value alone."),
         GraphMember.Of("hash", GraphMemberType.String, "the node's hash as you last saw it; the edit is refused where its lines moved since."),
@@ -2819,7 +3013,12 @@ public sealed partial class CodebaseGraphTool(
 
         if (Strings(input, "symbols").Any(string.IsNullOrWhiteSpace))
         {
-            return "op 'body' needs symbols: one or more handles, ids or names, none empty";
+            return $"op '{Names[op]}' needs symbols: one or more handles, ids or names, none empty";
+        }
+
+        if (input["also"] is not null && (Strings(input, "also") is not { Count: >= 1 } also || also.Any(string.IsNullOrWhiteSpace)))
+        {
+            return $"op '{Names[op]}' takes also with one or more names, none empty";
         }
 
         if (op == GraphOp.Outline && input["path"] is not null && input["symbol"] is not null)
@@ -2827,9 +3026,9 @@ public sealed partial class CodebaseGraphTool(
             return "op 'outline' takes path or symbol, not both";
         }
 
-        if (op == GraphOp.Body && Strings(input, "symbols") is not { Count: >= 1 })
+        if (op is GraphOp.Body or GraphOp.Uses && Strings(input, "symbols") is not { Count: >= 1 })
         {
-            return "op 'body' needs symbols: one or more handles, ids or names";
+            return $"op '{Names[op]}' needs symbols: one or more handles, ids or names";
         }
 
         return null;
@@ -2844,7 +3043,7 @@ public sealed partial class CodebaseGraphTool(
     private static JsonObject Bounded((int Least, int Most) bounds) => AgentTools.WholeNumber(null, bounds.Least, bounds.Most);
 
     /// <summary>The note every answer ends with, of the files whose extract the view the tool answers from now no longer holds, where there are any.</summary>
-    private IReadOnlyList<string> UnheldLines() => UnheldLines(_queries);
+    private IReadOnlyList<string> UnheldLines() => UnheldLines(Queries);
 
     /// <summary>The note every answer of <paramref name="view"/> ends with, of the files whose extract it no longer holds, where there are any.</summary>
     private IReadOnlyList<string> UnheldLines(CodebaseGraphQueries view)

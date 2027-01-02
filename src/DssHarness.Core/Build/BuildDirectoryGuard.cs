@@ -100,9 +100,9 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         {
             var text = line.Trim();
 
-            fetchBase ??= ValueOf(text, FetchContentBase);
+            fetchBase ??= CMakeCache.ValueOf(text, FetchContentBase);
 
-            if ((ValueOf(text, "CMAKE_C_STANDARD_LIBRARIES") ?? ValueOf(text, "CMAKE_CXX_STANDARD_LIBRARIES")) is { } libraries)
+            if ((CMakeCache.ValueOf(text, "CMAKE_C_STANDARD_LIBRARIES") ?? CMakeCache.ValueOf(text, "CMAKE_CXX_STANDARD_LIBRARIES")) is { } libraries)
             {
                 standard.AddRange(libraries.Split(' ', StringSplitOptions.RemoveEmptyEntries));
             }
@@ -116,18 +116,18 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
                 fetched[text[FetchContentSource.Length..end]] = text[(end + PathEntry.Length)..].Trim();
             }
 
-            home ??= ValueOf(text, "CMAKE_HOME_DIRECTORY");
-            cCompiler ??= ValueOf(text, "CMAKE_C_COMPILER");
-            cxxCompiler ??= ValueOf(text, "CMAKE_CXX_COMPILER");
-            buildType ??= ValueOf(text, "CMAKE_BUILD_TYPE");
-            makeProgram ??= ValueOf(text, "CMAKE_MAKE_PROGRAM");
+            home ??= CMakeCache.ValueOf(text, "CMAKE_HOME_DIRECTORY");
+            cCompiler ??= CMakeCache.ValueOf(text, "CMAKE_C_COMPILER");
+            cxxCompiler ??= CMakeCache.ValueOf(text, "CMAKE_CXX_COMPILER");
+            buildType ??= CMakeCache.ValueOf(text, "CMAKE_BUILD_TYPE");
+            makeProgram ??= CMakeCache.ValueOf(text, "CMAKE_MAKE_PROGRAM");
 
             // Where CMake puts what followed the program in CC or CXX: 'ccache gcc' is recorded as
             // /usr/bin/ccache with ' gcc' here.
-            cArguments ??= ValueOf(text, "CMAKE_C_COMPILER_ARG1");
-            cxxArguments ??= ValueOf(text, "CMAKE_CXX_COMPILER_ARG1");
-            generator ??= ValueOf(text, "CMAKE_GENERATOR");
-            command ??= ValueOf(text, "CMAKE_COMMAND");
+            cArguments ??= CMakeCache.ValueOf(text, "CMAKE_C_COMPILER_ARG1");
+            cxxArguments ??= CMakeCache.ValueOf(text, "CMAKE_CXX_COMPILER_ARG1");
+            generator ??= CMakeCache.ValueOf(text, "CMAKE_GENERATOR");
+            command ??= CMakeCache.ValueOf(text, "CMAKE_COMMAND");
         }
 
         return new BuildDirectoryRecord(home, cCompiler, cxxCompiler, buildType, makeProgram, cArguments, cxxArguments, generator)
@@ -326,26 +326,5 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             Path.GetFileNameWithoutExtension(recorded),
             Path.GetFileNameWithoutExtension(expected),
             _platform.PathComparison);
-    }
-
-    private static string? ValueOf(string line, string name)
-    {
-        // CMakeCache.txt lines are NAME:TYPE=VALUE. The type is not part of the name, and a line
-        // whose name merely starts with this one is a different variable.
-        if (!line.StartsWith(name, StringComparison.Ordinal) || line.Length <= name.Length)
-        {
-            return null;
-        }
-
-        var rest = line[name.Length..];
-
-        if (rest[0] is not (':' or '='))
-        {
-            return null;
-        }
-
-        var equals = rest.IndexOf('=', StringComparison.Ordinal);
-
-        return equals < 0 ? null : rest[(equals + 1)..].Trim();
     }
 }

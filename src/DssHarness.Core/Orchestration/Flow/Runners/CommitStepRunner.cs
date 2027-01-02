@@ -217,8 +217,8 @@ public sealed class CommitStepRunner(
         var (main, directory) = (own.Main, own.Directory);
         IReadOnlyList<Recorded> within = [.. made.Where(commit => places.RepositoryOf(commit.Submodule) == own.Submodule)];
 
-        // The index is the person's until the commit stages: anything in it would be swept into the commit.
-        var status = await git.ReadStatusAsync(directory, cancellationToken).ConfigureAwait(false);
+        // The index is the person's until the commit stages: anything in it would be swept into the commit. HEAD is read with it, for what is staged is staged against it.
+        var (status, head) = await git.ReadStatusAtHeadAsync(directory, cancellationToken).ConfigureAwait(false);
 
         if (status.Where(entry => entry.IsStaged).ToList() is { Count: > 0 } held)
         {
@@ -237,7 +237,6 @@ public sealed class CommitStepRunner(
 
         var file = store.ReadFolds(layout);
         IReadOnlyList<FoldOwedPath> weighed = [.. FoldLedger.Owed(file, upstream).Paths.Where(path => places.RepositoryOf(path.Path) == own.Submodule)];
-        var head = await git.ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false);
 
         if (own.Submodule is not null && weighed.Count == 0 && within.Count == 0)
         {
@@ -496,7 +495,7 @@ public sealed class CommitStepRunner(
 
         if (!listed.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not list the branches of submodule '{own.Submodule}': {listed.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git could not list the branches of submodule '{own.Submodule}': {listed.FailureSentence}", listed);
         }
 
         var branches = listed.OutputLines;

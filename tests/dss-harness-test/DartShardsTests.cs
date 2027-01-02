@@ -40,6 +40,7 @@ public sealed class DartShardsTests : IDisposable
         Assert.Equal(units.Split('|', StringSplitOptions.RemoveEmptyEntries), listing.Units.Select(unit => unit.Name));
         Assert.All(listing.Units, unit => Assert.Equal(unit.Name, unit.Source));
         Assert.All(listing.Units, unit => Assert.Empty(unit.Tests));
+        Assert.Equal("each run of dart test writes the one file that every other's compiler starts from", listing.OneAtATime);
     }
 
     /// <summary>
@@ -59,6 +60,7 @@ public sealed class DartShardsTests : IDisposable
             TestContext.Current.CancellationToken);
 
         Assert.Equal(["test/a_test.dart", "test/slow_test.dart"], listing.Units.Select(unit => unit.Name));
+        Assert.Equal("each run of dart test writes the one file that every other's compiler starts from", listing.OneAtATime);
         Assert.Equal([$"dart test -x never {Asking} test/chrome_test.dart test/slow_test.dart"], asked);
     }
 
@@ -344,9 +346,6 @@ public sealed class DartShardsTests : IDisposable
         Assert.False(new DartShards().Matches(Tests("flutter|test")));
         Assert.True(new FlutterShards().Matches(Tests("flutter|test")));
         Assert.True(new FlutterShards().Matches(Tests("fvm|flutter|test")));
-        Assert.Equal(
-            ("each run of dart test writes the one file that every other's compiler starts from", "each run of flutter test writes the one file that every other's compiler starts from"),
-            (new DartShards().OneAtATime, new FlutterShards().OneAtATime));
         Assert.Equal(["test/a_test.dart"], new DartShards().ListedAs(new ReportedTest("adds", null, 1) { Source = "test/a_test.dart" }));
         Assert.Equal((79, 79), (new DartShards().NoTests, new FlutterShards().NoTests));
     }

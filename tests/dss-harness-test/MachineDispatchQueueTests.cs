@@ -618,17 +618,9 @@ public sealed class MachineDispatchQueueTests
 
         var next = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, machine.Harness.Identity, machine.Record, () => 1, clock: machine.Clock);
 
-        if (PowerCuts.Started(machine.Harness.FileSystem, machine.Record) is null)
-        {
-            // This system's own start does not tell that every process that writes here ended: refused, for a person to judge.
-            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, machine.Harness.FileSystem));
-            Assert.Contains("holds nothing but zeros", Assert.Throws<HarnessException>(() => next.Queue(null)).Message, StringComparison.Ordinal);
-            return;
-        }
-
         var told = new List<string>();
 
-        using (PowerCuts.TellingTo(told.Add))
+        using (PowerCuts.TellingTo(told.Add, PowerCutsTests.WindowsStarted))
         {
             Assert.All(next.Queue(null), line => Assert.Empty(line.Holders.Concat(line.Waiting)));
             var place = next.Ask("run-linux", "build", "linux", "local", "/src/a", null, 1, repository: "/src/a");
@@ -652,7 +644,7 @@ public sealed class MachineDispatchQueueTests
         // Told no more, for what it wrote reads.
         told.Clear();
 
-        using (PowerCuts.TellingTo(told.Add))
+        using (PowerCuts.TellingTo(told.Add, PowerCutsTests.WindowsStarted))
         {
             Assert.True(next.Look(next.Ask("run-after", "build", "linux", "local", "/src/a", null, 1, repository: "/src/a")).Holding);
         }
@@ -949,6 +941,72 @@ public sealed class MachineDispatchQueueTests
         }
 
         public void Dispose() => _temp.Dispose();
+    }
+
+    /// <summary>
+    /// What a WSL leg takes is claimed as the process there last told it - a guess given up once it rests with half of it taken - and stands so while nothing more is told, till
+    /// the leg gives its slot back: however its work there ended, and where this machine's own process was killed, nothing of it is claimed then. What it took is known for its
+    /// next run only where the process there said its last. Red where a claim outlives its leg, or a leg whose end was never told is kept as one that ran to it.
+    /// </summary>
+    /// <param name="ends">How it ends: its last word told, none told, or this machine's process killed.</param>
+    [Theory]
+    [InlineData("told")]
+    [InlineData("untold")]
+    [InlineData("killed")]
+    public void WhatIsHeardOfALeg_IsClaimedAsLastTold_TillTheLegGivesItsSlotBack(string ends)
+    {
+        const int Its = 4242;
+        const long Gibibyte = AdmissionKit.Gibibyte;
+        using var machine = new Machine(slots: 2);
+        var processes = new Processes(machine.Harness.Identity);
+        var its = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, processes.As(Its), machine.Record, () => 2, clock: machine.Clock);
+        var others = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, processes.As(machine.Harness.Identity.CurrentId), machine.Record, () => 2, clock: machine.Clock);
+        var place = Asked(its);
+        using var other = others.Ask("run-other", "build", "other", "local", "/src/b", null, 2, repository: "/src/b");
+
+        Assert.True(its.Look(place).Holding);
+        its.Start(place, 40 * Gibibyte, guessed: true);
+        var counted = new CountedLeg(its, place, new PeakWeight(40 * Gibibyte, "at a guess", Guess: true), TimeSpan.FromSeconds(15), hears: true) { Whole = true };
+
+        Assert.Equal(40 * Gibibyte, Claimed());
+        counted.Hears(new MemoryNote(10 * Gibibyte));
+        Assert.Equal(30 * Gibibyte, Claimed());
+        counted.Hears(new MemoryNote(10 * Gibibyte, Rests: true));
+        Assert.Equal(30 * Gibibyte, Claimed());
+
+        // Nothing more is told: what was last told stands.
+        machine.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(30 * Gibibyte, Claimed());
+
+        if (ends == "killed")
+        {
+            processes.End(Its);
+
+            // As any leg that waits looks first: one whose process is gone holds no slot from then on.
+            _ = others.Look(other);
+            Assert.Empty(others.LetStart(other));
+            return;
+        }
+
+        counted.Hears(new MemoryNote(25 * Gibibyte, Rests: true));
+        Assert.Equal(0, Claimed());
+
+        if (ends == "told")
+        {
+            counted.Hears(new MemoryNote(26 * Gibibyte, Ended: true));
+        }
+
+        counted.Dispose();
+        place.Dispose();
+        counted.Hears(new MemoryNote(90 * Gibibyte));
+        Assert.Empty(others.LetStart(other));
+
+        using var again = Asked(others);
+        Assert.Equal(ends == "told" ? new PeakWeight(26 * Gibibyte, "by its runs before", Guess: false) : null, others.ExpectedOf(again));
+
+        long Claimed() => Assert.Single(others.LetStart(other)).ClaimedBeside(0);
+
+        static SlotPlace Asked(MachineDispatchQueue queue) => queue.Ask("run-linux", "test", "linux", "wsl Ubuntu", "/src/a", "gcc", 2, repository: "/src/a", work: "whole");
     }
 
     /// <summary>Processes of one machine as a test says they stand: this one, and others it names, alive until it ends them.</summary>

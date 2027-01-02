@@ -304,6 +304,9 @@ public sealed class FlowGoesOnTests
             """);
         var ran = new List<(int, int)>();
 
+        // What the machine did not answer goes by itself: where the step asks, the run tries it again once its wait is over, beside the open question.
+        var byItself = how is Again.Retried && silences > 0 ? 1 : 0;
+
         for (var session = 1; session <= 5; session++)
         {
             var last = session == 5;
@@ -326,12 +329,101 @@ public sealed class FlowGoesOnTests
             if (last)
             {
                 Assert.Equal(
-                    [(1, null, null), (2, null, 1), (3, null, 1), (4, null, null)],
+                    [(1, null, null), .. Enumerable.Range(2, 2 + byItself).Select(at => (at, (string?)null, (int?)1)), (4 + byItself, null, null)],
                     coordinator.Instances["think"].Measure!.Attempts!.Select(entry => (entry.N, entry.Again, entry.GoesOnFrom)));
             }
         }
 
-        Assert.Equal([(1, 0), (1, 1), (2, 1), (3, 1), (4, 0)], ran);
+        Assert.Equal([(1, 0), (1, 1), .. Enumerable.Range(2, 2 + byItself).Select(at => (at, 1)), (4 + byItself, 0)], ran);
+    }
+
+    /// <summary>
+    /// A step another process's launch held before its own, going on with an answer, waits for that launch and then goes on with the same answer, by the run's own <c>retry</c> as by a person's: its
+    /// paid conversation is not begun anew. Red where the hold alone is kept of what its runner said, and the next attempt is given no answer.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepHeldByAnotherLaunch_GoesOnWithItsAnswerOnceThatHasEnded(bool person)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var steps = new Steps(silences: 0) { Clock = TimeProvider.System };
+
+        using (var first = Records(harness, layout))
+        {
+            var paused = await TestAdvice.Coordinator(Definition, steps, new RunnerFacts(), records: first).RunAsync(Token).WaitAsync(Bound, Token);
+            Assert.Equal(FlowRunStatus.Paused, paused.Status);
+        }
+
+        FlowCoordinator? coordinator = null;
+        Task<FlowWeighed>? given = null;
+        var looks = 0;
+        steps.Held = new LaunchHold(
+            "run r2 (pid 12)",
+            () =>
+            {
+                if (!person)
+                {
+                    return ++looks < 3;
+                }
+
+                given ??= coordinator!.OfferAnswerAsync(Assert.Single(coordinator.OpenQuestions).Id, "retry");
+                return true;
+            },
+            _ => null);
+
+        using var written = Records(harness, layout);
+        var resume = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(Definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+        coordinator = TestAdvice.Coordinator(Definition, steps, new RunnerFacts(), new JumpingClock(), records: written, resume: resume);
+        Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "more", out var problem), problem);
+
+        var ended = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+
+        Assert.Equal(FlowRunStatus.Done, ended.Status);
+        Assert.Equal([(1, 0), (1, 1), (2, 1)], steps.Asked);
+    }
+
+    /// <summary>
+    /// An attempt that goes on with an answer, and whose runner is never asked - its prompt's file could not be read, or does not
+    /// fill - leaves that answer to the attempt that runs it again. Red where the engine's own ending takes it away, and the
+    /// conversation is paid for again.
+    /// </summary>
+    /// <param name="reads">Whether the prompt's file is read, and does not fill.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepWhosePromptFailsOnItsAnswer_IsRunAgainWithIt(bool reads)
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onFailure: pause
+            """);
+        var broken = false;
+        var steps = new Steps(silences: 0) { Clock = TimeProvider.System };
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            steps,
+            new RunnerFacts(),
+            new JumpingClock(),
+            workflowFile: (_, file) => !broken || file != "work.md" ? "Think." : reads ? "Think of {steps.nobody.output.what}." : throw new IOException("the disk did not answer"));
+
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        broken = true;
+        Assert.True(coordinator.TryAnswer("q1", "more", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        Assert.Equal(reads ? HarnessExit.ConfigInvalid : HarnessExit.FileFailed, coordinator.Instances["think"].Exit);
+        broken = false;
+        Assert.True(coordinator.TryAnswer("q2", "retry", out problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+
+        Assert.Equal([(1, 0), (2, 1)], steps.Asked);
     }
 
     /// <summary>
@@ -395,6 +487,9 @@ public sealed class FlowGoesOnTests
         /// <summary>Whether a run that goes on and is answered by the machine is refused before its launch.</summary>
         public bool Refuses { get; init; }
 
+        /// <summary>Another process's launch the first run that goes on is held by, before its own; null for none.</summary>
+        public LaunchHold? Held { get; set; }
+
         /// <summary>Whether a run that goes on fails once its launch began.</summary>
         public bool BreaksOff { get; init; }
 
@@ -442,6 +537,12 @@ public sealed class FlowGoesOnTests
             }
 
             Handoffs.Add(run.Handoff);
+
+            if (Held is { } hold)
+            {
+                Held = null;
+                return Task.FromResult(FlowStepResult.Ended(passed: false, HarnessExit.FileFailed, "git was refused") with { HeldBy = hold, NothingBegan = true, KeepsItsAnswer = true });
+            }
 
             if (Holds && _silent >= silences)
             {

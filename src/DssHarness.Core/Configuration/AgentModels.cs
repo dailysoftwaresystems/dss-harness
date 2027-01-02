@@ -88,9 +88,9 @@ public sealed class AgentClientConfig
 
     /// <summary>
     /// The most runs (requests, for an API) the client has under way at once on one provider and one key (a key of
-    /// every client; the client's own where nothing is said - 3 for claude-code, 4 for claude-api, 2 for glm). The
+    /// every client; no bound of its own where nothing is said). The
     /// gate holds them apart, one lane per provider and key; the orchestrator's <c>maxReasoningAgents</c> bounds
-    /// agents beside it, and both apply.
+    /// agents, and alone says how many work at once where this says nothing.
     /// </summary>
     public int? MaxParallel { get; init; }
 

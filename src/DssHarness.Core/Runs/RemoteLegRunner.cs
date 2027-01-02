@@ -539,6 +539,7 @@ public sealed class RemoteLegRunner(
                 ShardsAtOnce = leg.ShardsAtOnce,
                 AsksForShards = shards is { ForShards: true },
                 AsksForSlots = shards?.Programs is not null,
+                MemoryRestSeconds = leg.MemoryRests is { } rests ? (int)rests.TotalSeconds : null,
                 WaitsForLocks = leg.WaitsForLocks,
                 HoldSeconds = holdSeconds,
                 ClearBuildDirectory = clearBuildDirectory,
@@ -904,6 +905,7 @@ public sealed class RemoteLegRunner(
                 {
                     Leg = leg.Name,
                     Verdict = LegVerdict.Unmeasured,
+                    Mend = ledger?.Mend?.Read(),
                     Detail = $"{leg.Host.Host} ran '{commandName}' for leg '{leg.Name}', and it ended on what that machine could not "
                         + $"do before the leg had its line: it exited {exitCode}, {Saying(failure)}",
                     Emulated = leg.Emulated,
@@ -995,8 +997,8 @@ public sealed class RemoteLegRunner(
         // What ended the host's whole run, in the code it exited with and what it said - or, of one stopped there that met a
         // refusal beside the stop, that refusal, in its own code and words: the stop there ends no run here by itself.
         HostsEnd Ended() => exitCode == HarnessExit.Cancelled && ledger?.MetBesideTheStop is { } met
-            ? new(leg.Host.Host.ToString(), commandName, met.ExitCode, HostProbes.AsConfigured(met.Said, connection), [leg.Name], Stopped: true)
-            : new(leg.Host.Host.ToString(), commandName, exitCode, failure, [leg.Name]);
+            ? new(leg.Host.Host.ToString(), commandName, met.ExitCode, HostProbes.AsConfigured(met.Said, connection), [leg.Name], Stopped: true) { Mend = ledger.Mend?.Read() }
+            : new(leg.Host.Host.ToString(), commandName, exitCode, failure, [leg.Name]) { Mend = ledger?.Mend?.Read() };
 
         // The line's words, then each met beside them; the first of those alone where the line says nothing.
         static string Then(string words, IReadOnlyList<string> met)

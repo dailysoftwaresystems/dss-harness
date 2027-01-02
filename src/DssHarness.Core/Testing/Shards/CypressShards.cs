@@ -147,6 +147,9 @@ public sealed class CypressShards : ITestShardStrategy
     public string Runner => "Cypress";
 
     /// <inheritdoc/>
+    public string? TakesWhole => "Cypress is given spec files, never one test of them";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Cypress];
 
     /// <inheritdoc/>

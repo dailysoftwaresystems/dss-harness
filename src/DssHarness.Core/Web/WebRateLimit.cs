@@ -57,7 +57,7 @@ public static class WebRateLimit
     /// <summary>
     /// How long a source that asks to be left alone and says not for how long is left, the time after <paramref name="last"/>
     /// such a wait: <paramref name="pace"/> - the source's own interval between two requests - the first time, then doubled
-    /// as every wait no cause names the length of is (<see cref="Retrying.Doubled"/>).
+    /// as every wait no cause names the length of is (<see cref="Retrying.Doubled(TimeSpan?, TimeSpan)"/>).
     /// </summary>
     /// <param name="last">The wait the source was last left for so; <see langword="null"/> where its last answer said its time, or was good.</param>
     /// <param name="pace">The source's own interval between two requests; where it has none, <see cref="Waits.LooksAgainEvery"/>.</param>

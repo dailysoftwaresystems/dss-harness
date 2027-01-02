@@ -228,6 +228,65 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
+    /// A class of a project taken whole runs whole though a change reaches one test of it the graph knows, or, where nothing
+    /// reads the project's language, one is named for the item, and says why: the others are what the graph does not know. One of
+    /// no such project runs that test alone. Red where the one test takes the place of the class.
+    /// </summary>
+    /// <param name="lacking">What the project taken whole is: of files bound to nothing, of a language nothing reads, or none.</param>
+    /// <param name="only">The tests that run alone; null where the class runs whole.</param>
+    /// <param name="because">Why it runs whole; null where it does not.</param>
+    [Theory]
+    [InlineData("bound", null, "it is of a project taken whole, for csharp in 'tests/T.csproj' is bound to nothing here")]
+    [InlineData("unread", null, "it may be of a project of a language nothing reads, 'tests/T.fsproj'")]
+    [InlineData("none", "Cart.Adds", null)]
+    public void AClassOfAProjectTakenWhole_RunsWhole_ThoughAChangeReachesOneTestOfIt(string lacking, string? only, string? because)
+    {
+        static ListedTest Alone(string name) => new(name, "class") { Alone = name };
+
+        var cart = new TestUnit("Cart", [Alone("Cart.Adds"), Alone("Cart.Inherited")]) { Sources = ["tests/Cart.cs"] };
+        var adds = Test("id:Adds", CodeTestFrameworks.XUnit) with { Name = "Adds" };
+        var ask = Ask(AffectedAnswer.None with
+        {
+            Tests = lacking == "unread" ? [] : [Reached(adds, "src/Cart.cs")],
+            Changes = [new ChangeAsked("src/Cart.cs")],
+            Lacking = lacking switch
+            {
+                "bound" => [Lack("tests/T.csproj", ["tests/Cart.cs"], [], CodeTestFrameworks.XUnit)],
+                "unread" => [Lack("tests/T.fsproj", [], [], CodeTestFrameworks.XUnit) with { Unread = ["tests/T.fsproj"] }],
+                _ => [],
+            },
+        }) with { Named = lacking == "unread" ? [new AffectedNamed("Cart.Adds", "a plan")] : [] };
+
+        var leg = AffectedTests.Units("unit", ask, Holds((adds, [cart])), new TestListing([cart]));
+        var unit = Assert.Single(leg.Units);
+
+        Assert.Equal((only, because), (unit.Only is null ? null : string.Join(',', unit.Only), unit.WholeBecause));
+        Assert.Equal((only is null ? 2 : 1, (string?)null), (Assert.Single(AffectedTests.Dealt(leg, new TestListing([cart]))).Tests.Count, leg.Problem()));
+    }
+
+    /// <summary>
+    /// A unit that needs or cleans up what another unit the changes come to sets up runs whole, though a change reaches one test
+    /// of it too, and says why: every test of it runs what that left. Red where the reached test takes the unit's place.
+    /// </summary>
+    /// <param name="cleans">Whether it cleans the fixture up rather than needs it.</param>
+    /// <param name="because">Why it runs whole.</param>
+    [Theory]
+    [InlineData(false, "it needs what 'Start' sets up, which the changes come to")]
+    [InlineData(true, "it cleans up what 'Start' sets up, which the changes come to")]
+    public void AUnitOfAFixtureTheChangesComeTo_RunsWhole_ThoughAChangeReachesOneTestOfIt(bool cleans, string because)
+    {
+        static ListedTest Alone(string name) => new(name, "class") { Alone = name };
+
+        var start = new TestUnit("Start", [Alone("Start.Opens")]) { Together = "db", Fixtures = new UnitFixtures("s", "Start", ["db"], [], []) };
+        var uses = new TestUnit("Uses", [Alone("Uses.Reads"), Alone("Uses.Writes")]) { Together = "db", Fixtures = new UnitFixtures("u", "Uses", [], cleans ? [] : ["db"], cleans ? ["db"] : []) };
+        AffectedTest opens = Test("id:Opens") with { Name = "Opens" }, reads = Test("id:Reads") with { Name = "Reads" };
+
+        var leg = AffectedTests.Units("unit", Ask([Reached(opens, "src/Db.cs"), Reached(reads, "src/Read.cs")]), Holds((opens, [start]), (reads, [uses])), new TestListing([start, uses]));
+
+        Assert.Equal([("Start", null, null), ("Uses", null, because)], leg.Units.Select(unit => (unit.Name, unit.Only?.Count, unit.WholeBecause)));
+    }
+
+    /// <summary>
     /// Where a project taken whole is of a language nothing reads, what it declares is told by none: each unit that holds no test the graph knows runs, as any may be its,
     /// saying so, and one that holds a test the graph knows, which no change reaches, does not.
     /// </summary>
@@ -787,7 +846,7 @@ public sealed class AffectedTestsTests
         var a = new TestUnit("A", []);
         var b = new TestUnit("B", []) { Together = "fixture" };
         var c = new TestUnit("C", []) { Together = "fixture" };
-        var d = new TestUnit("D", [new ListedTest("D.adds", "D.adds"), new ListedTest("D.drops", "D.drops")]);
+        var d = new TestUnit("D", [new ListedTest("D.adds", "D.adds") { Alone = "D.adds" }, new ListedTest("D.drops", "D.drops") { Alone = "D.drops" }]);
         var listing = new TestListing([a, b, c, d]);
         var strategy = Holds((Test("A"), [a]));
         AffectedAsk Naming(params string[] names) => Ask(tests: [Reached(Test("A"), "src/A.cs")], known: ["B", "C", "D"]) with { Named = [.. names.Select(name => new AffectedNamed(name, AffectedNamers.Plan))] };
@@ -802,6 +861,7 @@ public sealed class AffectedTestsTests
         Assert.Equal([("B", "B"), ("D.drops", "D")], several.NamedUnits.Select(named => (named.Unit, string.Join(", ", named.Chose))));
         Assert.Equal((false, null), (several.Whole, several.WholeBecause));
         Assert.Equal(["A", "B", "C", "D"], AffectedTests.Dealt(several, listing).Select(unit => unit.Name));
+        Assert.Equal(["D.drops"], AffectedTests.Dealt(several, listing)[^1].Names);
         Assert.Equal(
             "its changes chose 4 of its 4 unit(s), 3 of them named for it; it lists no unit and no test named 'Gone', 'B*', 'D.add', named for it, and a name is taken only as its listing names it",
             several.Describe());
@@ -820,6 +880,71 @@ public sealed class AffectedTestsTests
         Assert.Equal(
             "Leg 'unit' is given no listing, and its ask alone does not leave it whole. (Parameter 'listing')",
             Assert.Throws<ArgumentException>(() => AffectedTests.Units("unit", Naming("B"), strategy, null)).Message);
+    }
+
+    /// <summary>
+    /// Of a class whose runner can be given a test alone, the tests a change reaches run, a theory's every row, with those
+    /// named for the item; all of it runs where it is named by its own name, where its runner is given no less, where one is
+    /// not to be given alone and where it lists none by the name the graph knows - each said, with how many units. What runs
+    /// is what is dealt, and what is kept chooses the same again.
+    /// </summary>
+    [Theory]
+    [InlineData("Adds", "", null, "Cart.Adds", 2, "1 of its 2 unit(s), running 2 of its 6 test(s)")]
+    [InlineData("Adds", "Cart.Drops", null, "Cart.Adds,Cart.Drops", 3, "1 of its 2 unit(s), running 3 of its 6 test(s)")]
+    [InlineData("Adds", "Cart", null, null, 4, "1 of its 2 unit(s), running 4 of its 6 test(s); 1 unit(s) whole, for some of the tests alone: it was named whole")]
+    [InlineData("Adds,Fixed", "", null, null, 4, "1 of its 2 unit(s), running 4 of its 6 test(s); 1 unit(s) whole, for some of the tests alone: its runner cannot be given that test alone by a name it reads as written")]
+    [InlineData("Adds,Gone", "", null, null, 4, "1 of its 2 unit(s), running 4 of its 6 test(s); 1 unit(s) whole, for some of the tests alone: it lists no test by the name 'Cart.Gone', which it is to run")]
+    [InlineData("Adds", "", "it is given files", null, 4, "1 of its 2 unit(s), running 4 of its 6 test(s); 1 unit(s) whole, for some of the tests alone: it is given files")]
+    [InlineData("Adds,Drops,Fixed", "", null, null, 4, "1 of its 2 unit(s), running 4 of its 6 test(s); 1 unit(s) whole, for some of the tests alone: its runner cannot be given that test alone by a name it reads as written")]
+    public void OfAClass_TheReachedTestsRunAlone_AndAllOfItOnlyWhereThatIsSaid(string reached, string named, string? takesWhole, string? only, int runs, string said)
+    {
+        static ListedTest Alone(string name) => new(name, "class") { Alone = name };
+
+        var cart = new TestUnit("Cart", [Alone("Cart.Adds"), Alone("Cart.Drops"), Alone("Cart.Adds"), new("Cart.Fixed", "class")]);
+        var listing = new TestListing([cart, new TestUnit("Box", [Alone("Box.Fills"), Alone("Box.Empties")])]);
+        var tests = Words(reached).Select(name => Test($"id:{name}") with { Name = name }).ToList();
+        var strategy = Holds([.. tests.Select(test => (test, new[] { cart }))]) with { TakesWhole = takesWhole };
+        var ask = Ask([.. tests.Select(test => Reached(test, "src/Cart.cs"))]) with { Named = [.. Words(named).Select(name => new AffectedNamed(name, "a plan"))] };
+
+        var affected = AffectedTests.Units("unit", ask, strategy, listing);
+        var unit = Assert.Single(affected.Units);
+
+        Assert.Equal((only, only is null ? null : runs), (unit.Only is null ? null : string.Join(',', unit.Only), unit.Runs));
+        Assert.Equal((runs, (string?)null), (affected.ChosenTests, unit.Problem()));
+        Assert.StartsWith($"its changes chose {said}", affected.Describe(), StringComparison.Ordinal);
+
+        var dealt = Assert.Single(AffectedTests.Dealt(affected, listing));
+        Assert.Equal((only is not null, runs), (dealt.Part, dealt.Tests.Count));
+
+        // Kept by the names it says, and chosen again of the listing by them.
+        var again = Assert.Single(AffectedTests.Kept("unit", new AffectedTogether(unit.Naming, []), strategy with { TakesWhole = null }, listing).Units);
+        Assert.Equal(unit.Only, again.Only);
+    }
+
+    /// <summary>
+    /// Two visits' choices of one class are joined to what either ran, never smaller, and it says which test a report names
+    /// it ran: a case by its method, and any that is named by a title, which may be of any.
+    /// </summary>
+    [Fact]
+    public void TwoPartsOfAClass_AreJoined_AndSayWhichTestTheyRun()
+    {
+        AffectedUnit Part(int? runs, params string[]? only) => new("Cart", AffectedSources.Changes, [], [], []) { Holds = 9, Only = only, Runs = runs };
+
+        var joined = Part(2, "Cart.Adds").With(Part(1, "Cart.Drops"));
+
+        Assert.Equal(["Cart.Adds", "Cart.Drops"], joined.Only!);
+        Assert.Null(joined.Runs);
+        Assert.Equal(2, Part(2, "Cart.Adds").With(Part(2, "Cart.Adds")).Runs);
+        Assert.Equal(3, Part(2, "Cart.Adds").With(Part(3, "Cart.Adds", "Cart.Drops")).Runs);
+        Assert.Null(Part(2, "Cart.Adds").With(Part(null, null)).Only);
+        Assert.Null(Part(null, null).With(Part(2, "Cart.Adds")).Only);
+        Assert.Equal(
+            [true, true, false, false, true],
+            new[] { "Cart.Adds", "Cart.Adds(count: 2)", "Cart.AddsMore", "Cart.Drops", "adds a thing" }.Select(Part(2, "Cart.Adds").RunsTest));
+        Assert.True(Part(null, null).RunsTest("Cart.Drops"));
+        Assert.Equal(
+            ["the unit 'Cart' is run in part, and names no test of it, or one that is empty", "the unit 'Cart' says how many of its tests run and not which"],
+            new[] { Part(1, []), Part(1, null) }.Select(unit => unit.Problem()));
     }
 
     /// <summary>
@@ -895,6 +1020,10 @@ public sealed class AffectedTestsTests
 
         public string Runner => AffectedTestsTests.Runner;
 
+        public string? TakesWhole { get; init; }
+
+        public string? NameIn(TestUnit unit, AffectedTest test) => $"{unit.Name}.{test.Name}";
+
         public IReadOnlyList<string> Frameworks { get; init; } = [];
 
         public bool Matches(SplitTests tests) => false;
@@ -920,6 +1049,9 @@ public sealed class AffectedTestsTests
     private sealed class Silent : ITestShardStrategy
     {
         public string Runner => AffectedTestsTests.Runner;
+
+
+        public string? TakesWhole => null;
 
         public bool Matches(SplitTests tests) => false;
 

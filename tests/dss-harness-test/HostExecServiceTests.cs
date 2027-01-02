@@ -190,6 +190,32 @@ public sealed class HostExecServiceTests
     }
 
     /// <summary>
+    /// A command whose end was told and whose connection was then lost keeps its code, and is said to have printed what may not all be here: its end comes on one
+    /// stream and its output on another. One whose connection ended as it should says nothing of it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConnectionLostAsTheCommandEnds_IsSaid_BesideTheCommandsOwnCode(bool lost)
+    {
+        var fixture = Create(respond: (_, command) =>
+        {
+            // Two lines written there; with the connection, the last of them is lost.
+            ScriptedHostCommands.Answer(command, lost ? "first line" : "first line\nlast line");
+            var finished = HostResults.Finished(command, 3, "read-anchor: FAIL - the anchor was not found\n");
+
+            return lost ? HostResults.Lost(command) : finished;
+        });
+
+        var outcome = await fixture.Service.RunAsync(Root, "VPS", null, ["read-anchor", "D-A B"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, outcome.ExitCode);
+        Assert.Contains("first line", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(!lost, fixture.Output.ToString()!.Contains("last line", StringComparison.Ordinal));
+        Assert.Equal(lost, (fixture.Error.ToString() + fixture.Output).Contains("the connection was lost as the command ended there, so the end of what it printed may be missing here", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// What the command writes, on either stream, is shown under the name the configuration declares, never by an
     /// address the host's name resolved to.
     /// </summary>

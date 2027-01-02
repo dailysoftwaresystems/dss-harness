@@ -78,6 +78,14 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
         return taken;
     }
 
+    /// <summary>
+    /// Of each language judged, what its last judgement says of lending: whether the tree is lent the main checkout's binding
+    /// (<see cref="CodeGraphJudgement.LentWhole"/>), and what kept it from it (<see cref="CodeGraphJudgement.NotLent"/>). One judged again is as it was judged last.
+    /// </summary>
+    public IReadOnlyDictionary<string, (bool Lent, string? NotLent)> Lending => _lending;
+
+    private readonly Dictionary<string, (bool Lent, string? NotLent)> _lending = new(StringComparer.Ordinal);
+
     /// <summary>Each judgement made whole though its tree was told its change, not yet taken (<see cref="TakeWholes"/>).</summary>
     private readonly List<(string Language, string Why)> _wholes = [];
 
@@ -91,6 +99,7 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
             _wholes.Add((resolver.Language, why));
         }
 
+        _lending[resolver.Language] = (judgement.LentWhole, judgement.NotLent);
         return judgement;
     }
 

@@ -185,10 +185,10 @@ public sealed record AffectedLeg(
     public long? ListedTests { get; init; }
 
     /// <summary>
-    /// How many of <see cref="ListedTests"/> the units chosen hold, which all run, whatever chose each;
-    /// <see langword="null"/> where that is not told of each of them, and where the leg runs whole.
+    /// How many of <see cref="ListedTests"/> run: all a unit chosen holds, or those of one run in part
+    /// (<see cref="AffectedUnit.Runs"/>); <see langword="null"/> where that is not told of each of them, and where the leg runs whole.
     /// </summary>
-    public long? ChosenTests => Whole || ListedTests is null || Units is null || Units.Any(unit => unit?.Holds is null) ? null : Units.Sum(unit => (long)unit.Holds!.Value);
+    public long? ChosenTests => Whole || ListedTests is null || Units is null || Units.Any(unit => unit?.Holds is null) ? null : Units.Sum(unit => (long)(unit.Runs ?? unit.Holds!.Value));
 
     /// <summary>
     /// How many of <see cref="Listed"/> the newest of the visits joined in it was given, where that is not what the joined choice itself says: it holds what earlier visits chose too, which the newest did not run.
@@ -243,7 +243,7 @@ public sealed record AffectedLeg(
                     .. Off.Count == 0 ? [] : (IEnumerable<string>)[$"its listing says its runner runs none of the tests of {Quoted(Off)}: each is skipped or disabled, or runs only where that is asked for"]])
                 : Names.Count == 0
                     ? "ran none of its tests: nothing found which of its units hold those it was asked to run"
-                    : $"ran the {Number(Names.Count)} of its {ReportText.Counted(Listed, "unit")} that hold the tests it was asked to run";
+                    : $"ran the {Number(Names.Count)} of its {ReportText.Counted(Listed, "unit")} that hold the tests it was asked to run{Parts()}";
         }
 
         if (AsRan)
@@ -263,7 +263,7 @@ public sealed record AffectedLeg(
         }
 
         var said = Whole
-            ? $"ran whole for {(ByItems ? "the run's work items" : Given ? "the names its step gave" : "its changes")}: {WholeBecause}"
+            ? $"ran whole for {(ByItems ? "the run's work items" : Given ? "its step" : "its changes")}: {WholeBecause}"
             : $"{(ByItems ? "the run's work items kept" : Given ? "the names its step gave chose" : "its changes chose")} {(Names.Count == 0 ? "none" : Number(Names.Count))} of its {ReportText.Counted(Listed, "unit")}";
 
         if (!Whole && !Given && Units.Count(unit => unit.Source == AffectedSources.Named) is > 0 and var named)
@@ -276,10 +276,7 @@ public sealed record AffectedLeg(
             said += $", {Number(filtered)} of them listed under a filter as a person wrote it";
         }
 
-        if (ChosenTests is > 0 and var chosen && ListedTests is { } tests)
-        {
-            said += $", holding {chosen.ToString(CultureInfo.InvariantCulture)} of its {ReportText.Counted(tests, "test")}";
-        }
+        said += Parts();
 
         if (Unbuilt.Count > 0)
         {
@@ -296,10 +293,20 @@ public sealed record AffectedLeg(
             said += $"; the run's work items kept {Quoted(Gone)}, which its runner lists no more: {(Gone.Count == 1 ? "it" : "each")} ran nowhere here";
         }
 
+        // A leg its step does not name says why it ran.
+        said += string.Concat(Doubts.Where(doubt => doubt is { Kind: AffectedDoubtKinds.Mended, Unbounded: false }).Select(doubt => $"; {doubt.Why}"));
+
         // Each reason once, with every name it is said of.
         return said + string.Concat(Untold
             .GroupBy(untold => untold.Why, StringComparer.Ordinal)
             .Select(why => $"; whether its runner lists anything for {Quoted(why.Select(untold => untold.Unit))}, named for it, is not known: {why.Key}"));
+
+        // How many tests of all run, and each reason a unit runs whole for some of its tests once, with how many units: which they are is said where the choice is read (AffectedChoices).
+        string Parts()
+            => (ChosenTests is > 0 and var chosen && ListedTests is { } tests ? $", running {chosen.ToString(CultureInfo.InvariantCulture)} of its {ReportText.Counted(tests, "test")}" : string.Empty)
+                + (Whole ? string.Empty : string.Concat(Units.Where(unit => unit.WholeBecause is not null)
+                    .GroupBy(unit => unit.WholeBecause!, StringComparer.Ordinal)
+                    .Select(why => $"; {ReportText.Counted(why.Count(), "unit")} whole, for some of the tests alone: {why.Key}")));
     }
 
     /// <summary>
@@ -378,14 +385,76 @@ public sealed record AffectedLeg(
 /// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there but <see cref="Holds"/> and <see cref="Alike"/>, as every writer of one writes each of the rest: it is left out where it is null, and read so.</remarks>
 public sealed record AffectedUnit([property: JsonRequired] string Name, [property: JsonRequired] string Source, [property: JsonRequired] IReadOnlyList<string> Tests, [property: JsonRequired] IReadOnlyList<AffectedChange> Changes, [property: JsonRequired] IReadOnlyList<AffectedStep> Path)
 {
-    /// <summary>How many tests its runner listed in it, each of which runs with it; <see langword="null"/> where it lists none by name, and where that is not told.</summary>
+    /// <summary>How many tests its runner listed in it, each of which runs with it but where it is run in part (<see cref="Only"/>); <see langword="null"/> where it lists none by name, and where that is not told.</summary>
     public int? Holds { get; init; }
 
     /// <summary>How many units of its listing are of its name, each of which runs with it, where more than one is; <see langword="null"/> where it is the one.</summary>
     public int? Alike { get; init; }
 
+    /// <summary>
+    /// The tests of it that run, each once by the name its runner lists it by, in the listing's order: those the changes
+    /// reach and those named for the item; <see langword="null"/> where it runs whole.
+    /// </summary>
+    public IReadOnlyList<string>? Only { get; init; }
+
+    /// <summary>How many of <see cref="Holds"/> run where it is run in part, a theory's rows each one; <see langword="null"/> where it runs whole.</summary>
+    public int? Runs { get; init; }
+
+    /// <summary>Why it runs whole though what chose it names some of its tests, as a clause; <see langword="null"/> where it is run in part, and where it was chosen whole.</summary>
+    public string? WholeBecause { get; init; }
+
+    /// <summary>The names that choose it again as it was chosen: its own, or those of the tests of it that run - a name given for a leg is found in its listing as either.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Naming => Only ?? [Name];
+
+    /// <summary>
+    /// Whether it runs the test a report names <paramref name="reported"/>: any, where it runs whole; else one of
+    /// <see cref="Only"/>, alone or with a case's values after it. One a report names by no name of the unit's own - a title
+    /// - may be any, so it is never said not to run.
+    /// </summary>
+    /// <param name="reported">The test, as a report of the leg names it.</param>
+    public bool RunsTest(string reported)
+    {
+        ArgumentNullException.ThrowIfNull(reported);
+
+        return Only is not { } only || !reported.StartsWith($"{Name}.", StringComparison.Ordinal)
+            || only.Contains(reported.Split('(')[0], StringComparer.Ordinal) || only.Contains(reported, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// It with what <paramref name="earlier"/>, the same unit as another visit chose it, runs besides, never smaller: whole
+    /// where either is; else each test either runs, once. How many that is, no listing of both says, so it is not told but
+    /// where one runs all the other does.
+    /// </summary>
+    /// <param name="earlier">The unit as the other visit chose it.</param>
+    public AffectedUnit With(AffectedUnit earlier)
+    {
+        ArgumentNullException.ThrowIfNull(earlier);
+
+        if (Only is not { } only)
+        {
+            return this;
+        }
+
+        if (earlier.Only is not { } others)
+        {
+            return this with { Only = null, Runs = null, WholeBecause = earlier.WholeBecause };
+        }
+
+        IReadOnlyList<string> both = [.. only.Concat(others).Distinct(StringComparer.Ordinal)];
+
+        return both.Count == only.Count ? this : this with { Only = both, Runs = both.Count == others.Count ? earlier.Runs : null };
+    }
+
     /// <summary>What is wrong with it, read as it may be from another machine's ledger; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
+        => string.IsNullOrWhiteSpace(Name) ? "a chosen unit names nothing"
+            : Only is { } only && (only.Count == 0 || only.Any(string.IsNullOrWhiteSpace)) ? $"the unit '{Name}' is run in part, and names no test of it, or one that is empty"
+            : Only is null ? Runs is not null ? $"the unit '{Name}' says how many of its tests run and not which" : Rest()
+            : WholeBecause is not null ? $"the unit '{Name}' says why it runs whole, and is run in part"
+            : Rest();
+
+    private string? Rest()
         => string.IsNullOrWhiteSpace(Name) ? "a chosen unit names nothing"
             : Alike is < 2 ? $"the unit '{Name}' says {Alike} units are of its name, and it says so of two or more alone"
             : !AffectedSources.All.Contains(Source, StringComparer.Ordinal) ? $"the unit '{Name}' comes from '{Source}', which is none of {string.Join(", ", AffectedSources.All)}"
@@ -458,12 +527,12 @@ public sealed record AffectedTogether(IReadOnlyList<string> Units, IReadOnlyList
         => new([], names ?? throw new ArgumentNullException(nameof(names))) { Step = true, Filters = filters ?? throw new ArgumentNullException(nameof(filters)) };
 
     /// <summary>
-    /// What its line says of it where it runs whole: that it ran whole for the run's work items, and why, kept on its line
+    /// What its line says of it where it runs whole: that it ran whole for the run's work items, or for its own step's sake, and why, kept on its line
     /// however its work then ends; <see langword="null"/> where it is given its units, which the test service says as it
     /// finds them.
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
-    public AffectedLeg? Line(string leg) => Whole ? new AffectedLeg(leg, 0, [], [], Whole: true) { WholeBecause = WholeBecause, ByItems = true } : null;
+    public AffectedLeg? Line(string leg) => Whole ? new AffectedLeg(leg, 0, [], [], Whole: true) { WholeBecause = WholeBecause, ByItems = !Step, Given = Step } : null;
 
     /// <summary>
     /// It as the bytes a dispatch carries to a host that runs the leg (<see cref="Option"/>): its own shape on one line, so the

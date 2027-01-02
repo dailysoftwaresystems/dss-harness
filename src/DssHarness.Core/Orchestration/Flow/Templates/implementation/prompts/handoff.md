@@ -9,7 +9,7 @@ work now, not a log.
 
 - The work: {intake.triage.title}
 - What it was: {intake.triage.summary}
-- The plan: {planning.plan.latest.summary}
+- The plan: {planning.plan.latest.summary ?? intake.triage.summary}
 - What was checked, and how each check ended:
 
 {run.ran}

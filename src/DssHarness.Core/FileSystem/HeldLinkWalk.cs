@@ -172,7 +172,7 @@ internal abstract class HeldLinkWalk
     protected virtual bool HidesWhatItCannotWalk => true;
 
     /// <summary>
-    /// Told each of the two directories above where a walk ended, once the pass has checked that every place it took stands: a walk can keep it, to begin a later look there (<see cref="OnFrom"/>).
+    /// Told each directory a walk took on the way to where it ended, once the pass has checked that every place it took stands: a walk can keep it, to begin a later look there (<see cref="OnFrom"/>).
     /// </summary>
     /// <param name="place">The directory, with no link on the way to it.</param>
     /// <param name="named">Where it is, as the system names it.</param>
@@ -731,11 +731,11 @@ internal abstract class HeldLinkWalk
                 checking = true;
                 Check();
 
-                for (var (above, each) = (at.Path.Above, 0); !hidden && above is not null && each < 2; (above, each) = (above.Above, each + 1))
+                foreach (var (place, stood) in _taken)
                 {
-                    if (_taken.TryGetValue(above, out var stood))
+                    if (!place.Equals(at.Path))
                     {
-                        walk.Judged(above, stood.Named, stood.Identity);
+                        walk.Judged(place, stood.Named, stood.Identity);
                     }
                 }
 

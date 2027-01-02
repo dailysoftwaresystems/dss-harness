@@ -226,6 +226,9 @@ public sealed partial class MutationLegRunnerTests
         Assert.All(units.Where(unit => !unit.Unit.StartsWith("worker-", StringComparison.Ordinal)), unit => Assert.Null(unit.Room));
         Assert.StartsWith("worker-", Assert.Single(units, unit => unit.Settle).Unit, StringComparison.Ordinal);
 
+        // What each takes of the memory is kept as its kind's: an arm says what the next arm takes, and a worker what the next worker.
+        Assert.All(units, unit => Assert.Equal(unit.Unit.StartsWith("worker-", StringComparison.Ordinal) ? "workers" : "arms", unit.CountedAs));
+
         // Each worker's abandoned claim released before it was claimed; what depends on an arm's sites asked of what its
         // build builds; and no build started while a site it builds was dated ahead of the clock.
         Assert.Equal([sweep.Worker(1), sweep.Worker(2)], sweep.Copies.Abandoned.Order(StringComparer.Ordinal));
@@ -2301,7 +2304,7 @@ public sealed partial class MutationLegRunnerTests
 
         var turned = await deep.RunAsync([DepthType]);
 
-        Assert.Equal(LegVerdict.SkippedUnavailable, turned.Verdict);
+        Assert.Equal((LegVerdict.SkippedUnavailable, true), (turned.Verdict, turned.PathTooLong));
         Assert.StartsWith(
             $"worker 1 would be kept at '{deep.Worker(1)}', in the tree's .m, and build {Variant.DirectoryName} in '{deep.WorkerBuild(1)}', "
             + "where its build needs paths of ",
@@ -4632,6 +4635,7 @@ public sealed partial class MutationLegRunnerTests
                     Fetched = Fetched,
                     Tests = Test,
                     PathReserve = PathReserve,
+                    Reserves = TestReserves.Of(config.Worktrees),
                     Hold = Hold,
                     Arms = new LegArms(driven, unselected ?? []),
                     Settings = settings,

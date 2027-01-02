@@ -8275,7 +8275,7 @@ public sealed class CodeGraphLinkerTests
     public void ASetOfCandidates_StandsInAReferencesKindOrATestsAlone()
     {
         Assert.Equal(
-            [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn, CodeEdgeKinds.Overrides, CodeEdgeKinds.Calls, CodeEdgeKinds.Instantiates, CodeEdgeKinds.References, CodeEdgeKinds.Uses, CodeEdgeKinds.Spells, CodeEdgeKinds.Tests, CodeEdgeKinds.ProjectReference],
+            [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn, CodeEdgeKinds.Overrides, CodeEdgeKinds.Calls, CodeEdgeKinds.Instantiates, CodeEdgeKinds.References, CodeEdgeKinds.Uses, CodeEdgeKinds.Measures, CodeEdgeKinds.Spells, CodeEdgeKinds.Tests, CodeEdgeKinds.ProjectReference],
             CodeEdgeKinds.All.Where(CodeCandidateSet.MayStandIn));
         Assert.Equal(
             "A set of candidates stands in no edge of 'declares': only in one a reference may ask for, or a test's. (Parameter 'kind')",

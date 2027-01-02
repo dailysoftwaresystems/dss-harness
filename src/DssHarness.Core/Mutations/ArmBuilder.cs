@@ -147,6 +147,7 @@ internal sealed class ArmBuilder(
         var records = await NinjaRebuildGraph
             .ReadRecordsAsync(
                 _processRunner,
+                _fileSystem,
                 buildDirectory,
                 request.ProgramDirectories,
                 program,

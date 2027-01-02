@@ -3757,6 +3757,169 @@ public sealed partial class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// An agent's tree that is the main checkout's, file for file, is bound as that one is with nothing asked of the build tool, and nothing kept
+    /// of it; its first edit has it asked and bound itself, as any tree is. Where anything the main checkout's builds read moved since, or is otherwise where the
+    /// agent's tree stands, that tree is asked itself at once, and what is otherwise is said, but where its files are not that one's. A new worktree was
+    /// never restored: the SDK's look for the folder a restore writes to, and for the files there, finds nothing in it, and it is lent the binding all the same.
+    /// </summary>
+    /// <param name="otherwise">What is otherwise.</param>
+    /// <param name="said">A part of what is said of it; null where nothing is.</param>
+    [Theory]
+    [InlineData("nothing", null)]
+    [InlineData("nothing, never restored", null)]
+    [InlineData("a file beside what a restore writes, in the main checkout alone", "obj/")]
+    [InlineData("a file of the tree", null)]
+    [InlineData("a variable of the environment", "the variable 'DssHarnessGraphRow'")]
+    [InlineData("a project's settings git keeps out, in the main checkout alone", "App/App.csproj.user")]
+    [InlineData("a source git keeps out, in the agent's tree alone", "a C# file git does not list")]
+    [InlineData("a source git keeps out, another in each", "the content 'App/Local.cs' its builds read")]
+    [InlineData("a build file above the agent's tree, below the main checkout", "'.worktrees/Directory.Build.props' stands above it")]
+    [InlineData("the packages' versions above the agent's tree, below the main checkout", "'.worktrees/r1/Directory.Packages.props' stands above it")]
+    [InlineData("a global.json above the agent's tree, below the main checkout", "global.json")]
+    [InlineData("an analyzer configuration that ends at no root", "does not end at its root")]
+    [InlineData("a tree beside the main checkout", "does not stand below the main checkout")]
+    [InlineData("a bind of the main checkout under way", null)]
+    [InlineData("no tree it was made from", null)]
+    public async Task AnAgentsTreeThatIsTheMainCheckouts_IsBoundAsThatIs_AskingNothing_UntilAnythingIsOtherwise(string otherwise, string? said)
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain), Project("Lib", Lib)], root: "main");
+        tree.Build.SdkTargetsMore = "  <Import Project=\"x.props\" Condition=\"'$(DssHarnessGraphRow)' == 'on'\" />\n"
+            + "  <Import Project=\"$(MSBuildProjectDirectory)/obj/$(MSBuildProjectFile).*.props\" Condition=\"Exists('$(MSBuildProjectDirectory)/obj/')\" />\n";
+        var lent = otherwise.StartsWith("nothing", StringComparison.Ordinal);
+        var main = temp.Combine("main");
+        var agents = otherwise == "a tree beside the main checkout" ? temp.Combine("a1") : temp.Combine("main", ".worktrees", "r1", "a1");
+
+        if (otherwise == "a source git keeps out, another in each")
+        {
+            File.WriteAllText(Path.Combine(main, "App", "Local.cs"), "namespace App;\npublic static class Local { }\n");
+        }
+
+        if (otherwise == "an analyzer configuration that ends at no root")
+        {
+            tree.Put(".editorconfig", "[*.cs]\nindent_size = 4\n");
+        }
+
+        await tree.BindAsync();
+
+        if (otherwise == "a file beside what a restore writes, in the main checkout alone")
+        {
+            File.WriteAllText(Path.Combine(main, "App", "obj", "App.csproj.more.props"), "<Project />\n");
+        }
+
+        await tree.BindAsync();
+        var restores = $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}";
+
+        foreach (var file in Directory.EnumerateFiles(main, "*", SearchOption.AllDirectories).ToList())
+        {
+            if (file.Contains(restores, StringComparison.Ordinal) && otherwise is ("nothing, never restored" or "a file beside what a restore writes, in the main checkout alone"))
+            {
+                continue;
+            }
+
+            var to = Path.Combine(agents, Path.GetRelativePath(main, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to);
+        }
+
+        switch (otherwise)
+        {
+            case "a variable of the environment":
+                tree.Build.Variables["DssHarnessGraphRow"] = "off";
+                break;
+            case "a project's settings git keeps out, in the main checkout alone":
+                File.WriteAllText(Path.Combine(main, "App", "App.csproj.user"), "<Project />\n");
+                break;
+            case "a source git keeps out, in the agent's tree alone":
+                File.WriteAllText(Path.Combine(agents, "App", "Local.cs"), "namespace App;\n");
+                break;
+            case "a source git keeps out, another in each":
+                File.WriteAllText(Path.Combine(agents, "App", "Local.cs"), "namespace App;\npublic static class Other { }\n");
+                break;
+            case "a build file above the agent's tree, below the main checkout":
+                File.WriteAllText(temp.Combine("main", ".worktrees", "Directory.Build.props"), "<Project />\n");
+                break;
+            case "the packages' versions above the agent's tree, below the main checkout":
+                File.WriteAllText(temp.Combine("main", ".worktrees", "r1", "Directory.Packages.props"), "<Project />\n");
+                break;
+            case "a global.json above the agent's tree, below the main checkout":
+                File.WriteAllText(temp.Combine("main", ".worktrees", "r1", "global.json"), "{}\n");
+                break;
+            case "a bind of the main checkout under way":
+                File.Delete(CSharpResolver.IndexFile(temp.Combine("resolved")));
+                break;
+        }
+
+        var view = tree.ViewAt(agents, main, temp.Combine("agents"), madeFrom: otherwise != "no tree it was made from", otherwise == "a file of the tree" ? "App/App.cs" : null);
+        tree.Build.Started.Clear();
+        var judged = await tree.Resolver.JudgeAsync(view, TestContext.Current.CancellationToken);
+
+        Assert.Equal((lent, said is null), (judged.LentWhole, judged.NotLent is null));
+        Assert.Contains(said ?? string.Empty, judged.NotLent ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal(lent, await tree.Resolver.LentAsync(view, TestContext.Current.CancellationToken) && judged.LentWhole);
+
+        if (!lent)
+        {
+            Assert.NotEmpty(judged.Projects);
+            return;
+        }
+
+        Assert.Empty(judged.Projects);
+        Assert.Empty(tree.Build.Started);
+        Assert.False(Directory.Exists(temp.Combine("agents")));
+
+        // Its first edit: asked and bound itself.
+        var edited = await tree.Resolver.JudgeAsync(tree.ViewAt(agents, main, temp.Combine("agents"), madeFrom: true, "App/App.cs"), TestContext.Current.CancellationToken);
+        Assert.False(edited.LentWhole);
+        Assert.Equal(["App/App.csproj", "Lib/Lib.csproj"], edited.Projects);
+
+        // A sync that judges the tree again says what the last judgement does, never that it is lent still.
+        var preparation = tree.Preparation();
+        await preparation.JudgedAsync(tree.Resolver, view, TestContext.Current.CancellationToken);
+        Assert.Equal((true, null), preparation.Lending[CSharpExtractor.Name]);
+        await preparation.JudgedAsync(tree.Resolver, tree.ViewAt(agents, main, temp.Combine("agents"), madeFrom: true, "App/App.cs"), TestContext.Current.CancellationToken);
+        Assert.Equal((false, null), preparation.Lending[CSharpExtractor.Name]);
+    }
+
+    /// <summary>
+    /// What the machine answered at one sync is taken at the next, no build tool started for it, while what it stands on stayed; once a
+    /// variable moved it is asked again, and a call nothing is known to move is asked at each.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheMachineAnswered_IsTakenAtTheNextSync_UntilWhatItStandsOnMoves()
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain)]);
+        const string Unknown = "$([System.Environment]::ProcessorCount)";
+        tree.Build.SdkTargetsMore = $"  <PropertyGroup>\n    <_RowOs Condition=\"{OnWindows}\">on</_RowOs>\n  </PropertyGroup>\n";
+        tree.Build.Machine[OnWindows] = "True";
+        tree.Build.Machine[Unknown] = "8";
+        tree.Build.LocatedAs = command => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, temp.Combine("dotnet", "dotnet"));
+        tree.Resolver.Asker.AskThrough("program", (_, _) => Task.FromResult(((string?)temp.Combine("dotnet", "sdk"), (string?)null)));
+        await tree.BindAsync();
+        Assert.Single(tree.Build.Machined);
+
+        tree.Edit("App/App.cs", Plain + "// one\n");
+        await tree.BindAsync();
+        Assert.Single(tree.Build.Machined);
+
+        tree.Build.Variables["DssHarnessRow"] = "moved";
+        tree.Edit("App/App.cs", Plain + "// two\n");
+        await tree.BindAsync();
+        Assert.Equal(2, tree.Build.Machined.Count);
+
+        tree.Put("App/App.csproj.user", $"<Project>\n  <PropertyGroup>\n    <_RowCount>{Unknown}</_RowCount>\n  </PropertyGroup>\n</Project>\n");
+        await tree.BindAsync();
+        var before = tree.Build.Machined.Count;
+        tree.Edit("App/App.cs", Plain + "// three\n");
+        await tree.BindAsync();
+
+        Assert.Equal(before + 1, tree.Build.Machined.Count);
+        Assert.Contains("ProcessorCount", tree.Build.Machined[^1].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("IsOSPlatform", tree.Build.Machined[^1].Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Where the build tool gives no answer of the calls of the machine - its evaluation fails at no call's line, and so does
     /// each call's asked alone - every listing keyed by them is never kept, each file of
     /// each project saying which call and what the build tool said at its first line: as the listing is made; and as a record
@@ -4823,6 +4986,19 @@ public sealed partial class CSharpResolverKeysTests
             Entry(path, _entries[path] with { Settings = _entries[path].Settings + "13" });
             _since = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
             _sinceDigest = _linked.DigestFor(CSharpResolver.Bindings);
+        }
+
+        /// <summary>The tree as an agent's at <paramref name="root"/> holds it, made from this one, the main checkout's at <paramref name="main"/>; the file at <paramref name="edited"/>, where one is named, of another blob.</summary>
+        public CodeGraphTree ViewAt(string root, string main, string place, bool madeFrom, string? edited)
+        {
+            var entries = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
+
+            if (edited is not null)
+            {
+                entries[edited] = entries[edited] with { Blob = new string('e', 40) };
+            }
+
+            return new(root, place, entries) { MadeFrom = madeFrom ? new(_temp.Combine("resolved"), Stays: true) : null, Main = main };
         }
 
         /// <summary>Takes out each project's record the resolver keeps of the tree, as its last bind left them, the tree's index kept.</summary>

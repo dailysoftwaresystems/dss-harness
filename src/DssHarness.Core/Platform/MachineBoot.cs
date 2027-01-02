@@ -45,16 +45,15 @@ public sealed class MachineBoot(IHostPlatform platform) : IMachineBoot
     internal static string LinuxBootId() => File.Exists(ProcStat.BootIdPath) ? File.ReadAllText(ProcStat.BootIdPath).Trim() : string.Empty;
 
     /// <summary>
-    /// When this machine last started, by its clock now, so a file's date is held against it; <see langword="null"/> where the
-    /// system does not say. Windows counts the time since, a sleep's too, and a start that takes its kernel up from the disk
-    /// is none; Linux and macOS keep the instant, and move it as their clock is set.
+    /// When this Linux or macOS machine last started, by its clock now, so a file's date is held against it; <see langword="null"/> where the
+    /// system does not say. Both keep the instant, and move it as their clock is set. Windows' start is told by what it wrote down
+    /// (<see cref="Hosts.IWindowsHost.StartAsync"/>), never here.
     /// </summary>
     internal static DateTime? StartedUtc()
     {
         try
         {
-            return OperatingSystem.IsWindows() ? DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)
-                : OperatingSystem.IsLinux() ? LinuxStarted(File.ReadAllText("/proc/stat"))
+            return OperatingSystem.IsLinux() ? LinuxStarted(File.ReadAllText("/proc/stat"))
                 : OperatingSystem.IsMacOS() ? MacStarted()
                 : null;
         }

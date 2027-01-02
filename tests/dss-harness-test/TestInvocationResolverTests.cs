@@ -471,6 +471,41 @@ public sealed class TestInvocationResolverTests
         Assert.Contains("could not be read", Assert.Throws<HarnessException>(() => Command("ctest", ["--preset", "plain"], FileSystem())).Message, StringComparison.Ordinal);
     }
 
+    /// <summary>{buildType} in the args is the leg's configuration as its build system names it, beside other text too, and is refused where the configuration names none.</summary>
+    [Fact]
+    public void TheArgsBuildType_IsTheOneOfTheLegsConfiguration()
+    {
+        using var temp = new TempDirectory();
+
+        TestCommand Command(string? type) => TestInvocationResolver.CommandFor(
+            Invocation(args: ["-C", "{buildType}", "--build-config={buildType}"]), cores: 6, filters: null, excludes: null, new LegPaths(temp.Path, temp.Combine("build")) { BuildType = type }, fileSystem: FileSystem());
+
+        Assert.Equal(["-C", "Release", "--build-config=Release"], Command("Release").Arguments);
+
+        var refused = Assert.Throws<HarnessException>(() => Command(null));
+        Assert.Equal((HarnessExit.ConfigInvalid, "test.args names '{buildType}', and the leg's configuration names no build type of its project's build system."), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// ctest is told the configuration that is built, of the several its build directory holds, where the args name none, ahead of what is asked beside them: told none it runs no test, or one on another configuration's program. One the args name, in
+    /// any form, stands alone; no other runner is told, nor ctest where the build holds one configuration.
+    /// </summary>
+    [Theory]
+    [InlineData("ctest", new[] { "--test-dir", "b" }, "Release", new[] { "--test-dir", "b", "-C", "Release", "-R", "unit" })]
+    [InlineData("ctest", new[] { "-C", "Nightly" }, "Release", new[] { "-C", "Nightly", "-R", "unit" })]
+    [InlineData("ctest", new[] { "--build-config=Nightly" }, "Release", new[] { "--build-config=Nightly", "-R", "unit" })]
+    [InlineData("ctest", new[] { "--test-dir", "b" }, null, new[] { "--test-dir", "b", "-R", "unit" })]
+    [InlineData("run-suite", new[] { "--test-dir", "b" }, "Release", new[] { "--test-dir", "b", "-R", "unit" })]
+    public void Ctest_IsToldTheConfigurationThatIsBuilt_WhereTheArgsNameNone(string runner, string[] args, string? built, string[] given)
+    {
+        using var temp = new TempDirectory();
+
+        var command = TestInvocationResolver.CommandFor(
+            Invocation(args: args) with { Runner = runner, FilterArg = "-R" }, cores: 6, filters: ["unit"], excludes: null, new LegPaths(temp.Path, temp.Combine("build")) { BuiltConfiguration = built }, fileSystem: FileSystem());
+
+        Assert.Equal(given, command.Arguments);
+    }
+
     /// <summary>
     /// A filter beside a -R the args give already, in any spelling and form, or beside a test preset that
     /// chooses tests by name itself, is refused: ctest keeps only the last of them, and the filter would
@@ -1399,10 +1434,12 @@ public sealed class TestInvocationResolverTests
         var settings = new TestConfig
         {
             All = new TestInvocation { Runner = "ctest", SuccessPattern = "tests passed", RemoteExcludes = ["git-state"] },
-            Linux = new TestInvocation { RemoteExcludes = ["git-state", "gpu"] },
+            Linux = new TestInvocation { RemoteExcludes = ["git-state", "gpu"], OwnIsolation = ["contains"] },
         };
 
         Assert.Equal(["git-state", "gpu"], TestInvocationResolver.Resolve(settings, PlatformNames.Linux).RemoteExcludes);
+        Assert.Equal(["contains"], TestInvocationResolver.Resolve(settings, PlatformNames.Linux).OwnIsolation);
+        Assert.Empty(TestInvocationResolver.Resolve(settings, PlatformNames.Windows).OwnIsolation!);
         Assert.Equal(["git-state"], TestInvocationResolver.Resolve(settings, PlatformNames.Windows).RemoteExcludes);
         Assert.Empty(TestInvocationResolver.Resolve(
             new TestConfig { All = new TestInvocation { Runner = "ctest", SuccessPattern = "tests passed" } },

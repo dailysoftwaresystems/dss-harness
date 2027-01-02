@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
@@ -41,7 +42,86 @@ public sealed class HeldDirectoryTests
     }
 
     /// <summary>
-    /// On Windows, a whole write into a held directory waits for another program that holds the file there, or deletes it, each
+    /// A place that keeps no access lists, as a distribution's files read from Windows, has none to keep: the runtime raises it as an answer it did not expect, or as not supported, and the file is written as ever. Red where either ends the write.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void APlaceThatKeepsNoAccessLists_HasNoneToKeep()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS keep a file's mode, which other rows are of.");
+
+        Assert.Null(WindowsHeld.OwnAccess(() => throw new InvalidOperationException("Method failed with unexpected error code 1.")));
+        Assert.Null(WindowsHeld.OwnAccess(() => throw new NotSupportedException()));
+        Assert.Throws<UnauthorizedAccessException>(() => WindowsHeld.OwnAccess(() => throw new UnauthorizedAccessException()));
+    }
+
+    /// <summary>
+    /// Where a folder lets nobody, a file's owner either, give its files' access lists, as a container may, a file written over one that had a list of its own is written as ever and takes what its folder gives. Red where the refusal ends the write.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_WhereNoAccessListMayBeGiven_IsWrittenAllTheSame()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS keep a file's mode, which other rows are of.");
+
+        using var temp = new TempDirectory();
+        var file = new FileInfo(temp.WriteFile("notes.txt", "before"));
+        var user = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+        var own = file.GetAccessControl();
+        own.AddAccessRule(new(user, System.Security.AccessControl.FileSystemRights.Read, System.Security.AccessControl.AccessControlType.Allow));
+        file.SetAccessControl(own);
+
+        // Of the files in it alone: the folder itself stays this user's. An entry of the owner's takes away what an owner may do without one.
+        var folder = new DirectoryInfo(temp.Path);
+        var rules = folder.GetAccessControl();
+        rules.AddAccessRule(OfItsFiles(new System.Security.Principal.SecurityIdentifier("S-1-3-4"), System.Security.AccessControl.FileSystemRights.Modify, System.Security.AccessControl.AccessControlType.Allow));
+        rules.AddAccessRule(OfItsFiles(user, System.Security.AccessControl.FileSystemRights.ChangePermissions, System.Security.AccessControl.AccessControlType.Deny));
+        folder.SetAccessControl(rules);
+
+        // Asked as a file is opened, and never by its name, which one that may restore any file, as an administrator over ssh, is let change.
+        Assert.Throws<UnauthorizedAccessException>(() => file.Create(FileMode.Open, System.Security.AccessControl.FileSystemRights.Read | System.Security.AccessControl.FileSystemRights.ChangePermissions, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None, null).Dispose());
+        using var directory = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+
+        directory.Write("notes.txt", stream => stream.Write("after"u8));
+
+        Assert.Equal("after", File.ReadAllText(file.FullName));
+
+        static System.Security.AccessControl.FileSystemAccessRule OfItsFiles(System.Security.Principal.SecurityIdentifier who, System.Security.AccessControl.FileSystemRights rights, System.Security.AccessControl.AccessControlType kind)
+            => new(who, rights, System.Security.AccessControl.InheritanceFlags.ObjectInherit, System.Security.AccessControl.PropagationFlags.InheritOnly, kind);
+    }
+
+    /// <summary>
+    /// On Windows, a file written in another's place has the access that one had of its own - a person's, kept to themselves among it - and, where it had none, what its directory gives, as ever. Red where each takes its directory's alone.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SupportedOSPlatform("windows")]
+    public void AWholeWrite_KeepsTheAccessTheFileHadOfItsOwn(bool own)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Linux and macOS keep a file's mode, which other rows are of.");
+
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("notes.txt", "before");
+
+        if (own)
+        {
+            new WindowsFilePermissions().ProtectSecret(path);
+        }
+
+        const System.Security.AccessControl.AccessControlSections Access = System.Security.AccessControl.AccessControlSections.Access;
+        var had = new FileInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(Access);
+        using var directory = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+
+        directory.Write("notes.txt", stream => stream.Write("after"u8));
+
+        Assert.Equal("after", File.ReadAllText(path));
+        Assert.Equal(had, new FileInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(Access));
+        Assert.Equal(own, new FileInfo(path).GetAccessControl().AreAccessRulesProtected);
+    }
+
+    /// <summary>
+    /// On Windows, a whole write into a held directory waits for another program that holds the file there, or deletes it, the
     /// wait told, and lands once it is let go - as a whole write by a path does. Red where the rename is tried once
     /// (HeldDirectory.Write).
     /// </summary>
@@ -66,19 +146,15 @@ public sealed class HeldDirectoryTests
 
         using (Waits.TellingTo(wait =>
         {
+            // Told as it begins, the rename refused once: let go then, for the next line is due only five seconds on.
             told.Add(wait.Line());
-
-            if (told.Count == 3)
-            {
-                holder.Dispose();
-            }
+            holder.Dispose();
         }))
         {
             directory.Write("record.json", stream => stream.Write("new"u8));
         }
 
-        Assert.Equal(3, told.Count);
-        Assert.All(told, line => Assert.Contains($"the rename over '{path}': another program {(deleting ? "runs, deletes or held" : "holds")} '{path}'", line, StringComparison.Ordinal));
+        Assert.Contains($"the rename over '{path}': another program {(deleting ? "runs, deletes or held" : "holds")} '{path}'", Assert.Single(told), StringComparison.Ordinal);
         Assert.Equal("new", File.ReadAllText(path));
         Assert.Equal([path], Directory.GetFileSystemEntries(temp.Path));
     }
@@ -893,6 +969,30 @@ public sealed class HeldDirectoryTests
         Assert.Equal(PathKind.None, anchor.KindOf("tree"));
         Assert.False(Directory.Exists(temp.Combine("tree")));
         Assert.DoesNotContain(anchor.Entries(), entry => entry.Name == "tree");
+    }
+
+    /// <summary>
+    /// A removal adds up what it frees as it goes, at any depth: each file whose last name went, once, and nothing of one a name
+    /// outside holds still, nor of a link. Red where a linked file is counted, or one with two names in the tree twice or never.
+    /// </summary>
+    [Fact]
+    public void ARemoval_AddsUpWhatItFrees_AFileLinkedElsewhereCountingNothing()
+    {
+        using var temp = new TempDirectory();
+        using var anchor = HeldDirectory.Hold(HeldDirectory.SystemNative, temp.Path, temp.Path, make: false);
+        var deep = Directory.CreateDirectory(temp.Combine("tree", "d")).FullName;
+        File.WriteAllText(temp.Combine("tree", "a.txt"), "12345");
+        File.WriteAllText(Path.Combine(deep, "b.txt"), "1234567");
+        File.WriteAllText(Path.Combine(deep, "twice"), new string('t', 100));
+        TestLinks.FileLink(temp.Combine("tree", "again"), Path.Combine(deep, "twice"));
+        File.WriteAllText(temp.Combine("outside"), new string('o', 1000));
+        TestLinks.FileLink(Path.Combine(deep, "shared"), temp.Combine("outside"));
+        TestLinks.DirectoryLink(temp.Combine("tree", "l"), deep);
+        var freed = new HeldFreed();
+
+        anchor.DeleteDirectory(new HeldName("tree", PathKind.Directory), TestContext.Current.CancellationToken, freed);
+
+        Assert.Equal((112L, false, true), (freed.Bytes, Directory.Exists(temp.Combine("tree")), File.Exists(temp.Combine("outside"))));
     }
 
     /// <summary>

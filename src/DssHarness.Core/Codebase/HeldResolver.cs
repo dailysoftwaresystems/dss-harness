@@ -53,6 +53,9 @@ internal sealed class HeldResolver(ICodeGraphResolver inner) : ICodeGraphResolve
     public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default) => Decided.BindAsync(request, cancellationToken);
 
     /// <inheritdoc/>
+    public Task<bool> LentAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Decided.LentAsync(tree, cancellationToken);
+
+    /// <inheritdoc/>
     public Task<Func<string, CodeGraphUnits>> UnitsOfAsync(CodeGraphTree tree, Func<string, FileExtract?> held, IReadOnlySet<string> changed, CancellationToken cancellationToken = default)
         => Decided.UnitsOfAsync(tree, held, changed, cancellationToken);
 

@@ -155,7 +155,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.True(report.Passed);
-        Assert.Equal($"ok {Shown(Default)} (202 steps, 80 recovering, 106 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (288 steps, 160 recovering, 167 reasoning)", report.Lines[0]);
         Assert.Contains("step 'planning.plan' (best): claude-fable-5-2 at high, glm-5.4 at high", report.Lines);
         Assert.Contains("step 'intake.triage' (high): claude-opus-5-6 at high, glm-5.4 at high", report.Lines);
 
@@ -500,7 +500,7 @@ public sealed class WorkflowValidationServiceTests
 
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
-        Assert.Equal($"ok {Shown(Default)} (202 steps, 80 recovering, 106 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (288 steps, 160 recovering, 167 reasoning)", report.Lines[0]);
         Assert.All(
             report.Lines.Skip(1).TakeWhile(line => !line.StartsWith(Shown("small"), StringComparison.Ordinal)),
             line => Assert.True(
@@ -1659,7 +1659,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
 
         Assert.True(report.Passed, string.Join(Environment.NewLine, report.Lines));
-        Assert.Equal($"ok {Shown(name)} (89 steps, 3 recovering, 32 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(name)} (92 steps, 3 recovering, 32 reasoning)", report.Lines[0]);
     }
 
     /// <summary>

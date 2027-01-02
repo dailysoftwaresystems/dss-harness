@@ -120,6 +120,10 @@ Until then the work under way goes on with the plan as it was.
 
 {text.done}
 
+## A test that cannot run
+
+{text.testsKept}
+
 ## Issues that were there before
 
 {text.issuesBefore}

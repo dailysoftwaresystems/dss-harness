@@ -121,7 +121,7 @@ public sealed partial class HelpTests
             "node --test's files are found as Node finds them, by their names - on Windows and macOS a name with a wildcard in Node's pattern "
                 + "whatever the case of its letters, and never below a directory whose name begins with a dot; a pattern on its command line is "
                 + "refused, for it would be guessed at. TypeScript's files are among them where Node strips their "
-                + "types: as --experimental-strip-types and its 'no-' form say, in NODE_OPTIONS or on the command line, and where neither does, "
+                + "types: as --strip-types (--experimental-strip-types) and its 'no-' form say, in NODE_OPTIONS or on the command line, and where neither does, "
                 + "they are. Node is 22.18.0 or a later one of 22, or 24 or later, as node --version says as the files are listed; any other is refused. "
                 + "Each shard prints with the reporter that version's whole run prints with: tap of 22, spec from 24 on.",
             "doctest, Boost.Test, mocha and jasmine print no summary of a shard's, for its report takes its place: a process of theirs whose "
@@ -218,9 +218,15 @@ public sealed partial class HelpTests
                 + "known to none. It is chosen where its program, or the script its command names by its path, runs what changed, as CMake says "
                 + "what the program is made of and links, and otherwise, where nothing tells, is said by name; the other entries are chosen as if it "
                 + "were not there. An entry whose command names a changed file by its path is chosen, whatever reads the file.",
-            "Nothing of the kind is kept for .NET, whose listings do not say which tests may not run beside each other.",
-            "are kept apart within one process only: in different shards they can overlap.",
-            "So do those of GoogleTest, Catch2 and PHPUnit, which run one at a time in one process,",
+            "What a .NET test's author marks never to run beside another is kept too, read from the built test assembly, for no listing says it.",
+            "Classes of one xUnit collection, or that share a key of TUnit's NotInParallel, are in one shard.",
+            "runs once every other shard's tests have ended, one process at a time, and so does each class of an assembly that says its tests run one at a time.",
+            "Where an assembly cannot be read, its leg's shards run one at a time, and its line says why.",
+            "Tests of one of pytest-xdist's groups (@pytest.mark.xdist_group) are in one shard, and so are the files of a Playwright project whose workers are 1.",
+            "A leg's shards run one at a time, its line saying why, where its author has its tests run so:",
+            "jest and vitest are asked what their configuration gives them too:",
+            "Tests under one of TUnit's ParallelLimiters are in one shard, for one process alone keeps to it.",
+            "A runner's own order, which no author's mark asks for, is not kept:",
             "its reports name every test it was dealt and no other.",
             "is red, and every unit it did not report whole is named - a file where no report says it was loaded, or names a test of it, but "
                 + "Playwright's; and so is one that reported a test it was not dealt, each named with the shard it was dealt to, as listed and not "
@@ -366,7 +372,7 @@ public sealed partial class HelpTests
             (readme, "The agent class is shown with its capacity, and asked by no unit yet."),
             (readme, "each says a fingerprint of what it dealt, and they ran every test between them only where those are the same."),
             (readme, "Dart's and Flutter's shards run one at a time, and their leg's line says why."),
-            (architecture, "So no two of one leg's shards run at once (`OneAtATime`)"),
+            (architecture, "So no two of one leg's shards run at once (`TestListing.OneAtATime`)"),
             (architecture, "or, on Windows, one that `fvm` hands on holds what cmd.exe reads as its own (`RunnerStart.Reread`)."),
             (architecture, "a batch file of it refused only given to `php`, which prints it as text;"),
             (architecture, "(`OptionValues`, the one owner of how an option is given one)"),
@@ -394,7 +400,7 @@ public sealed partial class HelpTests
             (readme, "A run's `maxParallelProcesses` holds the shards of all its legs, wherever they run."),
             (readme, "starts only while the memory is below `maxMemoryPercent`, which it waits for holding nothing"),
             (readme, "No shard that holds a slot waits for another command's, nor does a command its tests start, so one slot of each is enough for every command to end."),
-            (readme, "so those can overlap across shards. Run `dssharness help shards` for the rules."),
+            (readme, "stays apart across shards too; the order a runner keeps with no such mark does not. Run `dssharness help shards` for the rules."),
             (readme, "one names each `test` step that asks for more `shards` than the `maxParallelProcesses` it counts against"),
             (readme, "what it did not report (`unreported`), what it reported and was not dealt (`undealt`) and its own log"),
             (readme, "`maxParallelProcesses` - of which a `test` step with `shards`, as a `shard-form` step, takes one for each, of those free as it starts and at least one"),

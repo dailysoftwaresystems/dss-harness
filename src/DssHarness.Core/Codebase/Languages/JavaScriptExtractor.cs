@@ -19,13 +19,16 @@ public sealed class JavaScriptExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public int Version => Current;
 
+    /// <inheritdoc/>
+    public bool BodiesRun => true;
+
     /// <summary>
     /// Its version (<see cref="Version"/>), which each implementation that reads JavaScript by the reading it shares with
     /// TypeScript (<see cref="JsReading"/>, typescript off) and carries what it reads in its extracts holds in its own - HTML's
     /// (<see cref="HtmlExtractor.Version"/>) and Vue's (<see cref="VueExtractor.Version"/>), as <see cref="ReadingVersions"/>
     /// holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 12;
+    internal const int Current = 13;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["typescript", "vue", "html"];
@@ -38,6 +41,9 @@ public sealed class JavaScriptExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public bool RunsUnnamed(ExtractNode node) => JsReading.RunsUnnamed(node);
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["npm", "tsconfig"];
@@ -106,7 +112,7 @@ internal static class JsHelp
         ("script-paths", "a path made of a value the file does not write there - a constant, a parameter, an option, an environment variable, process.cwd(), what arithmetic comes to (page + 1): the names after it are looked for anywhere, and where it names no file by itself nothing is; one made by another module's calls, or by a module loaded in place (require('path').join(...)); a path code goes on to change (slice, replace); and which files of a directory it reads code goes on to open: each is one it reads"),
         ("script-globs", "a pattern given to any other call or option - a bundler's, a test runner's or a linter's configuration, a watcher - and a glob call's cwd and ignore: its pattern is looked for wherever the code may run, the file's own directory among those"),
         ("snapshot-files", "a snapshot kept anywhere else: by Jest's snapshotResolver, Vitest's resolveSnapshotPath, Playwright's snapshotPathTemplate or snapshotDir, or a plugin's own directory (a Cypress image snapshot's); and one an assertion in another file's function compares with"),
-        ("test-order", "a variable a test file declares that a hook or a test gives a value: what reads it after, by the order the tests run in, is not followed, so a change of the one chooses no other test by it; what a group's own body gives one as the file is loaded is, and with it what that value is made of. Whatever names the variable there may give it one, but what surely only reads it, so more tests may be chosen than meet another; not followed is a variable that is an outer group's own, one changed through what a call answers or an object that keeps it, nor one a function of another file changes, nor the rarer shapes docs/architecture.md lists"),
+        ("test-order", "a variable a test file declares that a hook or a test gives a value: what reads it after, by the order the tests run in, is not followed, so a change of the one chooses no other test by it; what a group's own body gives one as the file is loaded is, and with it what that value is made of. Whatever names the variable there may give it one, but what surely only reads it, so more tests may be chosen than meet another; not followed is a variable that is an outer group's own, one changed through what a call answers or an object that keeps it, a name of the global object no file declares, nor one a function of another file changes, nor the rarer shapes docs/architecture.md lists"),
         ("automatic-mocks", "a mock in __mocks__ that a runner takes with no call that names its module: a package's, kept beside node_modules, and every module's where Jest's automock is set"),
         ("line-breaks", "a statement that relies on a line break ending it where JavaScript would not - a line beginning with ( or [ goes on with the line before, as JavaScript reads it"),
     ];

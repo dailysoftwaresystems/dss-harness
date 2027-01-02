@@ -289,7 +289,7 @@ public sealed class OrchestrationStoreTests
         using var stop = new CancellationTokenSource();
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "run");
-        string[] puts = [layout.GraphMapMetaFileOf(reads: null), layout.GraphMapPageFileOf(reads: null, 2), layout.GraphMapFileOf(reads: null)];
+        string[] puts = [layout.GraphMapMetaFileOf(reads: null), layout.GraphMapPagesFileOf(reads: null), layout.GraphMapFileOf(reads: null)];
         string[] named = ["meta", "page", "map"];
         var at = Array.IndexOf(named, put);
         var held = new StoppedWhileHeld(harness.FileSystem, nameof(DssHarness.Core.FileSystem.IFileSystem.WriteAtomic), stop, puts[at]);
@@ -349,7 +349,7 @@ public sealed class OrchestrationStoreTests
         var path = read switch
         {
             "log" => stream,
-            "map" => layout.GraphMapPageFileOf(reads: null, 2),
+            "map" => layout.GraphMapPagesFileOf(reads: null),
             _ => layout.OwnerFile,
         };
         var untold = new DssHarness.Core.FileSystem.UntoldPathException(path, temp.Path, "is a directory this process may not look in");
@@ -1394,10 +1394,9 @@ public sealed class OrchestrationStoreTests
 
         Assert.Equal((FirstMapPage, 3), (made.Map, made.Pages));
         Assert.Equal(
-            [layout.GraphMapMetaFileOf(reads: null), layout.GraphMapPageFileOf(reads: null, 2), layout.GraphMapPageFileOf(reads: null, 3), layout.GraphMapFileOf(reads: null)],
+            [layout.GraphMapMetaFileOf(reads: null), layout.GraphMapPagesFileOf(reads: null), layout.GraphMapFileOf(reads: null)],
             written);
-        Assert.Equal("the second page", File.ReadAllText(layout.GraphMapPageFileOf(reads: null, 2)));
-        Assert.Equal("the third page", File.ReadAllText(layout.GraphMapPageFileOf(reads: null, 3)));
+        Assert.Equal("                  42\n                  60\n\"the second page\"\n\"the third page\"\n", File.ReadAllText(layout.GraphMapPagesFileOf(reads: null)));
         Assert.Equal("""{"by":"one"}""", System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(layout.GraphMapMetaFileOf(reads: null)))!.ToJsonString());
 
         // A step after reads the first page as it is, and its count from that page.
@@ -1443,7 +1442,7 @@ public sealed class OrchestrationStoreTests
         var store = harness.OrchestrationStore;
         var (_, pages) = store.MapOnce(layout, "0123456789abcdef", () => ([FirstMapPage, "the second page", "the third page"], new System.Text.Json.Nodes.JsonObject()), Token);
 
-        File.Delete(layout.GraphMapPageFileOf("0123456789abcdef", 3));
+        File.WriteAllText(layout.GraphMapPagesFileOf("0123456789abcdef"), "                  42\n                  60\n\"the second page\"\n");
         var lost = store.MapPage(layout, "0123456789abcdef", pages, 3);
 
         Assert.Equal(new GraphMapPage(3, FirstMapPage), store.MapPage(layout, "0123456789abcdef", pages, 1));
@@ -1452,11 +1451,17 @@ public sealed class OrchestrationStoreTests
         Assert.Equal((0, (string?)null), (lost.Pages, lost.Text));
         Assert.False(string.IsNullOrWhiteSpace(lost.Why), "a page the disk would not give back was not said");
         Assert.False(lost.Why!.EndsWith('.'), lost.Why);
+
+        // One whose own line does not read is said so too, and the page before it is given.
+        File.WriteAllText(layout.GraphMapPagesFileOf("0123456789abcdef"), "                  42\n                  60\n\"the second page\"\n\"the third");
+
+        Assert.Equal(new GraphMapPage(3, "the second page"), store.MapPage(layout, "0123456789abcdef", pages, 2));
+        Assert.Equal(new GraphMapPage(0, null, $"its line of '{layout.GraphMapPagesFileOf("0123456789abcdef")}' does not read"), store.MapPage(layout, "0123456789abcdef", pages, 3));
     }
 
     /// <summary>
     /// A bind's wait for another process's bind of its place (<see cref="OrchestrationStore.HoldGraphResolvedAsync"/>) is told
-    /// as every wait is, each <see cref="Waits.SaidEvery"/> of the store's clock, naming the place, and lasts until the other
+    /// after <see cref="Waits.SaidSoon"/> of the store's clock and then each <see cref="Waits.SaidEvery"/>, naming the place, and lasts until the other
     /// lets go, then holding it - never refused for how long it took. Red where the wait is told of nothing, or by no place.
     /// </summary>
     [Fact]
@@ -1478,10 +1483,10 @@ public sealed class OrchestrationStoreTests
             holding = store.HoldGraphResolvedAsync(place, TestContext.Current.CancellationToken);
 
             // Two of the wait's turns pass on its clock while the other holds the place, each told.
-            foreach (var _ in new[] { 1, 2 })
+            foreach (var turn in new[] { Waits.SaidSoon, Waits.SaidEvery })
             {
                 await clock.WaitingAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
-                await clock.AdvanceAsync(Waits.SaidEvery);
+                await clock.AdvanceAsync(turn);
             }
 
             await clock.WaitingAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
@@ -1496,15 +1501,15 @@ public sealed class OrchestrationStoreTests
 
         Assert.Equal(
             [
-                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5m00s for another process's bind of '{place}'",
-                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 10m00s for another process's bind of '{place}'",
+                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5s for another process's bind of '{place}'",
+                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5m05s for another process's bind of '{place}'",
             ],
             told);
     }
 
     /// <summary>
     /// The store's wait for another process's section of a record it writes is measured on the store's clock, as every wait of
-    /// its is (<see cref="OrchestrationStore.Clock"/>): told each <see cref="Waits.SaidEvery"/> of it, naming the file, and
+    /// its is (<see cref="OrchestrationStore.Clock"/>): told after <see cref="Waits.SaidSoon"/> of it and then each <see cref="Waits.SaidEvery"/>, naming the file, and
     /// lasting until the other lets go, then writing. Red where the store's sections wait on the system's clock.
     /// </summary>
     [Fact]
@@ -1537,10 +1542,10 @@ public sealed class OrchestrationStoreTests
             writing = Task.Run(() => store.WriteGraphResolvedJournaled<DssHarness.Core.Codebase.Languages.CSharpTreeIndex, DssHarness.Core.Codebase.Languages.CSharpTreeIndexChange>(record, journal, DssHarness.Core.Codebase.Languages.CSharpTreeIndex.What, 10, null, name => index with { Journal = name }), TestContext.Current.CancellationToken);
 
             // Two of the wait's turns pass on the store's clock while the other holds the section, each told.
-            foreach (var _ in new[] { 1, 2 })
+            foreach (var turn in new[] { Waits.SaidSoon, Waits.SaidEvery })
             {
                 await clock.WaitingAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
-                await clock.AdvanceAsync(Waits.SaidEvery);
+                await clock.AdvanceAsync(turn);
             }
 
             await clock.WaitingAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
@@ -1558,8 +1563,8 @@ public sealed class OrchestrationStoreTests
         Assert.True(File.Exists(record));
         Assert.Equal(
             [
-                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5m00s for another process's change of '{journal}'",
-                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 10m00s for another process's change of '{journal}'",
+                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5s for another process's change of '{journal}'",
+                $"{DssHarness.Core.Hosts.ToolPackage.Id}: has waited 5m05s for another process's change of '{journal}'",
             ],
             told);
     }

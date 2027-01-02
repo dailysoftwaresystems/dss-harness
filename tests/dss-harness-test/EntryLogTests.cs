@@ -495,7 +495,7 @@ public sealed class EntryLogTests
             change(new OrchestrationStore(files, output));
 
             Assert.Equal(0, files.Refusals);
-            output.Received(2).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{file}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+            output.Received(1).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{file}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
         }
 
         Held(run.FoldsFile, store => Ledger(store).Graphed(run, ["f1"]));
@@ -531,7 +531,7 @@ public sealed class EntryLogTests
 
         Assert.Empty(store.Exclusively(run, () => store.ReadFoldWrites(run, "f1"), TestContext.Current.CancellationToken));
         Assert.Equal(0, files.Refusals);
-        output.Received(2).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+        output.Received(1).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
 
         files.Refusals = 1;
 
@@ -540,8 +540,8 @@ public sealed class EntryLogTests
     }
 
     /// <summary>
-    /// A log another open holds - a writer's claim, or a program that shares no writing of it - is waited for, each wait told,
-    /// and opened once it is let go; and what is no hold is raised as it came, at once.
+    /// A log another open holds - a writer's claim, or a program that shares no writing of it - is waited for, told once as the
+    /// waiting begins, for the next line is due only five seconds on, and opened once it is let go; and what is no hold is raised as it came, at once.
     /// </summary>
     [Fact]
     public void ALogAnotherOpenHolds_IsWaitedFor_AndOpenedOnceItIsLetGo()
@@ -557,7 +557,7 @@ public sealed class EntryLogTests
         }
 
         Assert.Equal("one\n", File.ReadAllText(path));
-        Assert.Equal((3, 2), (files.Openings, told.Count));
+        Assert.Equal((3, 1), (files.Openings, told.Count));
         Assert.StartsWith($"waits for '{path}' to be opened for writing: another program holds it (another writer holds its claim)", told[0], StringComparison.Ordinal);
 
         // A program that has the log itself open, which the system refuses the opening for by its own number.
@@ -565,9 +565,8 @@ public sealed class EntryLogTests
 
         AppendLog.OpenOnceFree(opened, path, 4, wait => told.Add(wait.Line()), TimeProvider.System, TestContext.Current.CancellationToken).Dispose();
 
-        Assert.Equal((3, 4), (opened.Openings, told.Count));
-        Assert.StartsWith($"waits for '{path}' to be opened for writing: another program holds it ({HeldReads.Why})", told[2], StringComparison.Ordinal);
-        told.RemoveRange(2, 2);
+        Assert.Equal((3, 2), (opened.Openings, told.Count));
+        Assert.StartsWith($"waits for '{path}' to be opened for writing: another program holds it ({HeldReads.Why})", told[1], StringComparison.Ordinal);
 
         var failing = new HeldLog(new HarnessFactory().FileSystem, () => new IOException("the disk failed")) { Refusals = 1 };
 

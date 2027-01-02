@@ -427,6 +427,11 @@ public static class OrchestrationReports
                 + $"person's, {(applied ? "went" : "goes")} to the agent with it";
         }
 
+        if (plan.Floored.Count > 0)
+        {
+            yield return $"{ReportText.Counted(plan.Floored.Count, "path")} changed in places no fold takes, by any spelling of them, left in the agent's worktree: {Names.All(plan.Floored)}";
+        }
+
         if (plan.LeftOut.Count > 0)
         {
             // Never silent: a path left out without a word is how an agent's work goes missing while its fold succeeds.

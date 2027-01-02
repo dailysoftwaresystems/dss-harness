@@ -210,12 +210,12 @@ public sealed partial class HelpTests
         Assert.Contains(
             "and no narrowing of its reads. Pull, not push, as for a step with the tool: nothing of the graph is pushed into its "
                 + "messages - each reaches the agent as the person typed it, on every client, a line posted to a Claude Code launch "
-                + "held open for a chat among them - and the repository map, made once from the base as it stands when it opens, "
-                + "and the context pack made from each message the person types are asked of the tool's "
+                + "held open for a chat among them - and the repository map, made once from the base as it stands when it is first asked for, "
+                + "and the context pack of each message the person types, made as its first page is asked, are asked of the tool's "
                 + $"{DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NameOf(DssHarness.Core.Agents.Runtime.GraphOp.Map)} and "
                 + $"{DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NameOf(DssHarness.Core.Agents.Runtime.GraphOp.Pack)}, from page 1, "
-                + $"the last message's pack breaking {DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NameOf(DssHarness.Core.Agents.Runtime.GraphOp.Find)}'s "
-                + "ties by its nearness.",
+                + $"{DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NameOf(DssHarness.Core.Agents.Runtime.GraphOp.Find)} breaking its "
+                + "ties by how near each node is to the last message's work.",
             prose,
             StringComparison.Ordinal);
     }

@@ -98,7 +98,9 @@ public sealed class FlowServiceTests
         OrchestrationLog? log = null,
         FlowRunReached? reached = null,
         IRecordSections? sections = null,
-        Func<FlowLooks>? looks = null)
+        Func<FlowLooks>? looks = null,
+        DssHarness.Core.Space.RunLeftovers? leftovers = null,
+        RunReadiness? readiness = null)
     {
         var files = fileSystem ?? harness.FileSystem;
         var store = fileSystem is null && sections is null ? harness.OrchestrationStore : new OrchestrationStore(files, harness.Output, sections ?? new MachineWideSections(files, harness.Output));
@@ -125,7 +127,9 @@ public sealed class FlowServiceTests
             new TestIsolation(),
             clock,
             timings ?? Quick,
-            reached: reached)
+            reached: reached,
+            leftovers: leftovers,
+            readiness: readiness)
         {
             Looks = looks ?? TestAdvice.Looks,
         });
@@ -230,7 +234,7 @@ public sealed class FlowServiceTests
     /// </summary>
     /// <param name="flow">The workflow; where left out, <see cref="Amended"/>.</param>
     /// <param name="schema">The planner's output schema, <c>update.json</c>; where left out, one of no properties.</param>
-    private static async Task<(Repository Repository, HeldFlowService Service, SteppedRunner Runner)> AmendedAsync(string? flow = null, string? schema = null)
+    internal static async Task<(Repository Repository, HeldFlowService Service, SteppedRunner Runner)> AmendedAsync(string? flow = null, string? schema = null)
     {
         // The agent sections the workflow's reason steps resolve their tiers against: as init writes them.
         var agents = DssHarness.Core.Agents.AgentProviderTemplates.Read();
@@ -910,6 +914,7 @@ public sealed class FlowServiceTests
             $"affectedTests: {run.AffectedTestsFile}",
             $"definition: {run.DefinitionFile}",
             $"events: {run.EventsFile}",
+            $"spend: {run.SpendFile}",
             $"report: {run.ReportFile}",
             $"reportJson: {run.ReportJsonFile}",
             $"folds: {run.FoldsFile}",
@@ -3077,6 +3082,7 @@ public sealed class FlowServiceTests
                     $"affectedTests: {run.AffectedTestsFile}",
                     $"definition: {run.DefinitionFile}",
                     $"events: {run.EventsFile}",
+                    $"spend: {run.SpendFile}",
                     $"report: {run.ReportFile}",
                     $"reportJson: {run.ReportJsonFile}",
                     $"folds: {run.FoldsFile}",
@@ -3556,7 +3562,7 @@ public sealed class FlowServiceTests
             var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
 
             Assert.True(outcome.Quiet);
-            Assert.Equal(["exitCode", "summary", "session", "run", "status", "blocking", "critical", "questions", "answered", "passedOver", "handoffs", "leftForAPerson", "spent", "records", "named"], document.Select(member => member.Key));
+            Assert.Equal(["exitCode", "summary", "session", "run", "status", "blocking", "critical", "questions", "answered", "passedOver", "handoffs", "freed", "leftForAPerson", "spent", "records", "named"], document.Select(member => member.Key));
             Assert.Equal(0, document["exitCode"]!.GetValue<int>());
             Assert.Equal("done", document["summary"]!.GetValue<string>());
             Assert.Equal("r1", document["run"]!.GetValue<string>());
@@ -3565,7 +3571,7 @@ public sealed class FlowServiceTests
             Assert.Empty(document["critical"]!.AsArray());
             Assert.Equal(0d, document["spent"]!["usd"]!.GetValue<double>());
             Assert.Equal(
-                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
+                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "spend", "report", "reportJson", "folds", "log"],
                 document["records"]!.AsObject().Select(member => member.Key));
             Assert.Equal(run.FlowFile, document["records"]!["state"]!.GetValue<string>());
             Assert.Equal(run.LogFile("r1"), document["records"]!["log"]!.GetValue<string>());
@@ -4072,15 +4078,24 @@ public sealed class FlowServiceTests
                 name: flow
                 steps:
                   - name: one
-                    type: orient
+                    type: build
                 """,
-                new HarnessConfig { Workflows = [Workflow], Worktrees = new WorktreeSettings { PathLimit = 40 }, Defaults = new HarnessDefaults { AgentTier = TestAdvice.AgentTier }, Providers = TestAdvice.Providers, TierConfig = TestAdvice.TierConfig });
+                new HarnessConfig
+                {
+                    Workflows = [Workflow],
+                    BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                    Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+                    Projects = [new ProjectConfig { Name = "app", Type = "cmake" }],
+                    Legs = { ["here"] = new LegConfig { Os = new HostPlatform().PlatformKey, Processor = "x86_64", Toolchain = "gcc", Config = "debug", LocalCopy = true } },
+                    Worktrees = new WorktreeSettings { PathLimit = 40 },
+                    Defaults = new HarnessDefaults { AgentTier = TestAdvice.AgentTier }, Providers = TestAdvice.Providers, TierConfig = TestAdvice.TierConfig });
             using var disposed = repository;
 
             var outcome = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token);
 
             Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
-            Assert.StartsWith("run 'r1' of 'flow' would work in paths too long for this machine", outcome.Message, StringComparison.Ordinal);
+            Assert.StartsWith("run 'r1' of 'flow' would work in paths too long for this machine - the main checkout with the copies and workers its leg steps keep inside it: ", outcome.Message, StringComparison.Ordinal);
+            Assert.Contains(" 163 of those characters are a guess, for no build of 'x86_64-gcc-debug' was made on this machine yet: ", outcome.Message, StringComparison.Ordinal);
             Assert.False(Directory.Exists(RunOf(repository).Directory));
             Assert.Empty(runner.Started);
         }
@@ -17086,6 +17101,7 @@ public sealed class FlowServiceTests
                     $"affectedTests: {run.AffectedTestsFile}",
                     $"definition: {run.DefinitionFile}",
                     $"events: {run.EventsFile}",
+                    $"spend: {run.SpendFile}",
                     $"report: {run.ReportFile}",
                     $"reportJson: {run.ReportJsonFile}",
                     $"folds: {run.FoldsFile}",
@@ -17100,7 +17116,7 @@ public sealed class FlowServiceTests
             Assert.Equal("r1", document["run"]!.GetValue<string>());
             Assert.Equal("Stopped", document["status"]!.GetValue<string>());
             Assert.Equal(
-                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds", "log"],
+                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "spend", "report", "reportJson", "folds", "log"],
                 document["records"]!.AsObject().Select(member => member.Key));
 
             var logged = repository.Harness.OrchestrationLog.Read(run.LogFile("r1"))[^1];
@@ -17172,6 +17188,7 @@ public sealed class FlowServiceTests
                     $"affectedTests: {run.AffectedTestsFile}",
                     $"definition: {run.DefinitionFile}",
                     $"events: {run.EventsFile}",
+                    $"spend: {run.SpendFile}",
                     $"report: {run.ReportFile}",
                     $"reportJson: {run.ReportJsonFile}",
                     $"folds: {run.FoldsFile}",
@@ -17184,7 +17201,7 @@ public sealed class FlowServiceTests
             // The document names no log, which took no line.
             Assert.Equal(130, document["exitCode"]!.GetValue<int>());
             Assert.Equal(
-                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "report", "reportJson", "folds"],
+                ["run", "state", "steps", "status", "plan", "questions", "updates", "issues", "affectedTests", "definition", "events", "spend", "report", "reportJson", "folds"],
                 document["records"]!.AsObject().Select(member => member.Key));
 
             _ = deaf.TrySetResult();
@@ -17345,6 +17362,31 @@ public sealed class FlowServiceTests
 
             interrupts.SessionEnded();
             Assert.Equal(0, interrupts.Presses);
+        }
+
+        /// <summary>
+        /// The second interrupt begins what bounds the stop before the engine is asked, for the ask waits for a write of the
+        /// run's records under way, which another program holding one keeps waiting: asked first, the stop that waits would
+        /// never be bounded, and the command would stand for as long as that program does.
+        /// </summary>
+        [Fact]
+        public void TheSecondInterrupt_BoundsTheStop_BeforeTheEngineIsAsked()
+        {
+            var definition = WorkflowFileParser.Parse("flow.yml", """
+                name: flow
+                steps:
+                  - name: one
+                    type: orient
+                """);
+            var done = new List<string>();
+            var coordinator = TestAdvice.Coordinator(definition, new SteppedRunner(), new WritesNothing(), new ManualClock(), beforeTheStopStands: () => done.Add("asked"));
+            var interrupts = new FlowInterrupts(() => done.Add("bounded"));
+
+            interrupts.BoundTo(coordinator);
+            interrupts.Pressed();
+            interrupts.Pressed();
+
+            Assert.Equal(["bounded", "asked"], done);
         }
 
         /// <summary>
@@ -17664,6 +17706,70 @@ public sealed class FlowServiceTests
                 refused.Message);
             Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
             Assert.Equal(before, File.ReadAllText(run.FlowFile));
+        }
+
+        /// <summary>
+        /// Nobody changed the workflow, and this version of the tool reads or judges it otherwise than the one that began the run: the run goes on by the definition it began with, and what differs is said, by its key and
+        /// its step or by what the check finds. A version that reads otherwise is stood in for by the run's frozen definition, one that judges otherwise by a file the check refuses, each with the files' digests as they stand.
+        /// So too where what the run needs is looked at first: that look is at the steps of the definition it goes on by, for what the check refuses holds none.
+        /// </summary>
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        public async Task ARunWhoseFilesNobodyChanged_GoesOnByTheDefinitionItBeganWith_WhateverThisVersionReadsOrJudgesOtherwise(bool judges, bool looksFirst)
+        {
+            const string Flow = """
+                name: flow
+                steps:
+                  - name: holding
+                    type: pause
+                    question: what now?
+                    options: [stay, go]
+                """;
+            var (repository, runner) = await RepositoryAsync(Flow);
+            using var disposed = repository;
+            var said = new Warned(repository.Harness.Output);
+            var service = Service(repository.Harness, runner, output: said);
+
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var file = Path.Combine(repository.Path, ".harness-config", "workflows", Workflow, $"{Workflow}.yml");
+            var frozen = File.ReadAllText(run.DefinitionFile);
+
+            if (judges)
+            {
+                var began = WorkflowFilesRead.DigestOf(File.ReadAllText(file));
+                File.WriteAllText(file, File.ReadAllText(file).TrimEnd() + "\n    colour: red\n");
+                Assert.Contains(began, frozen, StringComparison.Ordinal);
+                frozen = frozen.Replace(began, WorkflowFilesRead.DigestOf(File.ReadAllText(file)), StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Contains("what now?", frozen, StringComparison.Ordinal);
+                frozen = frozen.Replace("what now?", "what then?", StringComparison.Ordinal);
+            }
+
+            File.WriteAllText(run.DefinitionFile, frozen);
+
+            if (looksFirst)
+            {
+                service = Service(repository.Harness, runner, output: said, readiness: RunReadinessTests.WhereAllStands(repository.Harness));
+            }
+
+            var resumed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            Assert.Equal("nothing of this run can run until the question of step 'holding' is answered; answer-orchestrator answers it", resumed.Message);
+            var warned = Assert.Single(said.Warnings, warning => warning.EndsWith("The run goes on by the definition it began with" + (judges ? "." : "; a new run takes these up."), StringComparison.Ordinal));
+            Assert.Contains(judges ? "colour" : "question (on holding)", warned, StringComparison.Ordinal);
+
+            // One word more in the file, and it is changed: refused as ever.
+            File.AppendAllText(file, "\n    timeoutSeconds: 5\n");
+            var changed = await service.ResumeAsync(repository.Path, "r1", json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+            Assert.Equal(HarnessExit.Refused, changed.ExitCode);
+            Assert.DoesNotContain("answer-orchestrator answers it", changed.Message, StringComparison.Ordinal);
         }
 
         /// <summary>

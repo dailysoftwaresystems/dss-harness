@@ -103,6 +103,9 @@ public sealed class JasmineShards : ITestShardStrategy
     public string Runner => "jasmine";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
     /// <remarks>The reporter of ours is jasmine's only one, and prints a line a spec and no summary of jasmine's.</remarks>
     public bool PrintsItsSummary => false;
 

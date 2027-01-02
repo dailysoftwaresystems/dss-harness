@@ -245,6 +245,9 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
     public string NameAgent(OrchestrationRules.AgentNames names) => _kept.NameAgent(names);
 
     /// <inheritdoc/>
+    public void Spent(string instance, int attempt, FlowTurnSpend turn) => _kept.Spent(instance, attempt, turn);
+
+    /// <inheritdoc/>
     public void Flush() => _kept.Flush();
 
     /// <inheritdoc/>

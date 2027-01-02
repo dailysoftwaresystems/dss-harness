@@ -55,7 +55,8 @@ that each departure's reason holds when you check it, and that no item does what
 ## What you answer
 
 Findings, or none, which passes the plan. A finding says what is wrong, where, and what you checked, so the planner can act on it without
-asking. You are not a second planner: report what keeps the plan from being built, and do not redesign it.
+asking. A small gap, which changes neither what is built, nor where, nor how it is proven, is no finding: say it apart, for
+the builder to close; in doubt it is a finding. You are not a second planner: report what keeps the plan from being built, and do not redesign it.
 
 ## When you cannot
 

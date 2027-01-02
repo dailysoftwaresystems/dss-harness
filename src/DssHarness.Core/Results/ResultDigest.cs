@@ -320,8 +320,59 @@ public sealed record ResultDigest
     /// <summary>The first error in the order the tool met it - the one a reader starts from - always held; null where there was none.</summary>
     public Diagnostic? First => Diagnostics.FirstOrDefault(diagnostic => diagnostic.Severity == "error");
 
-    /// <summary>The first test failure in the order the runner met it, whatever its outcome; null where there was none.</summary>
-    public TestFailure? FirstFailure => Failures.Count > 0 ? Failures[0] : null;
+    /// <summary>
+    /// The places among <see cref="Failures"/> of those a proof found older than the work the digest is handed for
+    /// (<see cref="WithOlder"/>): each is held and read by its id as before, and is no row, no first problem and no count of
+    /// what a model is handed, which says how many they are. Empty where no proof told any.
+    /// </summary>
+    public IReadOnlySet<int> Older { get; private init; } = new HashSet<int>();
+
+    /// <summary>The first test failure in the order the runner met it, whatever its outcome, those that are older passed over (<see cref="Older"/>); null where there was none.</summary>
+    public TestFailure? FirstFailure => FirstFailureAt() is { } at ? Failures[at] : null;
+
+    /// <summary>Where <see cref="FirstFailure"/> stands among <see cref="Failures"/>; null where there is none.</summary>
+    private int? FirstFailureAt()
+    {
+        for (var at = 0; at < Failures.Count; at++)
+        {
+            Work.Step();
+
+            if (!Older.Contains(at))
+            {
+                return at;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// This digest, its failures at <paramref name="older"/> older than the work it is handed for: every id names what it named,
+    /// and the counts are of the failures left.
+    /// </summary>
+    /// <param name="older">Their places among <see cref="Failures"/>, from 0.</param>
+    public ResultDigest WithOlder(IReadOnlySet<int> older)
+    {
+        ArgumentNullException.ThrowIfNull(older);
+
+        var taken = older.Where(at => at >= 0 && at < Failures.Count && !Older.Contains(at)).ToList();
+
+        if (taken.Count == 0)
+        {
+            return this;
+        }
+
+        int Of(string outcome) => taken.Count(at => string.Equals(Failures[at].Outcome, outcome, StringComparison.Ordinal));
+
+        return this with
+        {
+            Older = new HashSet<int>(Older.Concat(taken)),
+            Failed = Failed - Of("failed"),
+            Errored = Errored - Of("errored"),
+            TimedOut = TimedOut - Of("timedOut"),
+            Crashed = Crashed - Of("crashed"),
+        };
+    }
 
     /// <summary>
     /// Whether the digest holds what the one log handed beside it does not: an item read from another source - a results
@@ -404,6 +455,7 @@ public sealed record ResultDigest
     /// (<see cref="WithInTree(Func{string, string?}, Func{string, string, string?})"/>), and the one place a digest's paths
     /// ask the tree's file system: the tree's declarations are read once for the digest, however many of its places ask.
     /// The declaration the tree's graph holds at a place is joined where the graph is (<see cref="Declared"/>), never here.
+    /// A diagnostic of a tool that gives no code has each path of the tree in its message said from the tree too.
     /// </summary>
     /// <param name="tree">The tree the phase ran in, and where its tool ran.</param>
     public ResultDigest WithInTree(DigestTree tree)
@@ -412,12 +464,27 @@ public sealed record ResultDigest
         ArgumentException.ThrowIfNullOrWhiteSpace(tree.Root);
 
         var packages = new ProjectPackages(tree);
-
-        return WithInTree(
+        var placed = WithInTree(
             file => ProjectPackages.DartPackageOf(file) is { } named
                 ? packages.DartLibraryOf(named.Package) is { } library ? Held(named.Path, library) : null
                 : Held(file, tree.WorkingDirectory),
             (file, package) => packages.GoPackageDirectoryOf(package) is { } directory ? Held(file, directory) : null);
+
+        // Of a tool that gives no code, the message is all an error is known by: a path of the tree in it is said from the tree, so the
+        // one error reads the same whichever copy of the tree, on whichever machine, met it.
+        return placed with { Diagnostics = [.. placed.Diagnostics.Select(diagnostic => diagnostic.Code is null ? diagnostic with { Message = SaidFromTheTree(diagnostic.Message) } : diagnostic)] };
+
+        string SaidFromTheTree(string message)
+        {
+            var root = tree.Root.TrimEnd('/', '\\');
+
+            foreach (var written in new[] { root, PathPatterns.Slashed(root) }.Distinct(StringComparer.Ordinal))
+            {
+                message = message.Replace($"{written}\\", string.Empty, StringComparison.OrdinalIgnoreCase).Replace($"{written}/", string.Empty, StringComparison.OrdinalIgnoreCase);
+            }
+
+            return message;
+        }
 
         // A path the tree holds, read from the directory a relative one was printed relative to, named as the tree's.
         string? Held(string file, string? from)
@@ -682,8 +749,9 @@ public sealed record ResultDigest
         try
         {
             // The log's size is told before its lines are read: what costs no more than its bytes - which its lines, each said
-            // whole with its quotes, never cost less than - goes as it is, the log unread.
-            if (!digest.BeyondItsLog)
+            // whole with its quotes, never cost less than - goes as it is, the log unread. Never where failures are older: the
+            // log says them all again.
+            if (!digest.BeyondItsLog && digest.Older.Count == 0)
             {
                 var cost = CostOf(handed);
 
@@ -772,6 +840,7 @@ public sealed record ResultDigest
             ["errored"] = Errored,
             ["timedOut"] = TimedOut,
             ["crashed"] = Crashed,
+            ["older"] = Older.Count,
             ["first"] = FirstWhole(),
             ["items"] = new JsonArray([.. Rows(unparsed).Select(row => (JsonNode)new JsonObject
             {
@@ -842,7 +911,7 @@ public sealed record ResultDigest
             Work.Step();
             var (id, failure) = (ItemIds.Failure(at), Failures[at]);
 
-            if (string.Equals(id, first, StringComparison.Ordinal))
+            if (Older.Contains(at) || string.Equals(id, first, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -936,7 +1005,7 @@ public sealed record ResultDigest
             }
         }
 
-        return FirstFailure is null ? null : ItemIds.Failure(0);
+        return FirstFailureAt() is { } failure ? ItemIds.Failure(failure) : null;
     }
 
     /// <summary>

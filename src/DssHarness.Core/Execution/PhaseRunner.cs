@@ -106,6 +106,12 @@ public sealed record PhaseRequest
     public ChildInput? StandardInput { get; init; }
 
     /// <summary>
+    /// Asks for the child's end while it runs, the phase then a stopped one with every line it wrote until then
+    /// (<see cref="PhaseStop.Asked"/>) - where the caller's own stop gives the phase up, and gives no result.
+    /// </summary>
+    public CancellationToken EndAsked { get; init; }
+
+    /// <summary>
     /// Invoked for each line of either stream once it is kept - masked, written to the log and read
     /// by the witness - for a reader that takes each line as one answer and keeps what it needs of
     /// them itself. Each stream's lines arrive in the order the child wrote them, but nothing orders
@@ -549,6 +555,7 @@ public sealed class PhaseRunner(
             // Its own where it names one; else the one its leg's work holds - but never for what is left running, which
             // outlives the isolation's own end of everything inside it.
             Isolation = request.Isolation ?? (request.LeftRunning ? null : PhaseIsolation.Current),
+            Withheld = request.LeftRunning ? [] : PhaseIsolation.Withheld,
         };
 
         // Its program is about to start, its slot held: told now, and never while it waited.
@@ -568,6 +575,7 @@ public sealed class PhaseRunner(
                 clock,
                 request.Leg,
                 Warn,
+                request.EndAsked,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -666,7 +674,7 @@ public sealed class PhaseRunner(
     /// which is the only other bound that stops a child the caller did not give up on. Where both pass
     /// in one moment the silence bound is named, and that is true too. What the child's end could not reach or end is
     /// said through <paramref name="say"/>, under <paramref name="leg"/>, as each run is read (<see cref="UnreachedSaying"/>)
-    /// - at the phase's end, at either bound, at the caller's stop - once.
+    /// - at the phase's end, at either bound, at the end it was asked for, at the caller's stop - once.
     /// </remarks>
     private async Task<(ProcessResult Result, PhaseStop Stopped)> RunBoundedAsync(
         ProcessRequest request,
@@ -674,9 +682,10 @@ public sealed class PhaseRunner(
         StallClock clock,
         string leg,
         Action<string> say,
+        CancellationToken asked,
         CancellationToken cancellationToken)
     {
-        if (stallSeconds <= 0)
+        if (stallSeconds <= 0 && !asked.CanBeCanceled)
         {
             var unbounded = await _processRunner.RunAsync(request, cancellationToken).SayingUnreached(leg, say).ConfigureAwait(false);
 
@@ -684,21 +693,23 @@ public sealed class PhaseRunner(
         }
 
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(stall.Token, asked);
         using var finished = new CancellationTokenSource();
         var bound = TimeSpan.FromSeconds(stallSeconds);
-        var watching = WatchAsync(clock, bound, stall, finished.Token);
+        var watching = stallSeconds <= 0 ? Task.CompletedTask : WatchAsync(clock, bound, stall, finished.Token);
 
         try
         {
-            var result = await _processRunner.RunAsync(request, stall.Token).SayingUnreached(leg, say).ConfigureAwait(false);
+            var result = await _processRunner.RunAsync(request, ending.Token).SayingUnreached(leg, say).ConfigureAwait(false);
 
             return (
                 result,
                 !result.TimedOut ? PhaseStop.None
                 : stall.IsCancellationRequested ? PhaseStop.Silence
+                : asked.IsCancellationRequested ? PhaseStop.Asked
                 : PhaseStop.WallClock);
         }
-        catch (Exception ex) when (stall.IsCancellationRequested && !cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(ex))
+        catch (Exception ex) when (ending.IsCancellationRequested && !cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(ex))
         {
             // The bound fired, and the runner stopped the child and its descendants. The exit code
             // is meaningless, which is what a stopped phase reports; the lines the child wrote
@@ -718,7 +729,7 @@ public sealed class PhaseRunner(
 
             return (
                 new ProcessResult(-1, string.Empty, string.Empty, clock.Elapsed, TimedOut: true) { Uncontained = stop?.Uncontained, Unended = stop?.Unended ?? [] },
-                PhaseStop.Silence);
+                stall.IsCancellationRequested ? PhaseStop.Silence : PhaseStop.Asked);
         }
         finally
         {

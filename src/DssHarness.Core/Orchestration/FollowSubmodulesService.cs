@@ -222,7 +222,7 @@ public sealed class FollowSubmodulesService(
 
             if (!moved.Succeeded)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git did not check {merged} out in submodule '{name}': {moved.FailureSentence}");
+                throw GitFailure.OfTheCommand($"git did not check {merged} out in submodule '{name}': {moved.FailureSentence}", moved);
             }
         }
 
@@ -300,7 +300,7 @@ public sealed class FollowSubmodulesService(
 
         if (!fetched.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not fetch {what} from {remote} in '{directory}': {fetched.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git could not fetch {what} from {remote} in '{directory}': {fetched.FailureSentence}", fetched);
         }
     }
 }

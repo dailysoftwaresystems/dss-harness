@@ -144,7 +144,7 @@ public sealed partial class AgentToolRuntimeTests
         File.WriteAllText(Path.Combine(lib, "a.txt"), "one\n");
         await _harness.CommitAllAsync(lib, "its file", Token);
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
-        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.AddSubmoduleAsync(_worktree, lib, "lib", Token);
         await _harness.RunGitAsync(Path.Combine(_worktree, "lib"), ["config", "user.name", "T"], Token);
         await _harness.RunGitAsync(Path.Combine(_worktree, "lib"), ["config", "user.email", "t@test.invalid"], Token);
         Write("b.txt", "one\n");
@@ -172,7 +172,7 @@ public sealed partial class AgentToolRuntimeTests
         Assert.EndsWith("\n[not searched: submodule 'lib', a repository of its own: name it in path]", await Read("grep", ("commit", AtRef("HEAD")), ("pattern", "two")), StringComparison.Ordinal);
         Assert.Contains("\n-one\n+two", await Read("show", ("commit", AtRef("HEAD")), ("paths", new[] { "lib/a.txt" })), StringComparison.Ordinal);
         Assert.Equal("1\tone", await Read("file", ("commit", AtRef("HEAD", ancestor: 1)), ("path", "lib/a.txt")));
-        Assert.StartsWith("lib/a.txt:1: two", await Read("grep", ("commit", AtRef("HEAD")), ("pattern", "two"), ("path", "lib")), StringComparison.Ordinal);
+        Assert.StartsWith("lib/a.txt\n 1: two", await Read("grep", ("commit", AtRef("HEAD")), ("pattern", "two"), ("path", "lib")), StringComparison.Ordinal);
         Assert.Contains("a mend", await Read("blame", ("path", "lib/a.txt")), StringComparison.Ordinal);
         var log = await Read("log", ("paths", new[] { "lib/a.txt" }));
         Assert.Contains("\ta mend\n", log, StringComparison.Ordinal);
@@ -224,7 +224,7 @@ public sealed partial class AgentToolRuntimeTests
         File.WriteAllText(Path.Combine(lib, "src", "a.txt"), "one\n");
         await _harness.CommitAllAsync(lib, "its file", Token);
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
-        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "libs/inner"], Token);
+        await _harness.AddSubmoduleAsync(_worktree, lib, "libs/inner", Token);
         await _harness.CommitAllAsync(_worktree, "the submodule", Token);
         var inner = Path.Combine(_worktree, "libs", "inner");
         await _harness.RunGitAsync(inner, ["config", "user.name", "T"], Token);
@@ -272,7 +272,7 @@ public sealed partial class AgentToolRuntimeTests
         File.WriteAllText(Path.Combine(lib, "a.txt"), "one\n");
         await _harness.CommitAllAsync(lib, "its file", Token);
         await _harness.InitializeGitRepositoryAsync(_main, Token);
-        await _harness.RunGitAsync(_main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.AddSubmoduleAsync(_main, lib, "lib", Token);
         await _harness.CommitAllAsync(_main, "the submodule", Token);
         var mended = Path.Combine(_main, "lib");
         await _harness.RunGitAsync(mended, ["config", "user.name", "T"], Token);
@@ -354,7 +354,7 @@ public sealed partial class AgentToolRuntimeTests
 
         foreach (var name in new[] { "lib", "other" })
         {
-            await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", await SubmoduleAsync(elsewhere, name), name], Token);
+            await _harness.AddSubmoduleAsync(_worktree, await SubmoduleAsync(elsewhere, name), name, Token);
         }
 
         Write("b.txt", "two\n");
@@ -474,7 +474,7 @@ public sealed partial class AgentToolRuntimeTests
     {
         using var elsewhere = new TempDirectory();
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
-        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", await SubmoduleAsync(elsewhere, "lib"), "lib"], Token);
+        await _harness.AddSubmoduleAsync(_worktree, await SubmoduleAsync(elsewhere, "lib"), "lib", Token);
         await _harness.CommitAllAsync(_worktree, "the submodule", Token);
         Write("lib/a.txt", "two\n");
         File.Delete(Path.Combine(_worktree, ".gitmodules"));
@@ -998,7 +998,7 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Contains("+beta two", diff.Text, StringComparison.Ordinal);
         Assert.Contains("+beta three", worked.Text, StringComparison.Ordinal);
         Assert.Contains("    second", shown.Text, StringComparison.Ordinal);
-        Assert.Equal($"src/a.cs:1: beta two\n{LeftOut}", grep.Text);
+        Assert.Equal($"src/a.cs\n 1: beta two\n{LeftOut}", grep.Text);
         Assert.Equal(
             (true, $"M\tsrc/a.cs\n{LeftOut}"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "diff"), ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true))));
@@ -1055,7 +1055,7 @@ public sealed partial class AgentToolRuntimeTests
             Assert.EndsWith($"\n{LeftOut}", answer.Text, StringComparison.Ordinal);
         }
 
-        Assert.Equal((true, $"src/a.cs:1: beta two\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"))));
+        Assert.Equal((true, $"src/a.cs\n 1: beta two\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"))));
         Assert.Equal(
             (true, $"M\tsrc/a.cs\n{LeftOut}"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "diff"), ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true))));
@@ -1101,7 +1101,7 @@ public sealed partial class AgentToolRuntimeTests
         const string LeftOut = "[1 file(s) whose names no pattern reads were left out: it is not UTF-8]";
 
         Assert.Equal((true, $"src/a.cs\n{LeftOut}"), Said(await Call(runtime, AgentTools.FindFiles, ("pattern", "*.cs"), ("path", "src"))));
-        Assert.Equal((true, $"src/a.cs:1: beta one\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"))));
+        Assert.Equal((true, $"src/a.cs\n 1: beta one\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"))));
         Assert.Equal((true, $" M src/a.cs\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "status"))));
         Assert.Equal(LeftOut, await ReadHistoryAsync(runtime, "diff", ("names_only", true), ("paths", new[] { "src/caf*.cs" })));
 
@@ -1189,7 +1189,7 @@ public sealed partial class AgentToolRuntimeTests
         var runtime = Open(working: link);
 
         Assert.Equal((true, "1\tbeta"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "file"), ("commit", AtRef("HEAD")), ("path", "src/a.cs"))));
-        Assert.Equal((true, "src/a.cs:1: beta"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"), ("glob", "src/*"))));
+        Assert.Equal((true, "src/a.cs\n 1: beta"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"), ("glob", "src/*"))));
     }
 
     /// <summary>
@@ -1209,9 +1209,9 @@ public sealed partial class AgentToolRuntimeTests
         async Task<(bool, string)> Grep(string pattern, string glob)
             => Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", pattern), ("glob", glob)));
 
-        Assert.Equal((true, "src/a.c:1: beta\nsrc/a.h:1: beta"), await Grep("beta", "*.{c,h}"));
-        Assert.Equal((true, "src/a.c:1: beta\nsrc/a.h:1: beta"), await Grep("beta", "src/*.[ch]"));
-        Assert.Equal((true, "src/a.cs:1: beta"), await Grep("beta", "!*.{c,h}"));
+        Assert.Equal((true, "src/a.c\n 1: beta\nsrc/a.h\n 1: beta"), await Grep("beta", "*.{c,h}"));
+        Assert.Equal((true, "src/a.c\n 1: beta\nsrc/a.h\n 1: beta"), await Grep("beta", "src/*.[ch]"));
+        Assert.Equal((true, "src/a.cs\n 1: beta"), await Grep("beta", "!*.{c,h}"));
         Assert.Equal((true, "no line matches, in 2 file(s) read"), await Grep("zeta", "*.{c,h}"));
         Assert.Equal((true, "no file's path at HEAD matches the glob '*.{ts,tsx}'"), await Grep("beta", "*.{ts,tsx}"));
         Assert.Equal((false, "glob '*.{c,h' holds a '{' no '}' closes: write a choice '{a,b}', or '?' where the character is part of a name"), await Grep("beta", "*.{c,h"));

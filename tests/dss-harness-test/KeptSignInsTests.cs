@@ -236,6 +236,94 @@ public sealed class KeptSignInsTests : IDisposable
     }
 
     /// <summary>
+    /// The Claude Code directory a checkout's own slot names is recorded for the account as it is read, once, and a launch for another checkout hides it, saying whose it is,
+    /// though it opens no file of that slot. The checkout's own launch has it as its own, and so has another that signs in from it too, by a link among the ways; one that is not
+    /// there is not hidden, and is again once it is there.
+    /// </summary>
+    [Fact]
+    public async Task TheLoginOfOneCheckout_IsRecordedAsItIsRead_AndHiddenFromTheOthers()
+    {
+        var first = _temp.Combine("far", "a", "b", "c", "first");
+        var login = Directory.CreateDirectory(_temp.Combine("logins", "one")).FullName;
+        var keys = Path.Combine(Slot(first, "workflows/.env/keys.env"), "keys.env");
+        await File.WriteAllTextAsync(keys, $"CLAUDE_CONFIG_DIR={login}\n", Token);
+        var permissions = FilePermissionsFactory.Create();
+        permissions.ProtectSecret(keys);
+        var record = Path.Combine(State, "logins-m.json");
+
+        Assert.Equal([Path.Combine(Home, ".claude"), login], (await Ground(first, _files)).ClaudeCodeDirectories);
+        var written = await File.ReadAllTextAsync(record, Token);
+        Assert.DoesNotContain(login, Hidden(await Ground(first, _files)));
+        Assert.Equal(written, await File.ReadAllTextAsync(record, Token));
+
+        // The other checkout's launch opens no file of the first's slot.
+        var ground = await Ground(Main, new Unopened(_files, Path.GetDirectoryName(keys)!));
+        Assert.Contains(first, ground.CredentialPlaces.Single(place => place.Path == login).As, StringComparison.Ordinal);
+        Assert.Equal([Path.Combine(Home, ".claude")], ground.ClaudeCodeDirectories);
+
+        var own = await Ground(Main, _files, tool: login);
+        Assert.Contains(login, own.ClaudeCodeDirectories);
+        Assert.DoesNotContain(login, Hidden(own));
+
+        Directory.Delete(login);
+        Assert.DoesNotContain(login, Hidden(await Ground(Main, _files)));
+        Directory.CreateDirectory(login);
+        Assert.Contains(login, Hidden(await Ground(Main, _files)));
+
+        Task<HiddenGround> Ground(string main, IFileSystem files, string? tool = null)
+        {
+            var platform = new HomedPlatform(Home);
+            string? Environment(string name) => name == "CLAUDE_CONFIG_DIR" ? tool : Variable(name);
+
+            return new HiddenGroundReader(
+                files,
+                platform,
+                new Core.Secrets.AgentKeyStore(files, permissions, platform),
+                Environment,
+                signIns: new KeptSignIns(files, platform, Environment),
+                logins: new KeptLogins(files, platform, () => record)).OwnOfAsync(new HarnessConfig(), main, Token);
+        }
+
+        static IEnumerable<string> Hidden(HiddenGround ground) => ground.CredentialPlaces.Select(place => place.Path);
+    }
+
+    /// <summary>
+    /// A directory a checkout's slot named once is let go as the refusal says: once the slot names another, which that checkout's next start records, and no login is left in the
+    /// old one, a launch whose tree lies in it is hidden from nothing there. Until then it is hidden, told as one that holds a login still.
+    /// </summary>
+    [Fact]
+    public async Task ALoginFolderNoLongerNamed_IsHiddenWhileALoginIsLeftInIt_AndThenLetGo()
+    {
+        var first = _temp.Combine("far", "a", "b", "c", "first");
+        var old = Directory.CreateDirectory(_temp.Combine("code")).FullName;
+        var login = Path.Combine(old, KeptLogins.Files[0]);
+        await File.WriteAllTextAsync(login, "made up", Token);
+        var next = Directory.CreateDirectory(_temp.Combine("logins", "next")).FullName;
+        var keys = Path.Combine(Slot(first, "workflows/.env/keys.env"), "keys.env");
+        var record = Path.Combine(State, "logins-m.json");
+        var logins = new KeptLogins(_files, new HomedPlatform(Home), () => record);
+
+        logins.Note(old, first);
+        Assert.Equal($"the Claude Code directory '{first}' signs in from", (await PlaceAsync())?.As);
+
+        logins.Note(next, first);
+        Assert.Equal($"a Claude Code directory '{first}' signed in from, whose login is still there", (await PlaceAsync())?.As);
+
+        File.Delete(login);
+        Assert.Null(await PlaceAsync());
+
+        // Named again, it is the one the checkout signs in from, with or without a login yet; and with the checkout gone it is none.
+        logins.Note(old, first);
+        Assert.Equal($"the Claude Code directory '{first}' signs in from", (await PlaceAsync())?.As);
+        Assert.Equal(2, System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(record, Token))!.AsArray().Count);
+        Directory.Delete(Path.Combine(first, HarnessLayout.DirectoryName), recursive: true);
+        Assert.Null(await PlaceAsync());
+        Assert.False(File.Exists(keys));
+
+        async Task<HiddenPlace?> PlaceAsync() => (await new KeptSignIns(_files, new HomedPlatform(Home), Variable).OfAsync(Main, Token)).SingleOrDefault(place => place.Path == old);
+    }
+
+    /// <summary>
     /// A folder beside the checkout that this user may not look into, and one whose <c>.harness-config</c> they may not, hold nothing the work reaches, for the work is the same
     /// user: nothing of either is hidden, the checkout beside them is found, and a leg's work starts. A slot that is there and cannot be listed is hidden.
     /// </summary>
@@ -300,11 +388,12 @@ public sealed class KeptSignInsTests : IDisposable
         Assert.Contains($"'{slot}'", legs.Refusal("leg 'a'"), StringComparison.Ordinal);
     }
 
-    /// <summary>A slot of any checkout is told by its path alone, in any letter case; what stands beside one is none.</summary>
+    /// <summary>A slot of any checkout is told by its path alone, in any spelling a file system takes for it; what stands beside one is none.</summary>
     [Theory]
     [InlineData("/far/a/.harness-config/sshItems", true)]
     [InlineData("/far/a/.harness-config/sshItems/x/.key", true)]
     [InlineData("/far/a/.HARNESS-CONFIG/RUNNER/.SECRETS/t.env", true)]
+    [InlineData("/far/a/.harne\u017f\u017f-config/sshItems/x/.env", true)]
     [InlineData("/far/a/.harness-config/sshItemsOf/x", false)]
     [InlineData("/far/a/.harness-config/config.json", false)]
     public void ASlotIsToldByItsPath(string path, bool slot) => Assert.Equal(slot, HarnessLayout.InASecretSlot(path));
@@ -353,6 +442,13 @@ public sealed class KeptSignInsTests : IDisposable
         }
 
         private bool Of(string path) => folders.Any(folder => PathContainment.IsInsideOrSame(folder, path, PathCase.Compared));
+    }
+
+    /// <summary>The machine's files, where no file in one folder may be opened: a test that does fails.</summary>
+    private sealed class Unopened(IFileSystem inner, string folder) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+            => PathContainment.IsInsideOrSame(folder, path, PathCase.Compared) ? throw new InvalidOperationException($"'{path}' was opened.") : base.OpenRead(path);
     }
 
     /// <summary>The machine's files, where nothing at or below one folder can be told.</summary>

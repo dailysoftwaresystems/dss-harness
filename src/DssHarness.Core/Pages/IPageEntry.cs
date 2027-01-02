@@ -25,6 +25,12 @@ public interface IPageEntry
     /// <summary>What a page that ends inside the entry's block says goes on; null where the entry is of no block.</summary>
     string? BlockName { get; }
 
+    /// <summary>
+    /// Whether the entry, where it heads a block, is said again on each page that begins inside the block: a result's own entry, which counts, always; one that counts nothing where what follows it
+    /// says nothing without it, as the lines listed under a file's name.
+    /// </summary>
+    bool SaidAgain => Counts > 0;
+
     /// <summary>What is wrong with the entry; <see langword="null"/> where nothing is: by default the rules every entry keeps (<see cref="ProblemOf"/>).</summary>
     string? Problem() => ProblemOf(this);
 

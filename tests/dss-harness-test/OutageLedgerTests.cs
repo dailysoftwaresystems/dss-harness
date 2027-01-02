@@ -46,6 +46,32 @@ public sealed class OutageLedgerTests
     }
 
     /// <summary>
+    /// A leg whose host had begun a run of it, and never handed its line back, says on its own line which command asks that host
+    /// how far the run there had come; one no host began, and one that has its line, say nothing of it. Red where what the lost
+    /// host still holds is left for the reader to look for.
+    /// </summary>
+    [Fact]
+    public void ALineMadeForALostHost_NamesTheCommandThatAsksItHowFarItHadCome()
+    {
+        var ledger = new LegLedger(new HarnessFactory().Output, "test");
+        var run = RunId.New();
+
+        ledger.BegunThere("arm", run);
+        ledger.BegunThere("done", run);
+        ledger.Record(new LegEntry { Leg = "arm", Verdict = LegVerdict.SkippedUnavailable, Detail = "ssh pi: the host was lost 4 times." });
+        ledger.Record(new LegEntry { Leg = "done", Verdict = LegVerdict.Passed, Detail = "12 tests passed", HostRunId = RunId.New() });
+        ledger.Record(new LegEntry { Leg = "never", Verdict = LegVerdict.SkippedUnavailable, Detail = "ssh pi did not answer" });
+
+        Assert.Equal(
+            [
+                $"ssh pi: the host was lost 4 times; how far its run there had come, 'dssharness read-run-state {run.Value} --hosts' tells once the host answers",
+                "12 tests passed",
+                "ssh pi did not answer",
+            ],
+            ledger.Entries.Select(entry => entry.Detail));
+    }
+
+    /// <summary>
     /// Each try is kept in its leg's records as it is made - on the disk before the next is made, one line to a try, in the
     /// shape the ledger's data gives it - and where it is kept goes on the leg's line and among the records the run tells
     /// of, a leg stopped with no line among them, in the order the first of each was kept.

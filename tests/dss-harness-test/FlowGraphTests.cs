@@ -42,7 +42,7 @@ public sealed class FlowGraphTests
             => pipelines.SelectMany(pipeline => reviewers.Select(reviewer => $"{pipeline}.fix.review.{reviewer} > {pipeline}.fix.route"));
 
         Assert.Equal(["implementation", "shard-tests"], WorkflowTemplates.ShippedWorkflows);
-        Assert.Equal(Each("recover.remedies", "rounds.items", "shard-ways.ways.items"), HeldIn(WorkflowTemplates.ShippedDefinition("implementation")));
+        Assert.Equal(Each("recover.remedies", "recover.small-mends", "rounds.items", "shard-ways.ways.items", "small.make"), HeldIn(WorkflowTemplates.ShippedDefinition("implementation")));
         Assert.Equal(Each("split.ways.items"), HeldIn(WorkflowTemplates.ShippedDefinition("shard-tests")));
 
         const string Shown = "held to what it was shown as it started, the same record its prompt is filled with";

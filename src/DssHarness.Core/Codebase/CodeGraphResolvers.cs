@@ -136,6 +136,14 @@ public interface ICodeGraphResolver
     Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether it keeps nothing of <paramref name="tree"/>'s own, an agent's, which is bound as the tree it was made from is, file for file
+    /// (<see cref="CodeGraphTree.MadeFrom"/>, <see cref="CodeGraphJudgement.LentWhole"/>): a version of it is bound once the tree itself is, by a bind told of no other tree.
+    /// </summary>
+    /// <param name="tree">The tree.</param>
+    /// <param name="cancellationToken">Stops its toolchain.</param>
+    Task<bool> LentAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+    /// <summary>
     /// The build units each file of <paramref name="tree"/> is compiled into, by its path from the root - what its binding
     /// names a file's declarations under (C# names them assemblies) - as its last bind left the tree: what a comparison reads
     /// a side of a change under (<see cref="CodeFileInput.Units"/>), so the declarations it tells are named as the graph names
@@ -387,6 +395,14 @@ public interface ICodeGraphResolverRegistration
     /// <param name="store">Reads and writes what it keeps of a project.</param>
     /// <param name="system">The system this machine is, which its toolchain runs on, as the platform seam says it.</param>
     ICodeGraphResolver Make(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system);
+
+    /// <summary>Its resolver, given besides what lets its heavy work run: <see cref="Make(IProcessRunner, IFileSystem, OrchestrationStore, PlatformId)"/>'s where it has none.</summary>
+    /// <param name="runner">Starts its toolchain.</param>
+    /// <param name="fileSystem">Reads the trees' files and the toolchain's.</param>
+    /// <param name="store">Reads and writes what it keeps of a project.</param>
+    /// <param name="system">The system this machine is.</param>
+    /// <param name="heavy">Lets its heavy work run.</param>
+    ICodeGraphResolver Make(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, CodeGraphHeavyWork heavy) => Make(runner, fileSystem, store, system);
 }
 
 /// <summary>
@@ -414,6 +430,18 @@ public class CodeGraphJudgement(IReadOnlyList<string> projects)
     /// no project read again for it.
     /// </summary>
     public bool KeptOfAnother { get; init; }
+
+    /// <summary>
+    /// Whether the tree, an agent's, is bound as the tree it was made from is (<see cref="CodeGraphTree.MadeFrom"/>): the same files, and all that
+    /// tree's builds read beside them the same here too, so each file keeps the binding it holds, its toolchain asked nothing.
+    /// </summary>
+    public bool LentWhole { get; init; }
+
+    /// <summary>
+    /// What kept the tree, an agent's whose files are all the main checkout's, from being lent that one's binding (<see cref="LentWhole"/>), so it is
+    /// asked and bound itself; null where it was lent it, and where its files are not all that one's. The sync's line says it (<see cref="CodeGraphSyncLine.NotLent"/>).
+    /// </summary>
+    public string? NotLent { get; internal set; }
 
     /// <summary>
     /// Why it judged the tree whole though it was told its change (<see cref="CodeGraphTree.Changed"/>), where it did - what it
@@ -1203,6 +1231,13 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             // Judged once a sync: what the judgement whether it moved read, where the sync asked it of this tree, is taken here,
             // so the projects prepared are those it binds again, read once.
             var judged = await preparation.TakeAsync(resolver, tree, cancellationToken).ConfigureAwait(false);
+
+            // Every file holds its binding already, of the tree it was made from.
+            if (judged.LentWhole)
+            {
+                return new(answer, null);
+            }
+
             var prepared = await PreparedAsync(resolver, tree, judged.Projects, preparation, cancellationToken).ConfigureAwait(false);
 
             answer = await resolver.BindAsync(new CodeGraphResolveRequest(tree, held, prepared, judged)
@@ -1760,6 +1795,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// <param name="fileSystem">Reads the trees' files and the toolchains'.</param>
     /// <param name="store">Reads and writes what each resolver keeps of a project.</param>
     /// <param name="system">The system this machine is, which each toolchain runs on, as the platform seam says it.</param>
-    public static CodeGraphResolvers OfThisBuild(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system)
-        => new([.. Registered.Select(registered => registered.Make(runner, fileSystem, store, system))], runner);
+    /// <param name="heavy">Lets what is heavy of their work run; null where nothing admits it.</param>
+    public static CodeGraphResolvers OfThisBuild(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, CodeGraphHeavyWork? heavy = null)
+        => new([.. Registered.Select(registered => registered.Make(runner, fileSystem, store, system, heavy ?? CodeGraphHeavyWork.Unheld))], runner);
 }

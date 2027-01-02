@@ -173,9 +173,9 @@ public sealed partial class FlowCoordinator
     private static string? GivenWithAPlan(FlowQuestion asked)
         => asked.Given.LastOrDefault(given => given.Answer == FlowQuestions.Plan)?.Text is { Length: > 0 } given ? given : null;
 
-    /// <summary>Why <paramref name="plan"/>'s answer is no plan a person can be given; null where it is one.</summary>
-    private static string? PlanRefusal(FlowInstance plan)
-        => WorkflowStep.PlanMembers.FirstOrDefault(member => TextOf(plan.Output?[member]) is not { } said || !said.Any(char.IsLetterOrDigit)) is { } empty
+    /// <summary>Why <paramref name="answer"/>, of a step that makes a plan, is no plan a person can be given; null where it is one.</summary>
+    private static string? PlanRefusal(JsonNode? answer)
+        => WorkflowStep.PlanMembers.FirstOrDefault(member => TextOf(answer?[member]) is not { } said || !said.Any(char.IsLetterOrDigit)) is { } empty
             ? $"its answer is no plan: its {empty} says nothing"
             : null;
 

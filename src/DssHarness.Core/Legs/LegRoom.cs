@@ -355,6 +355,28 @@ public static class LegRoom
         return most;
     }
 
+    /// <summary>
+    /// Whether <paramref name="host"/> holds no build of <paramref name="leg"/>'s variant, so a build there makes everything:
+    /// false where it holds one, and where it was not asked, the command building nothing of the leg's.
+    /// </summary>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="leg">The leg.</param>
+    /// <param name="host">The host, as it was measured.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    /// <param name="workload">What the command has each leg do.</param>
+    /// <param name="trees">The trees of the repository each host holds, as <see cref="Questions"/> was given them.</param>
+    /// <param name="local">Where this run's own legs work, as the command asked.</param>
+    internal static bool BuildsFromNothing(
+        HarnessContext context,
+        SelectedLeg leg,
+        HostReport host,
+        StringComparison comparison,
+        LegWorkload workload,
+        IReadOnlyDictionary<HostId, RepositoryTreesFound> trees,
+        LocalTrees local)
+        => Paths(context, leg.Leg, host.Host, here: null, comparison, workload.On(leg.Leg.Os).AdmitsEachUnit, trees, local, workload.CopyOnHosts) is { } paths
+            && Answered(host, paths.Fills) is { Exists: false };
+
     /// <summary>What <paramref name="host"/> answered about the build directory at <paramref name="path"/>, as it was asked.</summary>
     private static ReportedBuildRoom? Answered(HostReport host, string path)
         => host.Builds.FirstOrDefault(build => string.Equals(build.Path, path, StringComparison.Ordinal));

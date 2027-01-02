@@ -37,11 +37,13 @@ public static class SideTaskPolicy
     /// tells of none. Asked at each write, so a run that starts while the chat is open is told of from its first step,
     /// and one that ends no more.
     /// </param>
+    /// <param name="editable">The checkouts in the main tree the agent edits too: the submodules it records, and those the person named (<see cref="AgentPersonsTree.Editable"/>).</param>
     public static AgentPolicyGround Ground(
         HarnessLayout layout,
         HarnessConfig config,
         Isolation.HiddenGround hidden,
-        Func<string?>? liveRun = null)
+        Func<string?>? liveRun = null,
+        IReadOnlyList<string>? editable = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(config);
@@ -68,6 +70,7 @@ public static class SideTaskPolicy
             SideTask: true)
         {
             LiveRun = liveRun,
+            PersonsTree = new AgentPersonsTree(tree, editable ?? []),
             Child = AgentChildSettings.Of(config.AgentPolicy),
         };
     }

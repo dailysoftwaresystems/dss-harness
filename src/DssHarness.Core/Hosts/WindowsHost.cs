@@ -18,6 +18,38 @@ public interface IWindowsHost
     /// </summary>
     /// <param name="cancellationToken">Stops the ask.</param>
     Task<WindowsHostTold> TellAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// When that machine started, and which of its drives are its own disks: asked by a program of its own, for only a record a power cut
+    /// left as zeros needs it, and once for this process, whatever it answered. A clock set after that changes nothing for this process: a record
+    /// is left as zeros only where its system started after it was written, and so before this process. Windows itself is asked so too, for one rule tells it on both.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the ask.</param>
+    Task<WindowsStartTold> StartAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>When the Windows machine this system is, or a WSL distribution runs on, started, or why that is not told.</summary>
+/// <param name="NoneBeforeUtc">
+/// An instant no file written since that machine started can carry an earlier date than, in it or in the distribution; <see langword="null"/>
+/// where it is not told. So a file dated before it was written before the start.
+/// </param>
+/// <param name="FixedDrives">The letters of the drives that are disks of that machine's own, never a share mapped there: <c>CD</c>.</param>
+/// <param name="Why">Why the start is not told; <see langword="null"/> where it is.</param>
+/// <remarks>
+/// Windows writes down its clock as it starts, and each time that clock is set. Let that first date be X, and B all that the clock was
+/// set back since. A file written a while t after the start is dated by a clock that then showed at least X + t - B: setting it forward only
+/// adds to it. A distribution's clock starts at Windows' own after that start, and then falls behind it by no more than the time it stood
+/// still - a sleep of the machine - which is at most t. So neither dates a file before X - B, which is what is told. Every error of a
+/// clock then errs to a file read as written since the start, never the other way: but where the distribution's own clock is set back inside it, by hand or
+/// by a time service of its own - Windows' clock a day ahead, and the distribution's set right -, which nothing Windows writes down tells. How long Windows
+/// has run, held against the clock now, is taken where it says an earlier start. A start by fast start-up or from hibernation takes the
+/// kernel up from the disk with what ran, and is none: Windows writes each down with its kind.
+/// </remarks>
+public sealed record WindowsStartTold(DateTime? NoneBeforeUtc, string FixedDrives, string? Why)
+{
+    /// <summary>One that tells nothing, for <paramref name="why"/>.</summary>
+    /// <param name="why">Why.</param>
+    internal static WindowsStartTold Not(string why) => new(null, string.Empty, why);
 }
 
 /// <summary>What the Windows machine a WSL distribution runs on told of itself, or why it told nothing.</summary>
@@ -93,7 +125,8 @@ public sealed class ToldLetters(IReadOnlyDictionary<string, string> devices, IRe
 /// are untold, with why.
 /// </remarks>
 /// <param name="processRunner">Starts the program.</param>
-public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
+/// <param name="clock">This system's clock, read as the machine's start is asked; the system's where null.</param>
+public sealed class WindowsHost(IProcessRunner processRunner, TimeProvider? clock = null) : IWindowsHost
 {
     /// <summary>The program asked, as the distribution's <c>PATH</c> finds it.</summary>
     public const string Program = "powershell.exe";
@@ -125,16 +158,62 @@ public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
         catch { 'unlettered=' + (Told $_.Exception.Message) }
         """;
 
+    /// <summary>
+    /// What the program is asked of the machine's start (<see cref="WindowsStartTold"/>), answered as <see cref="Script"/> is: how long it has run, in
+    /// milliseconds; its fixed drives; and from its System log, which every user may read, the date it last started at with a kernel of its own (a boot of type 0) and by how much its clock was set back since, each in ticks.
+    /// The log is read by its events' ids and their typed values, never by their text, which is in the person's language. An entry goes from it only with every one before
+    /// it - as it is filled, or cleared - so where the start's stands, every step since does; but in a log kept as it is once full (<c>Retain</c>), or
+    /// turned off, which then may lack those. That, and a log without the start's, is answered by a word (<c>lost</c>).
+    /// </summary>
+    internal const string StartScript = """
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        function Told([object] $value) { if ($null -eq $value) { '' } else { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string] $value)) } }
+        try {
+            $kernel = Add-Type -PassThru -Namespace DssHarness -Name Start -MemberDefinition '[DllImport("kernel32.dll", ExactSpelling = true)] public static extern ulong GetTickCount64(); [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] public static extern uint GetDriveTypeW(string root);'
+            $fixed = foreach ($letter in [char[]] (65..90)) { if ($kernel::GetDriveTypeW("${letter}:\") -eq 3) { $letter } }
+            $log = Get-WinEvent -ListLog System
+            if (-not $log.IsEnabled -or [string] $log.LogMode -eq 'Retain') { 'lost=' + (Told 'steps'); return }
+            try { $start = Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27] and EventData[Data[@Name='BootType']=0]]" -MaxEvents 1 }
+            catch { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { 'lost=' + (Told 'start'); return }; throw }
+            $back = [long] 0
+            try {
+                foreach ($set in Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=1 and EventRecordID>$($start.RecordId)]]") {
+                    $back += [Math]::Max([long] 0, ([datetime] $set.Properties[1].Value).ToUniversalTime().Ticks - ([datetime] $set.Properties[0].Value).ToUniversalTime().Ticks)
+                }
+            }
+            catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
+            'fixed=' + (Told (-join $fixed))
+            'started=' + (Told ([datetime] $start.TimeCreated).ToUniversalTime().Ticks)
+            'back=' + (Told $back)
+            'up=' + (Told $kernel::GetTickCount64())
+        }
+        catch { 'untold=' + (Told $_.Exception.Message) }
+        """;
+
+    /// <summary>Who answers a distribution of itself, as a line begins.</summary>
+    private const string InteropAsked = $"{Program}, asked through WSL's interop,";
+
+    /// <summary>What is said where the machine's log no longer holds its start.</summary>
+    internal const string LostStart = ": its System log no longer holds the entry of that start";
+
+    /// <summary>What is said where the machine's log may lack a step of its clock since its start.</summary>
+    internal const string LostSteps = ": its System log is turned off, or keeps nothing new once it is full, so a clock set since that start may not stand in it";
+
+    /// <summary>Who answers when Windows started, a distribution or Windows itself.</summary>
+    private const string StartAsked = $"{Program}, asked when Windows started,";
+
     private readonly IProcessRunner _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     /// <summary>Lets one ask be made at a time, so those asking at once are told by one.</summary>
     private readonly SemaphoreSlim _asking = new(1, 1);
 
     private WindowsHostTold? _told;
+    private WindowsStartTold? _start;
 
     /// <summary>The arguments the program is started with: no profile, no prompt, and the script encoded as PowerShell takes one.</summary>
-    public static IReadOnlyList<string> Arguments { get; } =
-        ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Script))];
+    public static IReadOnlyList<string> Arguments { get; } = ArgumentsOf(Script);
 
     /// <inheritdoc />
     public async Task<WindowsHostTold> TellAsync(CancellationToken cancellationToken)
@@ -148,7 +227,7 @@ public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
 
         try
         {
-            return _told ??= await AskedAsync(cancellationToken).ConfigureAwait(false);
+            return _told ??= await AskedAsync(Arguments, Read, Untold, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -156,25 +235,55 @@ public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
         }
     }
 
-    /// <summary>What the program, started now, tells.</summary>
-    private async Task<WindowsHostTold> AskedAsync(CancellationToken cancellationToken)
+    /// <inheritdoc />
+    public async Task<WindowsStartTold> StartAsync(CancellationToken cancellationToken)
+    {
+        if (_start is { } told)
+        {
+            return told;
+        }
+
+        await _asking.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (_start is { } answered)
+            {
+                return answered;
+            }
+
+            // Read before the ask, never after it: the start then reads as earlier than it was, never as later.
+            var asked = _clock.GetUtcNow().UtcDateTime;
+            return _start = await AskedAsync(ArgumentsOf(StartScript), output => ReadStart(output, asked), WindowsStartTold.Not, cancellationToken, StartAsked).ConfigureAwait(false);
+        }
+        finally
+        {
+            _asking.Release();
+        }
+    }
+
+    private static IReadOnlyList<string> ArgumentsOf(string script)
+        => ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))];
+
+    /// <summary>What the program, started now, tells, as <paramref name="read"/> reads it; or why it tells nothing.</summary>
+    private async Task<T> AskedAsync<T>(IReadOnlyList<string> arguments, Func<string, T> read, Func<string, T> untold, CancellationToken cancellationToken, string asked = InteropAsked)
     {
         ProcessResult result;
 
         try
         {
             result = await _processRunner
-                .RunAsync(new ProcessRequest { FileName = Program, Arguments = Arguments }, cancellationToken)
+                .RunAsync(new ProcessRequest { FileName = Program, Arguments = arguments }, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ProgramStartException ex)
         {
-            return Untold($"WSL's interop could not start {Program}: {ex.Message.TrimEnd().TrimEnd('.')}");
+            return untold($"{(asked == InteropAsked ? "WSL's interop could not start" : "it could not start")} {Program}: {ex.Message.TrimEnd().TrimEnd('.')}");
         }
 
         return result.ExitCode == 0 && !result.TimedOut
-            ? Read(result.StandardOutput)
-            : Untold($"{Program}, asked through WSL's interop, {HostProbes.Failure("told nothing", result)}");
+            ? read(result.StandardOutput)
+            : untold($"{asked} {HostProbes.Failure("told nothing", result)}");
     }
 
     /// <summary>
@@ -183,6 +292,70 @@ public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
     /// </summary>
     /// <param name="output">What the program wrote, its lines ended as Windows ends them or not.</param>
     internal static WindowsHostTold Read(string output)
+    {
+        var (values, unread) = Values(output);
+
+        if (unread is not null)
+        {
+            return Untold(unread);
+        }
+
+        var machine = values.GetValueOrDefault("machine")?.Trim() is { Length: > 0 } id ? id : null;
+        var (directory, why) = UserState.OnWindows(values.GetValueOrDefault("given"), values.GetValueOrDefault("local"), values.GetValueOrDefault("folder"));
+
+        return new WindowsHostTold(
+            machine,
+            directory,
+            machine is null
+                ? $"{Program}, asked through WSL's interop, told no MachineGuid of the Windows machine"
+                : why is null ? null : $"{Program}, asked through WSL's interop, says {why}")
+        {
+            Profile = values.GetValueOrDefault("profile") is { Length: > 0 } profile ? profile : null,
+            RoamingApplicationData = values.GetValueOrDefault("roaming") is { Length: > 0 } roaming ? roaming : null,
+            Letters = Linked(values.GetValueOrDefault("letters")),
+            LettersWhy = string.IsNullOrEmpty(values.GetValueOrDefault("letters"))
+                ? $"{Program}, asked through WSL's interop, told nothing of what the drive letters of the Windows machine stand for"
+                    + (values.GetValueOrDefault("unlettered")?.Trim().TrimEnd('.') is { Length: > 0 } unlettered ? $": {unlettered}" : string.Empty)
+                : null,
+        };
+    }
+
+    /// <summary>
+    /// When the machine started, as the program's answer <paramref name="output"/> to <see cref="StartScript"/> tells it, asked at <paramref name="askedUtc"/>:
+    /// the date it wrote down as it started, or that worked out from how long it has run where that is earlier, less what its clock was set back since.
+    /// </summary>
+    /// <param name="output">What the program wrote.</param>
+    /// <param name="askedUtc">This system's clock as it was asked.</param>
+    internal static WindowsStartTold ReadStart(string output, DateTime askedUtc)
+    {
+        var (values, unread) = Values(output, StartAsked);
+
+        if (unread is not null)
+        {
+            return WindowsStartTold.Not(unread);
+        }
+
+        if (Number("started") is not { } started || Number("back") is not { } back || Number("up") is not { } up
+            || started > DateTime.MaxValue.Ticks || up > askedUtc.Ticks / TimeSpan.TicksPerMillisecond
+            || Math.Min(started, askedUtc.Ticks - (up * TimeSpan.TicksPerMillisecond)) - back is not (> 0 and var none))
+        {
+            return WindowsStartTold.Not($"{StartAsked} did not tell it"
+                + (values.GetValueOrDefault("lost") switch
+                {
+                    "start" => LostStart,
+                    "steps" => LostSteps,
+                    _ => values.GetValueOrDefault("untold")?.Trim().TrimEnd('.') is { Length: > 0 } untold ? $": {untold}" : string.Empty,
+                }));
+        }
+
+        return new WindowsStartTold(new DateTime(none, DateTimeKind.Utc), values.GetValueOrDefault("fixed") ?? string.Empty, null);
+
+        long? Number(string name)
+            => long.TryParse(values.GetValueOrDefault(name), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : null;
+    }
+
+    /// <summary>Each value the program's answer <paramref name="output"/> tells, by its name; or the line that holds none this build reads.</summary>
+    private static (Dictionary<string, string> Values, string? Unread) Values(string output, string asked = InteropAsked)
     {
         ArgumentNullException.ThrowIfNull(output);
 
@@ -204,28 +377,11 @@ public sealed class WindowsHost(IProcessRunner processRunner) : IWindowsHost
             }
             catch (FormatException)
             {
-                return Untold($"{Program}, asked through WSL's interop, answered '{text}', which holds no value this build reads");
+                return (values, $"{asked} answered '{text}', which holds no value this build reads");
             }
         }
 
-        var machine = values.GetValueOrDefault("machine")?.Trim() is { Length: > 0 } id ? id : null;
-        var (directory, why) = UserState.OnWindows(values.GetValueOrDefault("given"), values.GetValueOrDefault("local"), values.GetValueOrDefault("folder"));
-
-        return new WindowsHostTold(
-            machine,
-            directory,
-            machine is null
-                ? $"{Program}, asked through WSL's interop, told no MachineGuid of the Windows machine"
-                : why is null ? null : $"{Program}, asked through WSL's interop, says {why}")
-        {
-            Profile = values.GetValueOrDefault("profile") is { Length: > 0 } profile ? profile : null,
-            RoamingApplicationData = values.GetValueOrDefault("roaming") is { Length: > 0 } roaming ? roaming : null,
-            Letters = Linked(values.GetValueOrDefault("letters")),
-            LettersWhy = string.IsNullOrEmpty(values.GetValueOrDefault("letters"))
-                ? $"{Program}, asked through WSL's interop, told nothing of what the drive letters of the Windows machine stand for"
-                    + (values.GetValueOrDefault("unlettered")?.Trim().TrimEnd('.') is { Length: > 0 } unlettered ? $": {unlettered}" : string.Empty)
-                : null,
-        };
+        return (values, null);
     }
 
     /// <summary>

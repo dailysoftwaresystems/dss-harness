@@ -214,12 +214,12 @@ public sealed partial class AgentToolRuntimeTests
 
     /// <summary>
     /// A call that reads several files reads what the builds say of their character set once, however many they are: a search, which reads each again for the declarations its hits stand in, and the graph's answers that give the lines
-    /// of several files, their bodies and the lines that name a node.
+    /// of several files, their bodies and the uses of a name, each with its line.
     /// </summary>
     [Theory]
     [InlineData("search", "needle \u00e9")]
     [InlineData("{\"op\":\"body\",\"symbols\":[\"a\",\"b\",\"c\"]}", "return two();")]
-    [InlineData("{\"op\":\"related\",\"symbol\":\"two\",\"relation\":\"callers\",\"path\":\"src\"}", "return two();")]
+    [InlineData("{\"op\":\"uses\",\"symbols\":[\"two\"],\"path\":\"src\"}", "return two();")]
     public async Task ACallThatReadsSeveralFiles_AsksTheBuildsOfTheirCharacterSetOnce(string call, string holds)
     {
         using var tree = await new ClangResolverTests().CharsetTreeAsync([0xE9], "CP1252");
@@ -267,8 +267,8 @@ public sealed partial class AgentToolRuntimeTests
         foreach (var search in new[] { await Call(runtime, AgentTools.SearchFiles, ("pattern", "needle"), ("path", "src")), await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "needle"), ("path", "src")) })
         {
             Assert.True(search.Ok, search.Text);
-            Assert.Contains("src/long.c:1: // needle", search.Text, StringComparison.Ordinal);
-            Assert.Contains("src/plain.c:1: // needle", search.Text, StringComparison.Ordinal);
+            Assert.Contains("src/long.c\n 1: // needle", search.Text, StringComparison.Ordinal);
+            Assert.Contains("src/plain.c\n 1: // needle", search.Text, StringComparison.Ordinal);
             Assert.Contains("[1 file(s) passed over: binary, or no text this tool reads]", search.Text, StringComparison.Ordinal);
             Assert.Matches($"it stopped reading as text after its first hits, which are given: .+; {System.Text.RegularExpressions.Regex.Escape(why)}", search.Text);
         }

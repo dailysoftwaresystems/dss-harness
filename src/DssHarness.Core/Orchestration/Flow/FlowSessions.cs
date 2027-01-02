@@ -97,8 +97,34 @@ public sealed record FlowRunMade(OrchestratorLayout Run, FlowRunContext Context,
 /// <param name="git">Reads what the main tree holds otherwise than its HEAD, which says whether a run's folds are committed.</param>
 /// <param name="platform">The platform, whose spellings of a path a run's own file input is refused as an agent's read is (<see cref="FlowInputs.OpenFiles"/>).</param>
 /// <param name="clock">When the run's record, its first status and its owner are written.</param>
-public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSystem, IProcessIdentity identity, IGitClient git, IHostPlatform platform, TimeProvider? clock = null)
+/// <param name="ownBuilds">Told each run a session takes, so a build of one's own it runs by on hosts stays there while the run may be taken up; nothing is where left out.</param>
+public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSystem, IProcessIdentity identity, IGitClient git, IHostPlatform platform, TimeProvider? clock = null, Hosts.OwnBuildUses? ownBuilds = null)
 {
+    /// <summary>
+    /// Whether the run kept in <paramref name="directory"/> may still be taken up: one that is there and not done - paused, stopped, failed, or left by an engine that ended - and
+    /// one whose state does not read, which is not told.
+    /// </summary>
+    /// <param name="store">Reads the run's state.</param>
+    /// <param name="fileSystem">Looks for its record.</param>
+    /// <param name="directory">The run's directory.</param>
+    internal static bool GoesOn(OrchestrationStore store, IFileSystem fileSystem, string directory)
+    {
+        var run = new OrchestratorLayout(Path.GetFileName(directory), directory);
+        var goesOn = false;
+        Exception? unread = null;
+
+        try
+        {
+            goesOn = store.ReadFlowState(run) is { } state ? state.Status != nameof(FlowRunStatus.Done) : fileSystem.IsFileOrUnlooked(run.RecordFile);
+        }
+        catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
+        {
+            unread = ex;
+        }
+
+        return goesOn || unread is not null;
+    }
+
     private readonly OrchestrationStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
     private readonly IProcessIdentity _identity = identity ?? throw new ArgumentNullException(nameof(identity));
@@ -283,6 +309,7 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
 
                 // Claimed before the section is left: a run made here is never, for a moment, a run nobody owns. An owner that
                 // cannot be written is the start's own failure, never a claim refused of a run that stands (ProcessOwner.NotWritten).
+                ownBuilds?.Took(run.Directory);
                 var claimed = new FlowRunOwner(_store, _identity, _clock).Claim(run, unwritten: failed => NotWritten($"the owner of run '{name}'", run.OwnerFile, failed));
 
                 return new FlowRunMade(run, context, claimed.Owner);
@@ -487,6 +514,9 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
 
             RefuseAnotherUnfinished(layout, run.Name, differing);
 
+            // Before the claim, which nothing after it undoes: a run refused below may be taken up all the same.
+            ownBuilds?.Took(run.Directory);
+
             return new FlowRunOwner(_store, _identity, _clock).Claim(run, taking: () =>
             {
                 if (sweep().Refusal($"run '{run.Name}' was not taken", "a session of the run inside it would be ended with it by the next command run from outside", command) is { } holding)
@@ -525,6 +555,41 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
         }
 
         return (given, stands);
+    }
+
+    /// <summary>
+    /// What a start of a run would be refused by here, asked before one: another unfinished run, and a name given that is
+    /// taken - by the very tests <see cref="CreateAsync"/> makes inside the repository's section, which stay its last word, for
+    /// another start may come between. Nothing is claimed, swept or written.
+    /// </summary>
+    /// <param name="layout">The repository.</param>
+    /// <param name="wantedName">The name the run is to have; null for the next r&lt;N&gt;.</param>
+    /// <param name="cancellationToken">Stops the read of the main tree.</param>
+    /// <returns>The name the run would have, and each refusal met.</returns>
+    internal async Task<(string Name, IReadOnlyList<HarnessException> Refusals)> LookAsync(HarnessLayout layout, string? wantedName, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+
+        var differing = await DifferingAsync(layout, leavingOut: null, cancellationToken).ConfigureAwait(false);
+        var refusals = new List<HarnessException>();
+        var name = wantedName;
+
+        Weighed(() => RefuseAnotherUnfinished(layout, leavingOut: null, differing));
+        Weighed(() => name = wantedName is { } given ? New(layout, given).Name : NextName(layout));
+
+        return (name ?? "r1", refusals);
+
+        void Weighed(Action test)
+        {
+            try
+            {
+                test();
+            }
+            catch (HarnessException refused) when (KnownCauses.Answerable(refused))
+            {
+                refusals.Add(refused);
+            }
+        }
     }
 
     /// <summary>
@@ -674,104 +739,125 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
     }
 }
 
+/// <summary>A tree a run works in, as its paths are held to this machine's limit.</summary>
+/// <param name="Result">Whether the longest path in it stays within the limit, with what it needs and what it may have.</param>
+/// <param name="Tree">The tree.</param>
+/// <param name="What">What of the run is reckoned in it, as a refusal says it after a dash.</param>
+/// <param name="Counted">What the longest path's build was counted by; null where the longest is a file the tree holds, or no build is.</param>
+public sealed record RunTreePaths(PathBudgetResult Result, string Tree, string What, CountedReserve? Counted);
+
 /// <summary>
-/// The path budget at a run's start: the longest worktree path the run makes - counted with what the worktree's own
-/// check counts below it (<see cref="WorktreeRoom"/>), so a run that passes here never fails on a worktree it needs, and
-/// with each <c>.legs/&lt;key&gt;</c> copy its legs work in, with its variant's build below it, and each
-/// <c>.m/&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c> worker its sweeps keep, with its <c>build/&lt;key&gt;</c> below it, as a
-/// copy's own check counts each (<see cref="CopyPathBudget"/>) - stays within this machine's path limit, with the margin to spare. A copy whose build
+/// The path budget at a run's start: whether the longest path in each tree the workflow can make stays within this machine's path limit, with the margin to spare. Those trees are its agents'
+/// worktrees, each counted with what the worktree's own check counts below it (<see cref="WorktreeRoom"/>) and with each <c>.legs/&lt;key&gt;</c> copy and each
+/// <c>.m/&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c> worker its legs keep in it, as a copy's own check counts each (<see cref="CopyPathBudget"/>); the copies and workers its leg steps keep in the main
+/// checkout, where they name no agent; and the copy of a commit a sweep with a <c>base</c> works in. A workflow that makes none of them is asked for none. A copy whose build
 /// passes the limit fails as compile errors in files nobody touched, so it is asked before the run makes one.
 /// </summary>
 public static class FlowRunPaths
 {
-    /// <summary>
-    /// Checks the longest path the run's worktrees and the copies and workers inside them make, against the margin and
-    /// the limit the repository's settings declare.
-    /// </summary>
+    /// <summary>Checks the longest path <paramref name="tree"/> and the copies and workers inside it make, against the margin and the limit the repository's settings declare.</summary>
     /// <param name="budget">Reckons a path against this machine's limit.</param>
-    /// <param name="settings">The repository's worktree settings: the margin, the reserve, and a limit of its own where it declares one.</param>
-    /// <param name="worktreesRoot">Where the run's agents' worktrees are made.</param>
-    /// <param name="agentName">The longest agent name the run makes.</param>
-    /// <param name="copied">Each variant a leg of the run builds in a copy, <c>.legs/&lt;key&gt;</c> below its tree.</param>
-    /// <param name="swept">Each variant a sweep of the run keeps workers of, <c>.m/&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c> below its tree.</param>
+    /// <param name="settings">The repository's worktree settings: the margin, and a limit of its own where it declares one.</param>
+    /// <param name="tree">The tree.</param>
+    /// <param name="copied">Each variant a leg of the run builds in a copy, <c>.legs/&lt;key&gt;</c> below the tree.</param>
+    /// <param name="swept">Each variant a sweep of the run keeps workers of, <c>.m/&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c> below the tree.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <param name="written">
     /// The longest path, relative to the tree, of a file the tree holds - one the repository tracks
     /// (<see cref="WorktreeRoom.ForFilesAsync"/>), or one a work item says it writes - in the tree and in every copy and
     /// worker of it, which hold the tree's files; 0 where none is said.
     /// </param>
-    /// <param name="builds">What a build on this machine adds below the tree itself (<see cref="WorktreeRoom.ForBuilds"/>); 0 where none builds there.</param>
-    /// <param name="reserve">The reserve each copy's and worker's build is counted by, in place of the configured one.</param>
-    /// <returns>Whether the longest path stays within the budget, with what it needs and what it may have.</returns>
-    public static PathBudgetResult Check(
+    /// <param name="builds">What a build on this machine adds below the tree itself (<see cref="WorktreeRoom.ForBuilds"/>).</param>
+    /// <param name="made">Whether the run makes the tree, and so the files it holds; where it stands already, they count in its copies alone.</param>
+    /// <returns>Whether the longest path stays within the budget, and what its build was counted by.</returns>
+    public static (PathBudgetResult Result, CountedReserve? Counted) Check(
         IPathBudget budget,
         WorktreeSettings settings,
-        string worktreesRoot,
-        string agentName,
+        string tree,
         IReadOnlyList<VariantKey> copied,
         IReadOnlyList<VariantKey> swept,
+        PathReserves reserves,
         int written = 0,
-        int builds = 0,
-        int? reserve = null)
+        DeepestBuild builds = default,
+        bool made = true)
     {
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(settings);
-        ArgumentException.ThrowIfNullOrWhiteSpace(worktreesRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(agentName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tree);
         ArgumentNullException.ThrowIfNull(copied);
         ArgumentNullException.ThrowIfNull(swept);
+        ArgumentNullException.ThrowIfNull(reserves);
 
-        // The deepest tree the run works in: the longest agent's worktree.
-        var tree = Path.Combine(worktreesRoot, agentName);
-
-        // The longest thing kept inside a tree the run works in, below the tree: a file it holds, the build a leg of this
+        // The longest thing kept inside the tree, below it: a file it holds, the build a leg of this
         // machine makes in the tree itself, or a copy a leg works in or a mutation worker - each with its build directory
         // below it, its variant's own or the worker's build/<key>, and the build below that, or the file, which a copy
         // holds as the tree does.
-        var file = written;
-        var inside = Math.Max(file, builds);
-        var below = reserve ?? settings.PathBudgetReserve;
+        var deepest = builds;
+
+        if (made)
+        {
+            Longer(written, null);
+        }
 
         foreach (var variant in copied)
         {
             var copy = LegCopies.PathOf(tree, variant);
 
-            inside = Math.Max(inside, Below(tree, copy, variant.DirectoryUnder(copy), below, file));
+            Inside(copy, variant.DirectoryUnder(copy), variant);
         }
 
         foreach (var variant in swept)
         {
             var workers = MutationWorkers.Of(tree, variant);
 
-            inside = Math.Max(inside, Below(tree, workers.PathOf(1), workers.BuildDirectoryOf(1), below, file));
+            Inside(workers.PathOf(1), workers.BuildDirectoryOf(1), variant);
         }
 
-        return budget.Check(tree, inside, settings.PathBudgetMargin, settings.PathLimit);
+        return (budget.Check(tree, deepest.Length, settings.PathBudgetMargin, settings.PathLimit), deepest.Counted);
+
+        // What a copy or a worker inside the tree adds below it: its own path, and the deeper of its build directory with
+        // the build below that and the file, which it holds as the tree does.
+        void Inside(string copy, string buildDirectory, VariantKey variant)
+        {
+            var above = copy.Length - Path.TrimEndingDirectorySeparator(tree).Length;
+
+            Longer(above + written, null);
+
+            if (variant.Buildable)
+            {
+                var counted = reserves.For(variant);
+
+                Longer(above + CopyPathBudget.BuildBelow(copy, buildDirectory, counted?.Length ?? 0), counted);
+            }
+        }
+
+        void Longer(int length, CountedReserve? counted)
+        {
+            if (length > deepest.Length)
+            {
+                deepest = new DeepestBuild(length, counted);
+            }
+        }
     }
 
-    /// <summary>
-    /// The path budget of a run of <paramref name="definition"/> at its start: its agents' worktrees under the
-    /// repository's worktrees root, the longest name it gives an agent (<see cref="OrchestrationRules.LongestGeneratedAgentName"/>),
-    /// and the variants of every leg this machine runs that a leg step of the run may name - every leg a step names
-    /// through its <c>legs</c>, leg sets read out, and every declared leg where one names none - copied where the leg
-    /// works in a copy there (<see cref="LegTrees.InLocalCopy"/>), and swept where a <c>check-mutations</c> step names them.
-    /// </summary>
+    /// <summary>What a run of <paramref name="definition"/> is refused with at its start where a tree it can make passes the path budget; null where each stays within it.</summary>
     /// <param name="budget">Reckons a path against this machine's limit.</param>
     /// <param name="context">The repository and its configuration.</param>
     /// <param name="run">The run's name.</param>
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
     /// <param name="submodule">The longest git directory of a submodule the tree holds, from the repository's (<see cref="WorktreeRoom.TooLongForGit"/>); null where it holds none.</param>
-    /// <returns>What a refusal says where the longest path passes the budget; null where it stays within it.</returns>
-    public static string? RefusalAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, string? submodule = null)
-        => TooLongAtStart(budget, context, run, definition, platformKey, written, submodule) is { } why
-            ? $"run '{run}' of '{definition.Name}' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it: "
-                + $"{why} Nothing was made."
+    /// <returns>What a refusal says where a path is too long; null where each fits.</returns>
+    public static string? RefusalAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, PathReserves reserves, int written = 0, string? submodule = null)
+        => TooLongAtStart(budget, context, run, definition, platformKey, reserves, written, submodule) is { } over
+            ? $"run '{run}' of '{definition.Name}' would work in paths too long for this machine - {over.What}: {over.Why} Nothing was made."
             : null;
 
     /// <summary>
-    /// What the path budget says of a run of <paramref name="definition"/> whose deepest worktree passes it, with the reserve
-    /// that would let it fit where one would (<see cref="PathReserve.Mend"/>); null where it stays within it. What a run's
+    /// What the path budget says of a run of <paramref name="definition"/> of whose trees one passes it, with what its build was counted by and
+    /// what would let it fit (<see cref="PathReserves.Mend"/>); null where each stays within it. What a run's
     /// start is refused by, a plan's item is held to, and init says of a repository whose path is too long already.
     /// </summary>
     /// <param name="budget">Reckons a path against this machine's limit.</param>
@@ -779,32 +865,37 @@ public static class FlowRunPaths
     /// <param name="run">The run's name.</param>
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
     /// <param name="submodule">The longest git directory of a submodule the tree holds, from the repository's (<see cref="WorktreeRoom.TooLongForGit"/>); null where it holds none.</param>
-    public static string? TooLongAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, string? submodule = null)
+    /// <returns>Which of the run's trees it is, and why it is too long.</returns>
+    public static (string What, string Why)? TooLongAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, PathReserves reserves, int written = 0, string? submodule = null)
     {
-        var (result, tree) = AtStart(budget, context, run, definition, platformKey, written);
+        if (AtStart(budget, context, run, definition, platformKey, reserves, written) is not { Result.IsWithinBudget: false } over)
+        {
+            return BorrowsTooLong(context, run, definition, platformKey, submodule) is { } unfollowed
+                ? ("the deepest of its agents' worktrees and of the copies it makes of a tree", unfollowed)
+                : null;
+        }
 
-        return result.IsWithinBudget
-            ? WorktreeRoom.TooLongForGit(
-                platformKey,
-                context.Layout.MainCheckoutRoot,
-                [tree, .. OrchestratorLayout.Of(context.Layout, run).LongestCopies(Path.GetFileName(tree), WorkflowFiles.Steps(definition).Any(entry => entry.Step.Type == "check-mutations"))],
-                submodule)
-            : result.Describe(tree)
-                + PathReserve.Mend(context.Config.Worktrees, result, reserve => AtStart(budget, context, run, definition, platformKey, written, reserve).Result);
+        return (over.What, over.Result.Describe(over.Tree)
+            + PathReserves.Mend(over.Result, over.Counted, reserve => AtStart(budget, context, run, definition, platformKey, reserves.With(reserve), written)!.Result));
     }
 
-    /// <summary>The path budget of a run of <paramref name="definition"/> at its start, and the deepest worktree it reckons from; see <see cref="RefusalAtStart"/>.</summary>
+    /// <summary>
+    /// The path budget of a run of <paramref name="definition"/> at its start: that of the tree of its which needs the longest path; null where the workflow can make none. Its agents' worktrees
+    /// are named by the longest name it gives an agent (<see cref="OrchestrationRules.LongestGeneratedAgentName"/>), and the variants are those of every leg this machine runs that a leg step of
+    /// the run may name - every leg a step names through its <c>legs</c>, leg sets read out, and every declared leg where one names none - copied where the leg
+    /// works in a copy there (<see cref="LegTrees.InLocalCopy"/>), and swept where a <c>check-mutations</c> step names them, the repository declares mutation arms and a sweep can read the build.
+    /// </summary>
     /// <param name="budget">Reckons a path against this machine's limit.</param>
     /// <param name="context">The repository and its configuration.</param>
     /// <param name="run">The run's name.</param>
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
-    /// <param name="reserve">The reserve every build is counted by, in place of the configured one.</param>
-    /// <returns>Whether the longest path stays within the budget, with what it needs and what it may have, and the worktree it was reckoned from.</returns>
-    public static (PathBudgetResult Result, string Tree) AtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, int? reserve = null)
+    public static RunTreePaths? AtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, PathReserves reserves, int written = 0)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(definition);
@@ -812,41 +903,202 @@ public static class FlowRunPaths
 
         var config = context.Config;
         var settings = config.Worktrees;
-        var digits = OrchestrationRules.LongestGeneratedAgentName(new FlowInstanceCaps(definition).MostAgents(), run) - OrchestrationRules.GeneratedAgentPrefix.Length;
-        var agent = OrchestrationRules.GeneratedAgentPrefix + new string('9', digits);
+        var most = new FlowInstanceCaps(definition).MostAgents();
+
+        // An agent asks for legs itself as its steps do, in its own tree, so every copy the run's legs work in is counted there; a sweep is no
+        // agent's to ask for, and only the one that names an agent keeps workers in its tree.
         var copied = new List<VariantKey>();
         var swept = new List<VariantKey>();
+        var (copiedInMain, sweptInMain, sweptOfCommit) = (new List<VariantKey>(), new List<VariantKey>(), new List<VariantKey>());
 
         foreach (var step in WorkflowFiles.Steps(definition).Select(entry => entry.Step).Where(step => step.Type is { } type && WorkflowStepTypes.LegSteps.Contains(type)))
         {
-            foreach (var leg in LegsOf(step, config).Where(leg => LegTrees.BuildsHere(leg, platformKey)))
+            foreach (var (leg, variant, inCopy) in BuiltHere(step, context, platformKey))
             {
-                var variant = VariantKey.For(config, leg, platformKey);
-
-                if (LegTrees.InLocalCopy(context, leg, here: null, LocalTrees.AsConfigured))
+                if (inCopy)
                 {
                     copied.Add(variant);
+
+                    if (step is { In: null, Base: null })
+                    {
+                        copiedInMain.Add(variant);
+                    }
                 }
 
-                if (step.Type == "check-mutations")
+                // Only what a sweep really builds: none where the repository declares no arms, nor of a leg whose build no sweep can read.
+                if (step.Type == "check-mutations"
+                    && config.Mutations.Registry is not null
+                    && MutationService.Unsweepable(config, [new SelectedLeg(variant.DirectoryName, leg)]).Count == 0)
                 {
-                    swept.Add(variant);
+                    (step.Base is not null ? sweptOfCommit : step.In is not null ? swept : sweptInMain).Add(variant);
                 }
             }
         }
 
-        var root = WorktreeAddress.Plain(run).PathUnder(context.Layout.WorktreesDirectoryUnder(settings.Root));
+        var trees = new List<RunTreePaths>();
 
-        return (Check(budget, settings, root, agent, copied, swept, written, WorktreeRoom.ForBuilds(config, platformKey, reserve), reserve), Path.Combine(root, agent));
+        if (most > 0)
+        {
+            Reckon(
+                LongestAgentTree(context, run, most),
+                "the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it",
+                copied,
+                swept,
+                WorktreeRoom.ForBuilds(config, platformKey, reserves),
+                made: true);
+        }
+
+        if (copiedInMain.Count + sweptInMain.Count > 0)
+        {
+            Reckon(
+                context.Layout.MainCheckoutRoot,
+                "the main checkout with the copies and workers its leg steps keep inside it",
+                copiedInMain,
+                sweptInMain,
+                DeepestBuild.None,
+                made: false);
+        }
+
+        if (sweptOfCommit.Count > 0)
+        {
+            Reckon(
+                OrchestratorLayout.Of(context.Layout, run).SweepCopy(run),
+                "the copy of a commit a sweep of its works in with the workers kept inside it",
+                [],
+                sweptOfCommit,
+                DeepestBuild.None,
+                made: true);
+        }
+
+        return trees.MaxBy(tree => tree.Result.RequiredLength);
+
+        void Reckon(string tree, string what, IReadOnlyList<VariantKey> copies, IReadOnlyList<VariantKey> sweeps, DeepestBuild builds, bool made)
+        {
+            var (result, counted) = Check(budget, settings, tree, copies, sweeps, reserves, written, builds, made);
+
+            trees.Add(new RunTreePaths(result, tree, what, counted));
+        }
     }
 
     /// <summary>
-    /// What a copy or a worker inside <paramref name="tree"/> adds below it: its own path, and the deeper of its
-    /// build directory - its variant's own in a copy, the one named by its variant's key in a worker - with the build
-    /// below that, and <paramref name="file"/>, a work item's file in it.
+    /// What a run of <paramref name="definition"/> says at its start of each copy whose builds would pass the path budget though the run goes on without them: the copy its red tests are run again in, and
+    /// the worktree its advisor tests in. Neither refuses the start, for no step of the work needs it: such a red test is left untold (<see cref="RedProof"/>) and the advisor answers without the tests.
     /// </summary>
-    private static int Below(string tree, string copy, string buildDirectory, int reserve, int file)
-        => copy.Length - Path.TrimEndingDirectorySeparator(tree).Length + Math.Max(CopyPathBudget.BuildBelow(copy, buildDirectory, reserve), file);
+    /// <param name="budget">Reckons a path against this machine's limit.</param>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="run">The run's name.</param>
+    /// <param name="definition">The workflow, as it was read.</param>
+    /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
+    /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
+    /// <returns>A sentence for each, naming the copy and its length; empty where each fits.</returns>
+    public static IReadOnlyList<string> WarningsAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, PathReserves reserves, int written = 0)
+    {
+        ArgumentNullException.ThrowIfNull(budget);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentException.ThrowIfNullOrWhiteSpace(run);
+
+        var config = context.Config;
+        var layout = OrchestratorLayout.Of(context.Layout, run);
+        var steps = WorkflowFiles.Steps(definition).Select(static entry => entry.Step).ToList();
+        var tests = steps.Where(static step => step.Type == "test").ToList();
+        var said = new List<string>();
+
+        if (tests.Count > 0)
+        {
+            var copies = new List<string> { layout.RerunCopy(agent: null) };
+
+            if (new FlowInstanceCaps(definition).MostAgents() is > 0 and var most)
+            {
+                copies.Add(layout.RerunCopy(Path.GetFileName(LongestAgentTree(context, run, most))));
+            }
+
+            Tell(copies.MaxBy(static copy => copy.Length)!, tests, "the copy its red tests are run again in", "such a test is left untold, and its step ends red");
+        }
+
+        if (definition.Advisor is not null)
+        {
+            Tell(layout.AdvisorTests(OrchestratorLayout.AskingAtOnce), steps, "the worktree its advisor runs tests in", "the advisor is told why and answers without them");
+        }
+
+        return said;
+
+        void Tell(string tree, IReadOnlyList<WorkflowStep> by, string what, string otherwise)
+        {
+            var copied = by.Where(static step => step.Type is { } type && WorkflowStepTypes.LegSteps.Contains(type))
+                .SelectMany(step => BuiltHere(step, context, platformKey))
+                .Where(static built => built.InCopy)
+                .Select(static built => built.Variant)
+                .Distinct()
+                .ToList();
+            var (over, counted) = Reckoned(reserves);
+
+            if (!over.IsWithinBudget)
+            {
+                said.Add($"run '{run}' of '{definition.Name}' goes on, but {what} is too deep for a build on this machine: {over.Describe(tree)}{PathReserves.Mend(over, counted, reserve => Reckoned(reserves.With(reserve)).Result)} Until it fits, {otherwise}.");
+            }
+
+            (PathBudgetResult Result, CountedReserve? Counted) Reckoned(PathReserves counting)
+                => Check(budget, config.Worktrees, tree, copied, [], counting, written, WorktreeRoom.ForBuilds(config, platformKey, counting));
+        }
+    }
+
+    /// <summary>The worktree with the longest name of a run that makes at most <paramref name="most"/> agents.</summary>
+    private static string LongestAgentTree(HarnessContext context, string run, long most)
+    {
+        var digits = OrchestrationRules.LongestGeneratedAgentName(most, run) - OrchestrationRules.GeneratedAgentPrefix.Length;
+        var root = WorktreeAddress.Plain(run).PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root));
+
+        return Path.Combine(root, OrchestrationRules.GeneratedAgentPrefix + new string('9', digits));
+    }
+
+    /// <summary>
+    /// Why git could not follow what the trees of a run of <paramref name="definition"/> borrow of the main checkout (<see cref="WorktreeRoom.TooLongForGit"/>), each counted where a step can make it: its
+    /// agents' worktrees; the copy a test step's red tests are run again in, an agent's or the main checkout's; the advisor's copies, for any question of a run, whose workflow names one; and the copy of a
+    /// commit a sweep with a <c>base</c> works in. Null where git follows each, and where the run can make none.
+    /// </summary>
+    private static string? BorrowsTooLong(HarnessContext context, string run, WorkflowDefinition definition, string platformKey, string? submodule)
+    {
+        var layout = OrchestratorLayout.Of(context.Layout, run);
+        var steps = WorkflowFiles.Steps(definition).Select(static entry => entry.Step).ToList();
+        var trees = new List<string>();
+
+        if (new FlowInstanceCaps(definition).MostAgents() is > 0 and var most)
+        {
+            var tree = LongestAgentTree(context, run, most);
+
+            trees.Add(tree);
+
+            if (steps.Exists(static step => step.Type == "test"))
+            {
+                trees.Add(layout.RerunCopy(Path.GetFileName(tree)));
+            }
+        }
+
+        if (steps.Exists(static step => step is { Type: "test", In: null }))
+        {
+            trees.Add(layout.RerunCopy(agent: null));
+        }
+
+        if (definition.Advisor is not null)
+        {
+            trees.AddRange(layout.LongestAdvisorCopies);
+        }
+
+        if (steps.Exists(static step => step is { Type: "check-mutations", Base: not null }))
+        {
+            trees.Add(layout.SweepCopy(run));
+        }
+
+        return trees.Count == 0 ? null : WorktreeRoom.TooLongForGit(platformKey, context.Layout.MainCheckoutRoot, trees, submodule);
+    }
+
+    /// <summary>Each leg <paramref name="step"/> may name that this machine builds, with its variant and whether it works in a copy of its tree (<see cref="LegTrees.InLocalCopy"/>).</summary>
+    private static IEnumerable<(LegConfig Leg, VariantKey Variant, bool InCopy)> BuiltHere(WorkflowStep step, HarnessContext context, string platformKey)
+        => LegsOf(step, context.Config)
+            .Where(leg => LegTrees.BuildsHere(leg, platformKey))
+            .Select(leg => (leg, VariantKey.For(context.Config, leg, platformKey), LegTrees.InLocalCopy(context, leg, here: null, LocalTrees.AsConfigured)));
 
     /// <summary>The legs <paramref name="step"/> may name: those its <c>legs</c> names, leg sets read out; every declared leg where it names none.</summary>
     private static IEnumerable<LegConfig> LegsOf(WorkflowStep step, HarnessConfig config)

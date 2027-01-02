@@ -117,7 +117,7 @@ internal sealed class AgentWorkReading(bool moves = false)
                     continue;
                 }
 
-                var answer = (ToolCallFinished)@event;
+                var answer = ((ToolCallFinished)@event).OfItsCall();
                 var began = _asked.Remove(id, out var asked) ? asked : at;
 
                 if (AgentTools.MayWrite(tool, answer.Input))

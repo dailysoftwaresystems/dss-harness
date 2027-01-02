@@ -153,6 +153,8 @@ public static partial class HelpTopics
             + "however they end, both under the main tree's write lock; one an earlier attempt of the step left - a stop, a "
             + "pause or a crash - taken away as it runs again, and made again where it was: under the step's dotted instance id where an "
             + "earlier release left it there"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.ListedDirectoryName}/<digest>.json",
+            "ignored; a leg's tests as a list_tests call of the run listed them, one file for each leg and each state of a tree - its commit and what differs from it -, which answers the next such call with nothing built; taken away with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{CommittedHarness.DirectoryName}/<digest>/",
             "ignored; each commit's .harness-config the run's leg tool calls read and run_runner offers from, one copy for "
             + "each address of it - a digest of what it holds and of the build of the tool that writes it: written once, by the "
@@ -204,6 +206,8 @@ public static partial class HelpTopics
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.RefusedKeysFileName}",
             "ignored; each key a provider refused in the run, by its name and never its value, with the session of the run it was "
             + "refused in: every step that starts later in that session passes it over, and a run resumed asks it again"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.SpendFileName}",
+            $"ignored; what each turn of an agent at work in a run spent, one to a line as it ends, so {OrchestratorService.ListCommand} says the spend up to its last turn"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/{OrchestratorLayout.WebIndexesDirectoryName}/<source>/",
             "ignored; the harness's own index of a sitemap search source's site: its state, its pages and the pages it "
             + "could not read, and its fill's record of each address it asked"),
@@ -222,6 +226,8 @@ public static partial class HelpTopics
             "ignored; one side-task: its task.json and turns, stored stream, transcript, denials and web, its conversation where "
             + "its client stores one, and its own codebase graph (graph/, its map and each call of the graph tool) where it "
             + $"was given one, and {OrchestratorLayout.StepPagesDirectoryName}/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, which their later pages read); <task>.owner.json beside it while a side-task holds it open"),
+        ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{OrchestratorLayout.ListedDirectoryName}/<digest>.json",
+            "ignored; a leg's tests as a list_tests call of the side-task listed them, one file for each leg and each state of a tree - its commit and what differs from it -, which answers the next such call with nothing built; taken away with the side-task"),
         ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{CommittedHarness.DirectoryName}/<digest>/",
             "ignored; each commit's .harness-config the side-task's leg tool calls read, one copy for each address of it - a "
             + "digest of what it holds and of the build of the tool that writes it - written once and read by every call whose "
@@ -416,8 +422,11 @@ public static partial class HelpTopics
         builder.AppendLine("told by its machine's name, as before. A record of holds a power cut left empty or");
         builder.AppendLine("as zeros names nobody, so no --force-lock is asked for it: it holds nothing where");
         builder.AppendLine("this machine started after it was written, which ended every run here, said once and");
-        builder.AppendLine("written anew by its next change, and is refused where that start does not tell it - in");
-        builder.AppendLine("a WSL distribution, for Windows to judge, or on a share this machine reaches. A tree");
+        builder.AppendLine("written anew by its next change, and is refused where that start does not tell it, as on");
+        builder.AppendLine("a share this machine reaches. In a WSL distribution Windows is asked when it started,");
+        builder.AppendLine("whose start ends the runs of both, and the record is refused where it does not");
+        builder.AppendLine("answer. On Windows a shut-down with fast start-up on, a sleep and a hibernation are no");
+        builder.AppendLine("start: Restart is. A tree");
         builder.AppendLine("this machine itself shares is judged by its start too, though a run on another machine");
         builder.AppendLine("may have written the record: after a power cut of the machine that keeps the tree, let");
         builder.AppendLine("no run on another go on in it. Each hold on a host's copy is written in the");

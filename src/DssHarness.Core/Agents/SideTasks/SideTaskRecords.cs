@@ -88,7 +88,14 @@ public sealed record SideTaskRunsOn(
     string? Model = null,
     string? Effort = null,
     IReadOnlyDictionary<string, string>? EffortByModel = null,
-    string? Client = null);
+    string? Client = null)
+{
+    /// <summary>
+    /// The checkouts in the main tree the person named for the side-task's agent to edit (<c>--edit-checkout</c>), each from
+    /// the main tree's root with forward separators: kept for the side-task, a <c>--resume</c> adding to them. Null where none was named.
+    /// </summary>
+    public IReadOnlyList<string>? EditCheckouts { get; init; }
+}
 
 /// <summary>
 /// A side-task's own record (<c>task.json</c>): its name, when it began and last spoke, how it stands, what it runs on as

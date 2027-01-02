@@ -1898,6 +1898,9 @@ public sealed class ActionFileParser(
 
         return new HarnessException(
             HarnessExit.ConfigInvalid,
-            $"'{path}' has {ReportText.Counted(problems.Count, "problem")}:{Environment.NewLine}{detail}");
+            $"'{path}' has {ReportText.Counted(problems.Count, "problem")}:{Environment.NewLine}{detail}")
+        {
+            Mend = EndMend.OfFile(path),
+        };
     }
 }

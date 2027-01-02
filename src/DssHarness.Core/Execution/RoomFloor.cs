@@ -47,7 +47,7 @@ public sealed record RoomFloor
     /// (<see cref="MadeRoom.Untold"/>) - or <see langword="null"/> where nothing was to be removed. <see langword="null"/> where
     /// nothing is made for it.
     /// </summary>
-    public Func<FileSystem.DiskSpace, long, long, MadeRoom?>? MakeRoom { get; init; }
+    public Func<FileSystem.DiskSpace, long, long, CancellationToken, Task<MadeRoom?>>? MakeRoom { get; init; }
 
     /// <summary>
     /// What the leg's build still needed as it was admitted, where something said (<see cref="Legs.RoomNeed"/>): the room

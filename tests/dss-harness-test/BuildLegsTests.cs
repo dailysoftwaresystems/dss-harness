@@ -62,7 +62,7 @@ public sealed class BuildLegsTests
     public void ABuildsRequest_CarriesNothingItsUseCaseWouldIgnore()
     {
         Assert.Equal(
-            ["Committed", "Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "TreeHold", "UseStaged", "WaitsForLocks", "Watch"],
+            ["BringsLeftBack", "Committed", "Directory", "ForceLock", "Here", "InPlace", "Isolation", "Json", "KeepGoing", "LegNames", "LocalCopy", "Priority", "Time", "TreeHold", "UseStaged", "WaitsForLocks", "Watch"],
             typeof(BuildLegsRequest).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 
@@ -86,6 +86,28 @@ public sealed class BuildLegsTests
         Assert.All(asked.Where(source => source.Runners), source => Assert.Equal(source.Made, source.Waits));
         Assert.Equal(0, asked.Where(source => !source.Runners).Sum(source => source.Waits));
 
-        static int Count(string text, string word) => text.Split(word).Length - 1;
     }
+
+    /// <summary>
+    /// Every request for legs a command line makes says that a stopped run brings back what it left on its hosts, and none that a
+    /// step of an orchestrator run or an agent's leg tool makes does: one left out would lose a person how far the leg had come,
+    /// and one too many would keep a stopped step past the bound its run waits for it.
+    /// </summary>
+    [Fact]
+    public void WhoBringsBackWhatAStopLeft_IsEveryCommandLine_AndNoRunsStepOrAgentsTool()
+    {
+        var asked = ArchitectureTests.SourcesUnderSrc()
+            .Select(source => (source.Relative, Text: string.Join('\n', source.Lines)))
+            .Select(source => (
+                Commands: source.Relative.StartsWith(@"DssHarness.Cli\Commands\", StringComparison.Ordinal),
+                Made: Count(source.Text, "new BuildLegsRequest") + Count(source.Text, "new TestLegsRequest") + Count(source.Text, "new RunnerLegsRequest") + Count(source.Text, "new MutationLegsRequest") + Count(source.Text, "new AffectedProofRequest"),
+                Brings: Count(source.Text, "BringsLeftBack = true")))
+            .ToList();
+
+        Assert.Equal(5, asked.Where(source => source.Commands).Sum(source => source.Made));
+        Assert.All(asked.Where(source => source.Commands), source => Assert.Equal(source.Made, source.Brings));
+        Assert.Equal(0, asked.Where(source => !source.Commands).Sum(source => source.Brings));
+    }
+
+    private static int Count(string text, string word) => text.Split(word).Length - 1;
 }

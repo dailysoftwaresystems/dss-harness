@@ -44,7 +44,7 @@ public static class RunStateReports
         Put(node, "runExitCode", run.ExitCode);
         Put(node, "verdict", run.Verdict);
         Put(node, "runSummary", run.Summary);
-        node["legs"] = new JsonArray([.. run.Legs.Select(leg => (JsonNode)LegNode(leg, shown))]);
+        node["legs"] = new JsonArray([.. run.Legs.Select(leg => (JsonNode)LegNode(leg, run.Run, shown))]);
         PutUntold(node, [("runExitCode", run.EndUntold), ("seconds", run.For.Untold), .. run.Untold.Select(why => ("legs", (string?)why))]);
 
         return node;
@@ -124,7 +124,7 @@ public static class RunStateReports
         {
             "ended" => $"{Text(leg, "verdict")}{host}{(Seconds(leg, "seconds") is { } seconds ? $" in {Said(seconds)}" : string.Empty)}{(Text(leg, "detail") is { } detail ? $": {detail}" : string.Empty)}",
             "onAHost" => $"running{host}: run {Text(leg, "hostRun")} in '{Text(leg, "hostTree")}'",
-            "unfinished" => $"unfinished{host}: the run ended with no line of it",
+            "unfinished" => $"unfinished{host}: {LeftAt(leg)}",
             "admitting" => $"waiting{host} for its machine",
             "placed" => $"placed{host}: nothing of its work has begun",
             _ => $"running{host}",
@@ -140,7 +140,8 @@ public static class RunStateReports
             yield return $"  waited to be let start: {LegWaits.Said(Each(leg, "waited").Select(wait => (Text(wait, "for")!, Seconds(wait, "seconds") ?? 0)))}";
         }
 
-        if (leg["tests"] is JsonObject tests)
+        // Those of a leg left unfinished are on its own line, as they stood by then.
+        if (leg["tests"] is JsonObject tests && Text(leg, "state") != "unfinished")
         {
             yield return $"  tests: {Counts(tests)}";
 
@@ -168,10 +169,113 @@ public static class RunStateReports
             }
         }
 
+        foreach (var read in leg["readLogs"] as JsonArray ?? [])
+        {
+            yield return $"  read its log there: {read!.ToWords()}";
+        }
+
         foreach (var untold in Each(leg, "untold"))
         {
             yield return $"  untold: {Text(untold, "why")}";
         }
+    }
+
+    /// <summary>
+    /// Each leg of <paramref name="run"/> that ended with no line of its own, as whoever stopped the run is told it: how far it
+    /// had come, then the log of what it was in. Never a verdict: what was not red by then is not said to have passed.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="shown">How a path of this machine is said to whoever reads the answer.</param>
+    public static IReadOnlyList<string> LeftUnfinished(RunState run, Func<string, string> shown)
+        =>
+        [
+            .. LegsLeft(run, shown).Select(leg =>
+            {
+                var host = Text(leg, "host") is { } on ? $" on {on}" : string.Empty;
+                var logs = leg["logsBrought"] is JsonArray brought ? [.. brought.Select(log => log!.ToWords())] : LeftOpen(leg).Select(phase => Text(phase, "log")).OfType<string>().ToList();
+                var untold = Text(leg, "host") is null ? null : ReportText.Apart(Each(leg, "untold").Select(why => Text(why, "why")));
+
+                return $"{Text(leg, "leg")}{host}: {LeftAt(leg)}{(untold is { Length: > 0 } ? $"; {untold}" : string.Empty)}{string.Concat((leg["readLogs"] as JsonArray ?? []).Select(read => $"; read it with '{read!.ToWords()}'"))}{(logs.Count > 0 ? $"; {(logs.Count == 1 ? "log" : "logs")} {string.Join(", ", logs.Select(log => $"'{log}'"))}" : string.Empty)}";
+            }),
+        ];
+
+    /// <summary>The same legs, each as the JSON of a run's state holds it (<see cref="Node"/>).</summary>
+    /// <param name="run">The run.</param>
+    /// <param name="shown">How a path of this machine is said to whoever reads the answer.</param>
+    public static IReadOnlyList<JsonObject> LegsLeft(RunState run, Func<string, string> shown)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(shown);
+
+        return [.. run.Legs.Where(leg => leg.State == LegStanding.Unfinished).Select(leg => LegNode(leg, run.Run, shown))];
+    }
+
+    /// <summary>The phases a host's run of one leg was in as it was left, of the document the host answered with; none where it left none open.</summary>
+    /// <param name="answer">The document of <c>read-run-state</c>.</param>
+    internal static IReadOnlyList<string> LeftOpenThere(JsonObject answer)
+        => TheirLeg(answer["run"]) is { } leg ? [.. LeftOpen(leg).Select(phase => Text(phase, "phase")!)] : [];
+
+    /// <summary>Whether the run a host's document tells of still runs there.</summary>
+    /// <param name="answer">The document of <c>read-run-state</c>.</param>
+    internal static bool RunsStill(JsonObject answer) => answer["run"] is JsonObject run && Text(run, "state") == Word(RunStanding.Running);
+
+    /// <summary>The one leg a host's run was asked of.</summary>
+    private static JsonObject? TheirLeg(JsonNode? run) => run is JsonObject there ? Each(there, "legs").FirstOrDefault() : null;
+
+    /// <summary>The phases a leg was in as it was left.</summary>
+    private static IReadOnlyList<JsonObject> LeftOpen(JsonObject leg)
+        => [.. Each(leg, "phases").Where(phase => Text(phase, "stop") == "cut" || Text(phase, "state") == "unfinished")];
+
+    /// <summary>
+    /// How far a leg that was left with no line of its own had come: what it was in and for how long, how many of its tests had
+    /// ended, which were red by then and which ran - and why, of what its runner does not say.
+    /// </summary>
+    private static string LeftAt(JsonObject leg)
+    {
+        // Of a leg a host ran, its host's own word of it: what it had come to there is told of the run there, once that has ended. One
+        // that ended there as the stop came has a verdict there and none here.
+        if (TheirLeg(leg["there"]) is { } theirs)
+        {
+            if (Text((JsonObject)leg["there"]!, "state") == Word(RunStanding.Running))
+            {
+                return "this run ended with no line of it, and its host's run of it goes on there";
+            }
+
+            return Text(theirs, "state") == "ended" ? "the stop came as its host's run of it ended, and its line did not reach this machine" : LeftAt(theirs);
+        }
+
+        var open = LeftOpen(leg);
+
+        if (open.Count == 0)
+        {
+            return Each(leg, "phases").LastOrDefault() is { } last ? $"stopped after its {Text(last, "phase")}, with none of its phases open"
+                : Text(leg, "host") is not null ? "the run ended with no line of it"
+                : "stopped before any of its work began";
+        }
+
+        var ran = open.Select(phase => Seconds(phase, "seconds")).Max();
+        var said = $"stopped {(ran is { } seconds ? $"after {Said(seconds)} " : string.Empty)}in {ReportText.Listed(open.Select(phase => Text(phase, "phase")!), "and")}";
+
+        return leg["tests"] is JsonObject tests ? $"{said}: {ByThen(tests, [.. open.SelectMany(phase => (phase["red"] as JsonArray ?? []).Select(test => test!.ToWords())).Distinct(StringComparer.Ordinal)])}" : said;
+    }
+
+    private static string ByThen(JsonObject tests, IReadOnlyList<string> named)
+    {
+        long? Count(string name) => tests[name] is JsonValue value && long.TryParse(value.ToText(), NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : null;
+
+        var ended = Count("ended") ?? Count("passed") + Count("failed") + Count("skipped");
+        var red = Math.Max(Count("failed") ?? 0, named.Count);
+        var running = Each(tests, "current").Select(test => ReportText.Printable(Text(test, "test")!)).ToList();
+
+        return ReportText.Apart(
+        [
+            ended is { } many ? $"{ReportText.Counted(many, "test")} had ended{(Count("total") is { } total ? $" of {total}" : string.Empty)}"
+                : $"how many of its tests had ended is untold: {Why(tests, "passed") ?? Why(tests, "failed") ?? Why(tests, "skipped")}",
+            red > 0 ? $"{red} red by then{(named.Count > 0 ? $": {string.Join(", ", named.Select(ReportText.Printable))}" : string.Empty)}"
+                : Count("failed") is not null ? "none red by then"
+                : "none printed as red by then",
+            .. running.Count > 0 ? [$"running: {string.Join(", ", running)}"] : Array.Empty<string>(),
+        ]);
     }
 
     private static string PhaseLine(JsonObject phase)
@@ -225,6 +329,7 @@ public static class RunStateReports
             ", ",
             [
                 .. new[] { "passed", "failed", "skipped" }.Where(name => tests[name] is not null).Select(name => $"{Text(tests, name)} {name}"),
+                .. Text(tests, "ended") is { } ended ? [$"{ended} ended"] : Array.Empty<string>(),
                 .. Text(tests, "total") is { } total ? [$"of {total}"] : Array.Empty<string>(),
             ]);
 
@@ -258,7 +363,7 @@ public static class RunStateReports
     /// <summary>Whether each phase's counts are said beside the leg's: where they are not those same counts.</summary>
     private static bool Apart(LegState leg) => leg.Tests is null || leg.Phases.Count(phase => phase.Tests is not null) > 1;
 
-    private static JsonObject LegNode(LegState leg, Func<string, string> shown)
+    private static JsonObject LegNode(LegState leg, string run, Func<string, string> shown)
     {
         var node = new JsonObject { ["leg"] = leg.Leg, ["state"] = Word(leg.State) };
 
@@ -291,7 +396,21 @@ public static class RunStateReports
             node["phases"] = new JsonArray([.. leg.Phases.Select(phase => (JsonNode)PhaseNode(phase, apart, shown))]);
         }
 
-        Put(node, "there", leg.There?.Document?["run"]?.Copy());
+        if (leg.Brought.Count > 0)
+        {
+            node["logsBrought"] = new JsonArray([.. leg.Brought.Select(log => (JsonNode)shown(log))]);
+        }
+
+        var told = (leg.There ?? leg.Left)?.Document;
+
+        Put(node, "there", told?["run"]?.Copy());
+
+        // Nothing is copied here by a reading, so it names the command that reads each log where it is.
+        if (told is not null && leg.Brought.Count == 0 && LeftOpenThere(told) is { Count: > 0 } open)
+        {
+            node["readLogs"] = new JsonArray([.. open.Select(phase => (JsonNode)$"{Hosts.ToolPackage.Command} {RunStateService.CommandName} {run} --raw {RunStateService.RawLog} --phase \"{leg.Leg}/{phase}\" --hosts")]);
+        }
+
         PutUntold(node, leg.Untold.Select(why => ("phases", (string?)why)));
 
         return node;
@@ -324,6 +443,11 @@ public static class RunStateReports
             node["tests"] = TestsNode(tests with { Current = null }, phased: false);
         }
 
+        if (phase.Red.Count > 0)
+        {
+            node["red"] = new JsonArray([.. phase.Red.Select(test => (JsonNode)test)]);
+        }
+
         if (phase.Last is { } last)
         {
             var said = new JsonObject { ["text"] = last.Text, ["line"] = last.Line };
@@ -348,6 +472,7 @@ public static class RunStateReports
         Put(node, "passed", tests.Passed);
         Put(node, "failed", tests.Failed);
         Put(node, "skipped", tests.Skipped);
+        Put(node, "ended", tests.EndedSoFar);
         Put(node, "total", tests.Total);
         Put(node, "totalSaid", tests.TotalSaid);
 

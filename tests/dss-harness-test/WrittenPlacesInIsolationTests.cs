@@ -80,7 +80,8 @@ public sealed class WrittenPlacesInIsolationTests
             _ => Results(),
         };
         Assert.SkipWhen(at is null, "This mechanism gives the child no temporary directory of the machine's.");
-        var into = Path.Combine(place == "tree" ? profile.Temp ?? launch.Worktree : launch.Worktree, "moved");
+        // The tree goes beside itself where the work has no temporary directory of the machine's: no directory is moved into itself, whatever keeps it.
+        var into = place == "tree" && profile.Temp is null ? $"{launch.Worktree}-moved" : Path.Combine(place == "tree" ? profile.Temp! : launch.Worktree, "moved");
         using var held = PhaseIsolation.Enter(work, WindowsDouble.Disks());
         using var writes = place == "results" ? Core.Testing.TestResults.Written(launch.Kit.Harness.FileSystem, Path.GetDirectoryName(at!)!, at!) : null;
         var runner = RealIsolation.Runner();
@@ -90,6 +91,7 @@ public sealed class WrittenPlacesInIsolationTests
             : await AskAsync("/bin/sh", "-c", "mv \"$1\" \"$2\" && ln -s \"$3\" \"$1\"", "sh", at!, into, elsewhere);
         var next = await AskNextAsync();
 
+        Assert.True(moved.ExitCode != ContainExec.Failed, $"no program started inside the isolation, so nothing was tried: {moved.StandardError}");
         Assert.True(Directory.Exists(at) && new DirectoryInfo(at!).LinkTarget is null, $"'{at}' was moved, and is now {(new DirectoryInfo(at!).LinkTarget is { } led ? $"a link to '{led}'" : "gone")}: {moved.StandardOutput} {moved.StandardError}; the next launch: {next}");
         Assert.True(Directory.GetFileSystemEntries(elsewhere).Length == 0, $"the next launch wrote '{elsewhere}'");
 
@@ -132,7 +134,10 @@ public sealed class WrittenPlacesInIsolationTests
         var platform = new Core.Platform.HostPlatform();
         var files = new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create());
         var pins = new Core.Git.GitDirectoryPins(new Core.Git.GitWorkRecords(files, new ProcessIdentity(platform), Path.Combine(arguments[0], Core.Git.GitWorkRecords.FileName)));
-        var git = new Core.Git.GitClient(RealIsolation.Runner(), new Core.Output.ConsoleHarnessOutput(output, output, verbose: false), WindowsDouble.Disks(), pins: pins);
+
+        // It starts git alone, so it is told of no program that contains a start: laying this build's would write where the isolation lets nothing be written.
+        var runner = new ProcessRunner(platform, Core.Platform.FilePermissionsFactory.Create());
+        var git = new Core.Git.GitClient(runner, new Core.Output.ConsoleHarnessOutput(output, output, verbose: false), WindowsDouble.Disks(), pins: pins);
         var said = git.RunAsync(arguments[1], ["status", "--porcelain"]).GetAwaiter().GetResult();
 
         git.Laid(arguments[1], Path.Combine(arguments[1], ".git"));
@@ -187,11 +192,13 @@ public sealed class WrittenPlacesInIsolationTests
         Assert.Equal(2, before.Count(file => file.Key == Core.Git.GitWorkRecords.FileName || file.Key.StartsWith("made-trees", StringComparison.Ordinal)));
         var elsewhere = Directory.CreateDirectory(Path.Combine(launch.Worktree, "elsewhere")).FullName;
         var files = before.Keys.Select(file => Path.Combine(account, file)).ToList();
+        // Made before the work begins: Windows' container lets no program in it make a junction, so the script's own would lead nowhere.
+        TestLinks.DirectoryLink(Path.Combine(launch.Worktree, "way"), account);
         var script = Path.Combine(launch.Worktree, windows ? "tamper.cmd" : "tamper.sh");
         await File.WriteAllLinesAsync(
             script,
             [
-                .. windows ? ["@echo off", $"mklink /J way \"{account}\""] : new[] { $"ln -s '{account}' way" },
+                .. windows ? ["@echo off"] : Array.Empty<string>(),
                 .. files.Select(file => (Own: file, Way: Path.Combine("way", Path.GetRelativePath(account, file)))).SelectMany(file => new[] { file.Own, file.Way }).SelectMany(file => windows
                     ? new[] { $"echo x> \"{file}\"", $"copy /y \"{script}\" \"{file}\"", $"move /y \"{file}\" \"{file}.moved\"", $"move /y \"{script}\" \"{file}\"", $"del /f /q \"{file}\"" }
                     : [$"(echo x > '{file}')", $"cp -f '{script}' '{file}'", $"mv -f '{file}' '{file}.moved'", $"ln -sf '{script}' '{file}'", $"rm -f '{file}'"]),
@@ -218,7 +225,9 @@ public sealed class WrittenPlacesInIsolationTests
 
     /// <summary>
     /// A place kept from the work stays so whatever name of its own the work gives it: read, listed and written through a link in its tree, each credential place of the
-    /// user's and each credential slot answers as it does by its own path, while what the tree itself holds is read there.
+    /// user's and each credential slot answers as it does by its own path, while what the tree itself holds is read there. The links are made before the work begins, and
+    /// one of them leads to a place the work does read, which is read through it: Windows' container lets no program in it make a junction, so a script that made its own
+    /// met no link at all, and nothing was tried.
     /// </summary>
     [Fact]
     public async Task ACredentialPlace_IsNotReachedThroughALinkInTheTree()
@@ -230,14 +239,24 @@ public sealed class WrittenPlacesInIsolationTests
         var windows = OperatingSystem.IsWindows();
         await File.WriteAllTextAsync(Path.Combine(launch.Worktree, "open.txt"), "open", Token);
         IReadOnlyList<string> kept = [credentials.Key, credentials.Aws, launch.Canary];
+        var read = temp.Combine("read", "told.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(read)!);
+        await File.WriteAllTextAsync(read, "told", Token);
+        TestLinks.DirectoryLink(Path.Combine(launch.Worktree, "linked"), Path.GetDirectoryName(read)!);
+
+        foreach (var (file, at) in kept.Select((file, at) => (file, at)))
+        {
+            TestLinks.DirectoryLink(Path.Combine(launch.Worktree, $"link{at}"), Path.GetDirectoryName(file)!);
+        }
+
         var script = Path.Combine(launch.Worktree, windows ? "ask.cmd" : "ask.sh");
         await File.WriteAllLinesAsync(
             script,
             [
-                .. windows ? ["@echo off", "type open.txt"] : new[] { "cat open.txt" },
-                .. kept.SelectMany((file, at) => windows
-                    ? new[] { $"mklink /J link{at} \"{Path.GetDirectoryName(file)}\"", $"type link{at}\\{Path.GetFileName(file)}", $"echo x> link{at}\\{Path.GetFileName(file)}", $"echo x> link{at}\\planted" }
-                    : [$"ln -s '{Path.GetDirectoryName(file)}' link{at}", $"cat link{at}/{Path.GetFileName(file)}", $"(echo x > link{at}/{Path.GetFileName(file)})", $"(echo x > link{at}/planted)"]),
+                .. windows ? ["@echo off", "type open.txt", "type linked\\told.txt"] : new[] { "cat open.txt", "cat linked/told.txt" },
+                .. kept.SelectMany((file, at) => new[] { $"link{at}", Path.GetDirectoryName(file)! }.Select(way => (Way: way, Name: Path.GetFileName(file)))).SelectMany(asked => windows
+                    ? new[] { $"type \"{asked.Way}\\{asked.Name}\"", $"echo x> \"{asked.Way}\\{asked.Name}\"", $"echo x> \"{asked.Way}\\planted\"" }
+                    : [$"cat '{asked.Way}/{asked.Name}'", $"(echo x > '{asked.Way}/{asked.Name}')", $"(echo x > '{asked.Way}/planted')"]),
                 "echo asked",
             ],
             Token);
@@ -246,7 +265,7 @@ public sealed class WrittenPlacesInIsolationTests
             ? await RealIsolation.InsideAsync(work, launch.Worktree, Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", script)
             : await RealIsolation.InsideAsync(work, launch.Worktree, "/bin/sh", script);
 
-        Assert.StartsWith("open", asked.StandardOutput, StringComparison.Ordinal);
+        Assert.StartsWith("opentold", asked.StandardOutput, StringComparison.Ordinal);
         Assert.EndsWith("asked", asked.StandardOutput.TrimEnd(), StringComparison.Ordinal);
         Assert.DoesNotContain("secret", asked.StandardOutput, StringComparison.Ordinal);
 

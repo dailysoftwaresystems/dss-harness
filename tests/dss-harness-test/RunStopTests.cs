@@ -19,7 +19,7 @@ public sealed class RunStopTests
     private const string Run = "20261022-035935-e6571255";
 
     /// <summary>Every member of the command's document, on every exit, in order.</summary>
-    private static readonly string[] Members = ["exitCode", "summary", "run", "runDirectory", "dispatcher", "stopped", "records"];
+    private static readonly string[] Members = ["exitCode", "summary", "run", "runDirectory", "dispatcher", "stopped", "records", "legsLeft"];
 
     /// <summary>What no run is named as is refused before anything is read, as a usage error, its document saying nothing stopped.</summary>
     [Fact]
@@ -227,7 +227,7 @@ public sealed class RunStopTests
         var clock = new TimerClock();
         var claims = new LogOwnership(harness.FileSystem, harness.Output, harness.Identity);
         var stops = new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims);
-        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, harness.FileSystem, clock, harness.Output);
+        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, harness.FileSystem, harness.RunStates(), clock, harness.Output);
         var directory = new Core.Repository.HarnessLayout(temp.Path, temp.Path).RunDirectory(Run);
 
         Directory.CreateDirectory(directory);
@@ -405,6 +405,97 @@ public sealed class RunStopTests
     }
 
     /// <summary>
+    /// Whoever stops a run is told how far each leg it left had come - how long its tests ran, how many had ended and which
+    /// were red by then - read from the run's own record, whether its dispatcher took the stop or was ended where it stood; a
+    /// leg that had its line is not among them. Red where the answer names the run's directory alone.
+    /// </summary>
+    /// <param name="now">Whether the dispatcher is ended where it stands.</param>
+    /// <param name="at">What the leg is said to have come to.</param>
+    [Theory]
+    [InlineData(false, "stopped after 20m03s in test: 2 test(s) had ended; none red by then")]
+    [InlineData(true, "stopped in test: 2 test(s) had ended; none red by then")]
+    public async Task WhoeverStopsARun_IsToldHowFarEachLegItLeftHadCome(bool now, string at)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var identity = new StandsUntilTold(harness.Identity, Recorded);
+        var (service, stops, layout) = Service(temp, identity: now ? null : identity);
+        var directory = layout.RunDirectory(Run);
+        using var dispatcher = now ? Sleeper() : null;
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(directory, "native"));
+            await File.WriteAllTextAsync(Path.Combine(directory, "native", "test.log"), "running... 2 completed, 0 failed | active: App.Tests.Slow\n", TestContext.Current.CancellationToken);
+            Keep(directory, cut: !now);
+            Owned(directory, Environment.MachineName, dispatcher?.Id ?? Recorded, dispatcher is null ? "a-stamp" : new ProcessIdentity(new Core.Platform.HostPlatform()).StampOf(dispatcher.Id));
+
+            var stopping = service.StopAsync(temp.Path, Run, now, json: false, TestContext.Current.CancellationToken);
+
+            if (!now)
+            {
+                await TestWaits.UntilAsync(() => File.Exists(RunStops.FileOf(directory)), TestContext.Current.CancellationToken);
+                Assert.NotNull(stops.Take(directory, "test"));
+                identity.Gone = true;
+            }
+
+            var outcome = await stopping.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+            Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+            Assert.Equal($"native: {at}; log '{Path.Combine(directory, "native", "test.log")}'", outcome.Details![0]);
+            Assert.DoesNotContain(outcome.Details!, line => line.StartsWith("done", StringComparison.Ordinal));
+
+            // The end of a dispatcher reaches no run a host holds, so it is said to go on there; a stop the dispatcher took does.
+            Assert.Equal(now, outcome.Details!.Any(line => line.StartsWith("a leg's run on a host may go on there", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            if (dispatcher is not null)
+            {
+                Ended(dispatcher);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes the record of a run of three legs in <paramref name="directory"/>: one whose tests run, their end written where they
+    /// were <paramref name="cut"/> and not where their dispatcher was killed, one a host runs, and one that has its line.
+    /// </summary>
+    private static void Keep(string directory, bool cut)
+    {
+        var clock = new ManualClock();
+        var harness = new HarnessFactory();
+
+        using (var log = new RunLog(harness.FileSystem, harness.Output, clock, "test", watch: null))
+        {
+            log.Began(RunId.Parse(Run), directory);
+            log.Placed([new("native", false), new("far", true) { Host = "ssh pi" }, new("done", false)]);
+            log.HostRunNamed("far", Core.Hosts.HostId.Ssh("pi"), RunId.Parse(Run), "~/repo");
+            log.Ended(new LegEntry { Leg = "done", Verdict = LegVerdict.Passed });
+
+            var request = new PhaseRequest
+            {
+                Leg = "native",
+                Phase = "test",
+                FileName = "tests",
+                LogFile = Path.GetFullPath(Path.Combine(directory, "native", "test.log")),
+                Reads = [ResultParsers.Of("dotnet-test")!],
+                Tests = new PhaseTests(LegTestsRun.Whole, () => [], Dealt: 1),
+            };
+            var watch = log.PhasesOf("native");
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            watch.Began(request, logged: true, stamped: false, 0);
+
+            if (cut)
+            {
+                clock.Advance(TimeSpan.FromSeconds(1203.2));
+                watch.Cut(request);
+            }
+        }
+    }
+
+    /// <summary>
     /// A dispatcher found gone by --now itself - it ended between the command's look at its owner and the end - is the
     /// abandoned run it is: nothing to stop (13), its claim released.
     /// </summary>
@@ -420,7 +511,8 @@ public sealed class RunStopTests
             new LogOwnership(harness.FileSystem, harness.Output, identity),
             stops,
             identity,
-            harness.FileSystem);
+            harness.FileSystem,
+            harness.RunStates());
         var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
         var directory = layout.RunDirectory(Run);
 
@@ -818,7 +910,7 @@ public sealed class RunStopTests
         var files = new UnreadFile(harness.FileSystem, record);
         var ownership = new LogOwnership(files, harness.Output, harness.Identity);
         var stops = new RunStops(files, harness.Identity, harness.Output, ownership);
-        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), ownership, stops, harness.Identity, files);
+        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), ownership, stops, harness.Identity, files, harness.RunStates(files));
 
         Assert.True((await ownership.ClaimAsync(directory, RunId.Parse(Run), cancellationToken: TestContext.Current.CancellationToken)).Taken);
 
@@ -894,7 +986,7 @@ public sealed class RunStopTests
         var claims = new LogOwnership(files, harness.Output, harness.Identity);
         var stops = new RunStops(files, harness.Identity, harness.Output, claims);
         var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
-        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, files);
+        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, files, harness.RunStates(files));
         var directory = layout.RunDirectory(Run);
 
         Assert.True((await claims.ClaimAsync(directory, RunId.Parse(Run), cancellationToken: token)).Taken);
@@ -1188,7 +1280,7 @@ public sealed class RunStopTests
         var claims = new LogOwnership(files, harness.Output, harness.Identity);
         var stops = new RunStops(files, harness.Identity, harness.Output, claims);
         var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
-        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, files);
+        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, files, harness.RunStates(files));
         var directory = layout.RunDirectory(Run);
 
         Directory.CreateDirectory(directory);
@@ -1294,6 +1386,7 @@ public sealed class RunStopTests
                 stops,
                 identity ?? harness.Identity,
                 harness.FileSystem,
+                harness.RunStates(),
                 clock),
             stops,
             new Core.Repository.HarnessLayout(temp.Path, temp.Path));

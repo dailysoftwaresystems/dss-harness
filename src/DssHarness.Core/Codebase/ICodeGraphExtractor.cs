@@ -201,6 +201,19 @@ public interface ICodeGraphExtractor
     bool LinksAlone => false;
 
     /// <summary>
+    /// Whether what gives a variable of a file's top its first value, and a type's own body, runs as the file is loaded, as JavaScript's and Python's do; false where that is
+    /// worked out once something asks for it, as Dart's, or by what builds the code.
+    /// </summary>
+    bool BodiesRun => false;
+
+    /// <summary>
+    /// Whether giving <paramref name="variable"/> another value may meet the one it had, so that what only gives it one may do otherwise by that: a value that runs code of its own
+    /// as nothing holds it any more, or a variable that is given one but once.
+    /// </summary>
+    /// <param name="variable">A variable of a file it read.</param>
+    bool GivingMeets(ExtractNode variable) => false;
+
+    /// <summary>
     /// Whether its language's names that no scope holds are a program's own (<see cref="DefinesForItsProgram"/>), as C's linker
     /// binds them: two files of a tree may each define one, for two programs. False where a name is one thing in the tree.
     /// </summary>
@@ -211,6 +224,13 @@ public interface ICodeGraphExtractor
     /// otherwise runs none of its constructors. False where a place may make one and say none, as a container handed a type does.
     /// </summary>
     bool SaysEachMaking => false;
+
+    /// <summary>
+    /// Whether code of its language may run <paramref name="node"/> and write no name of it: an operator, what ends a value, what a loop, a <c>with</c> or an index calls. A file bound to nothing that
+    /// writes no such name may yet run it, which an answer about its callers says (<see cref="CodebaseGraphNotBound"/>).
+    /// </summary>
+    /// <param name="node">A declaration of its language.</param>
+    bool RunsUnnamed(ExtractNode node) => false;
 
     /// <summary>Whether what a file of its language includes is text, put where the include stands: within a function's body, a table or an enumeration too.</summary>
     bool IncludesText => false;
@@ -248,7 +268,8 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="field">A member of a type.</param>
     /// <param name="named">What the field names: a type, a constant, a macro, a function.</param>
-    bool LiesBy(ExtractNode field, ExtractNode named) => false;
+    /// <param name="isBound">Whether the compiler bound the field's file and says what a type's fields lie by (<see cref="SaysMeasures"/>): then not what a template is given, of which the text tells nothing.</param>
+    bool LiesBy(ExtractNode field, ExtractNode named, bool isBound = false) => false;
 
     /// <summary>Whether code may ask how a value of <paramref name="type"/> lies in memory, by this part of its declaration: asked once a type, before any field of it (<see cref="LiesBy"/>).</summary>
     /// <param name="type">A type, as the file declares it.</param>
@@ -261,6 +282,9 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="node">A declaration of a file it read.</param>
     IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => [];
+
+    /// <summary>Whether the compiler that binds its files says what goes by the layout of a type (<see cref="CodeEdgeKinds.Measures"/>), so that nothing else of a file it bound does.</summary>
+    bool SaysMeasures => false;
 
     /// <summary>
     /// How its language compares the names the file at <paramref name="path"/> declares (<see cref="NameCase"/>): each as it

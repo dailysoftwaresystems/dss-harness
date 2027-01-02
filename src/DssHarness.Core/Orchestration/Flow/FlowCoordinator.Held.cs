@@ -130,6 +130,12 @@ public sealed partial class FlowCoordinator
             {
                 var words = HoldOf(instance, holds, out var cause);
                 var ready = words.Count == 0;
+
+                if (ready)
+                {
+                    AnswerWhatNeedsNoAgent(instance);
+                }
+
                 Kept(_readyOf[(int)ClassOf(instance)], instance, ready);
                 KeepForItsSeat(instance, ready, seat: cause is SeatOf);
                 KeepAsAFixMaker(instance, waits: true);
@@ -380,6 +386,7 @@ public sealed partial class FlowCoordinator
         TrackHeld(instance, waits);
         FixesTurned(instance);
         SettlingTurned(instance);
+        MendersTurned(instance);
         _holds.Release(instance);
 
         if (instance.Step.Repeat?.DecideAfter is not null
@@ -469,6 +476,9 @@ public sealed partial class FlowCoordinator
 
         _scopeAsked[scope] = now;
         _holds.Release(scope);
+
+        // An item a plan update brings to rest mends nothing for another any more.
+        _holds.Release(new MendedIn(scope));
         AskAgainWithin(scope);
     }
 

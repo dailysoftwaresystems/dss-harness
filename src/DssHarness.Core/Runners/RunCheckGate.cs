@@ -1,6 +1,7 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Output;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Runners;
@@ -127,7 +128,10 @@ public sealed class RunCheckGate(IHarnessOutput output)
                     HarnessExit.Refused,
                     $"a run check of '{scope.RunnerName}' names '{scope.RunnerName}' itself. "
                     + "A check confirms an entry from outside it; naming its own runner would either "
-                    + "recurse or confirm itself.");
+                    + "recurse or confirm itself.")
+                {
+                    Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative),
+                };
             }
 
             results.Add(await RunCheckAsync(

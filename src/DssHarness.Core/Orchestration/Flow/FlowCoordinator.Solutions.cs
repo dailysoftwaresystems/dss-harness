@@ -148,8 +148,9 @@ public sealed partial class FlowCoordinator
                 return;
             case "visitBound":
                 CarryingOut(instance, asked.Id);
-                _ = RaiseFor(instance, solution: (asked.Handler!, solution));
+                var raised = RaiseFor(instance, solution: (asked.Handler!, solution));
                 CarryingOut(instance, question: null);
+                SettleWhereNoneIsRaised(instance, raised);
                 return;
             case "recoveryBound":
                 FixOf(FixLeave.Unasked(instance, FixLeave.For.APersonsAnswer), asked);
@@ -159,6 +160,9 @@ public sealed partial class FlowCoordinator
                 // record names from the write that says its next is owed.
                 instance.Answered(new FlowAnswerGiven(asked.Id, FlowQuestions.Fix, solution, asked.Kind, instance.Attempt));
                 Retry(instance);
+                return;
+            case "failure" when IsTriage(instance) && solution.Length > 0:
+                FixAsThePersonSays(instance, solution, asked.Given[^1].By);
                 return;
             case "failure" when instance.Step.Type == "reason":
                 instance.Direction = solution;

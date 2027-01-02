@@ -622,13 +622,13 @@ public sealed partial class CommitStepTests
 
             if (within is not null)
             {
-                await kit.GitAsync(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Combine(within), within);
+                await kit.Harness.AddSubmoduleAsync(at, elsewhere.Combine(within), within, Token);
             }
 
             await kit.Harness.CommitAllAsync(at, "its files", Token);
         }
 
-        await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Combine("lib"), "lib");
+        await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Combine("lib"), "lib", Token);
         await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive");
         await kit.Harness.CommitAllAsync(kit.Main, "the submodules", Token);
 

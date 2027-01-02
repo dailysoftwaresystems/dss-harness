@@ -57,7 +57,7 @@ public sealed class ResultReadingMemoryTests
     {
         ResultDigest? digest;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             digest = PhaseDigest.Of(
                 new Streamed(lines),

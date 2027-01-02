@@ -5337,16 +5337,67 @@ public sealed class FlowPlanToldTests
             }));
 
     /// <summary>
+    /// A round's own <c>when</c> stands over work it is owed: where it builds only what its check passed, and the check says the owed work does not pass, nothing of it is built. Red where the work opens the round
+    /// all the same.
+    /// </summary>
+    [Fact]
+    public async Task OwedWorkItsCheckRefuses_IsNotBuiltInARoundThatAsksForThatCheck()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(DecidedAtItsReview("true", bound: 3, audited: true).Replace("      - name: items\n", "      - name: items\n        when: 'item-check.ok'\n", StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = AddingAThirdItem().On("item-check", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+        {
+            ["ok"] = run.Spelling.StartsWith("rounds#1.", StringComparison.Ordinal),
+            ["problems"] = new JsonArray(),
+            ["items"] = UnionOf(run),
+        }));
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            var audit = await UntilAskedAsync(coordinator, "anything else?");
+            Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
+            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+
+            // To the review of the round the work is owed to, past the group it would have been built in.
+            _ = await UntilAskedAsync(coordinator, "reviewed?");
+
+            var steps = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps;
+            Assert.Contains(steps, step => step.Instance == "rounds#2.items" && step.State == nameof(FlowInstanceState.Skipped));
+            Assert.Equal(["rounds#1.items[0].build"], steps.Where(step => step.Step == "rounds.items.build" && step.State == nameof(FlowInstanceState.Done)).Select(step => step.Instance));
+        }
+    }
+
+    /// <summary>
     /// Work a plan update owes a loop that ended at its decision - its until read true at its review - is carried all the
     /// same, as it is for a loop that ended at an iteration's end: the decision gives way to the work, which runs the loop
     /// again to its next iteration, and the iteration's own record says the loop went on there. Never a loop that runs
-    /// again only to end at the decision it had already read, the piece owed for ever.
+    /// again only to end at the decision it had already read, the piece owed for ever. And the check that opens the round runs for it where its own
+    /// <c>when</c> reads false there: red where the work is passed by with it, and the run ends done without it.
     /// </summary>
-    [Fact]
-    public async Task WorkOwedToALoopThatEndedAtItsDecision_IsCarriedToItsNextIteration()
+    /// <param name="passedByLater">Whether the check's <c>when</c> reads false in the iteration the work is owed to.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkOwedToALoopThatEndedAtItsDecision_IsCarriedToItsNextIteration(bool passedByLater)
     {
         using var temp = new TempDirectory();
-        var definition = Parse(DecidedAtItsReview("true", bound: 3, audited: true));
+        var written = DecidedAtItsReview("true", bound: 3, audited: true);
+
+        if (passedByLater)
+        {
+            // The check that opens the round has nothing of its own to do past the first iteration, and the round builds what it is given.
+            written = written
+                .Replace("      - name: item-check\n", "      - name: item-check\n        when: 'iteration == 1'\n", StringComparison.Ordinal)
+                .Replace("      - name: items\n", "      - name: items\n        when: '!empty(item-check.items)'\n", StringComparison.Ordinal);
+            Assert.Equal((2, 2), (written.Split("when: 'iteration == 1'").Length, written.Split("when: '!empty(item-check.items)'").Length));
+        }
+
+        var definition = Parse(written);
         var (harness, layout, records) = Records("r1", temp.Path, definition);
 
         using (records)
@@ -6744,7 +6795,7 @@ public sealed class FlowPlanToldTests
 
         var definition = Parse(Ended());
         var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
-        var check = new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform));
+        var check = new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output));
         var checks = new List<(string Instance, string Owed)>();
 
         // The check that opens the round is the real one, run where the run's repository is.

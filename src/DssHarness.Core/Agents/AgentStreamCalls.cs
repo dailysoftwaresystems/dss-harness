@@ -116,8 +116,13 @@ public static class AgentStreamCalls
 
                     break;
 
+                case ToolCallFinished { GoesOn: true }:
+                    // Its program goes on: the call is in flight until the wait that gives its own answer.
+                    break;
+
                 case ToolCallFinished finished:
                     _ = answered.Add(finished.Id);
+                    _ = answered.Add(finished.OfItsCall().Id);
                     break;
 
                 case RunStarted or RunFinished or SessionStarted or LaunchLeft or TurnRestarted:
@@ -169,7 +174,11 @@ public static class AgentStreamCalls
 
                     break;
 
-                case ToolCallFinished finished when tools.TryGetValue(finished.Id, out var tool) && InputOf(finished.Input) is { } input:
+                case ToolCallFinished { GoesOn: true }:
+                    // No answer of the call's own: the wait that gives it is read as the call's end.
+                    break;
+
+                case ToolCallFinished ended when ended.OfItsCall() is var finished && tools.TryGetValue(finished.Id, out var tool) && InputOf(finished.Input) is { } input:
                     yield return (finished.Id, tool, new AgentStreamCall(finished.Id, tool, input, finished.Result, finished.Ok, finished.Ran ?? finished.Ok), finished.At);
                     break;
             }

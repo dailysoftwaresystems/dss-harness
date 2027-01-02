@@ -58,6 +58,13 @@ public sealed record LegRunResult(
     public string? Closing { get; init; }
 
     /// <summary>
+    /// The run as its own record tells it, where a stop left legs of it without a line (<see cref="Unfinished"/>): how far
+    /// each had come by then, which is said beneath the ledger and never on a line of it - no leg it is of was judged;
+    /// <see langword="null"/> where none was left, or it could not be read.
+    /// </summary>
+    public RunState? AsLeft { get; init; }
+
+    /// <summary>
     /// The end raised that ended the run where something other than its legs raised it (<see cref="Stopped"/>) - a refusal
     /// of the whole run, or a stop raised beside what was met on its way out - as it was raised: its code and its words are
     /// the run's (<see cref="ExitCode"/>, <see cref="Message"/>), and what it carries beside them - a place the walk could
@@ -192,6 +199,8 @@ public sealed record LegRunResult(
     {
         ArgumentNullException.ThrowIfNull(shown);
 
+        var left = AsLeft is { } run ? RunStateReports.LegsLeft(run, shown) : null;
+
         return Stopped
             ? Report.ToJson(
                 ExitCode,
@@ -202,7 +211,9 @@ public sealed record LegRunResult(
                 MutationRecord,
                 Unfinished,
                 EndedBy is { } ended && KnownCauses.Stopped(ended) ? KnownCauses.RefusalAmong(ended) : null,
-                attempt)
-            : Report.ToJson(Cancelled, Unfinished, RunDirectory, shown, Run, MutationRecord, attempt);
+                attempt,
+                left,
+                EndedBy is { } raised ? EndMends.Of(raised) : null)
+            : Report.ToJson(Cancelled, Unfinished, RunDirectory, shown, Run, MutationRecord, attempt, left);
     }
 }

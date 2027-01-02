@@ -103,6 +103,23 @@ public static class AgentChildEnvironment
     }
 
     /// <summary>
+    /// The names of <paramref name="own"/> that what the agents wrote is built, tested and run without, by the same rule (<see cref="Of"/>): every one the
+    /// configuration appoints, and every secret-shaped one that <c>agentPolicy.keepEnvironment</c> does not give back. What the configuration sets for the work on purpose is set after.
+    /// </summary>
+    /// <param name="own">The names the tool's own environment holds.</param>
+    /// <param name="config">The configuration.</param>
+    public static IReadOnlyList<string> Taken(IEnumerable<string> own, HarnessConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(own);
+        ArgumentNullException.ThrowIfNull(config);
+
+        var appointed = AgentProviders.Resolve(config).Providers?.Appointed().Select(key => key.Name).ToHashSet(Platform.EnvironmentVariables.ConfiguredNames) ?? [];
+        var kept = AgentChildSettings.Of(config.AgentPolicy).KeepEnvironment;
+
+        return [.. own.Where(name => appointed.Contains(name) || (SecretShaped(name) && !kept.Contains(name, Platform.EnvironmentVariables.ConfiguredNames))).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
     /// The overrides a child of an agent is started with, each name taken away given as null: every appointed name, and
     /// every secret-shaped name <paramref name="own"/> holds that <paramref name="kept"/> does not give back - a name told
     /// in any case, as the runner takes a name away in every spelling - and <see cref="AgentMarker"/> set, which every

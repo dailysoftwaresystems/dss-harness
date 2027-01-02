@@ -140,6 +140,12 @@ public sealed class TestLegsTests
             [HostArgument.Of(AffectedAsk.Option), HostArgument.Carrying(ask.Carried()), HostArgument.Of(LegReported.Option)],
             TestLegs.HostArgumentsFor(whole with { Affected = ask }, "native"));
         Assert.Empty(TestLegs.HostArgumentsFor(whole with { EachTest = false }, "native"));
+
+        // Two that cannot run together both reach the host, which refuses them as a leg here does; neither is dropped unsaid.
+        var kept = new AffectedTogether(["Shop.CartTests"], [], null);
+        Assert.Equal(
+            [HostArgument.Of(AffectedAsk.Option), HostArgument.Carrying(ask.Carried()), HostArgument.Of(AffectedTogether.Option), HostArgument.Carrying(kept.Carried())],
+            TestLegs.HostArgumentsFor(whole with { EachTest = false, Affected = ask, Together = _ => kept }, "native"));
         Assert.True(DssHarness.Core.Runs.LegTestRun.Asked(here, whole, "native").EachTest);
         Assert.False(DssHarness.Core.Runs.LegTestRun.Asked(here, whole with { EachTest = false }, "native").EachTest);
 

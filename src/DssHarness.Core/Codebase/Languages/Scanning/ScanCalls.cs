@@ -40,6 +40,32 @@ internal sealed record ScanTypeArguments(IReadOnlySet<string> Punctuators, IRead
 /// </summary>
 internal static class ScanCalls
 {
+    /// <summary>What a framework of any language read here calls a mark by which a test may not run, by how the word begins.</summary>
+    private static readonly string[] Skipping = ["skip", "todo", "fixme", "xfail", "runIf", "runOn", "onlyOn", "testOn", "onPlatform", "importorskip", "markTestSkipped", "markTestIncomplete", "xit", "xtest", "xdescribe"];
+
+    /// <summary>
+    /// Whether the code of a test from the token <paramref name="from"/> to <paramref name="to"/>, with its marks, says it may not run: <c>it.skip</c>, <c>->todo()</c>,
+    /// <c>skip: true</c>, <c>@pytest.mark.skipif</c>, <c>test.skip(isMac)</c> in its body. Asked to choose a test that surely runs before one that may not, so any such word counts.
+    /// </summary>
+    /// <param name="scan">The text.</param>
+    /// <param name="from">The first token.</param>
+    /// <param name="to">The one past the last.</param>
+    /// <param name="marks">Whether only what stands in no braces is, as of a group, whose body is its tests'.</param>
+    public static bool MaySkip(ScannedText scan, int from, int to, bool marks)
+    {
+        for (var at = from; at < Math.Min(to, scan.Count); at = marks && scan.Is(at, "{") ? Math.Max(scan.Past(at), at + 1) : at + 1)
+        {
+            Work.Step();
+
+            if (scan.IsName(at) && scan.Text(at) is var word && Array.Exists(Skipping, mark => word.StartsWith(mark, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// The call whose name is the token at <paramref name="at"/>, where one is: the name, then a list of type arguments
     /// where the language writes them, then <c>(</c>; <see langword="null"/> where the name is one of its keywords, or no

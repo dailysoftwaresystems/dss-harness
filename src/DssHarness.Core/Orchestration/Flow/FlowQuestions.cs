@@ -154,6 +154,9 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// <param name="answer">The answer, as the question's options spell it.</param>
     internal bool GivesARound(string answer) => Loop is not null && FlowGrants.GivesARound(Held, answer);
 
+    /// <summary>The reason step a <c>runBudget</c> question was asked before, by its instance, which a <c>yes</c> lets start whatever like it came to; null for every other question, and where none was known.</summary>
+    public string? Before { get; internal set => Set(ref field, value); }
+
     /// <summary>Which submodules an answer to it lets the run change; null for a question that lets none.</summary>
     public FlowApproves? Approves { get; internal set => Set(ref field, value); }
 
@@ -248,7 +251,7 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     internal (string Answer, string? Text, string? Leaves) Carried(string answer, string? text)
         => Recommendation.Workaround is { } quick && (answer == FlowQuestions.Workaround || (answer == quick.Answer && text == quick.Told())) ? (quick.Answer, quick.Told(), quick.Leaves)
             : answer == FlowQuestions.Fix && text is null && Solution is { } solution ? (answer, solution, null)
-            : Kind == "runBudget" && answer == FlowQuestions.No ? ("abort", null, null)
+            : FlowQuestions.StopsTheRun(Kind, answer) ? ("abort", null, null)
             : Kind == "ask" && answer is FlowQuestions.Yes or FlowQuestions.No ? (FlowQuestions.Answer, Held.First(option => option.Answer == answer).Does, null)
             : (answer, text, Held.FirstOrDefault(option => option.Answer == answer)?.Leaves);
 
@@ -333,7 +336,8 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Blocks,
             Withdrawn,
             Loop,
-            Approves);
+            Approves,
+            Before);
 
     /// <summary>
     /// The question a record of <c>questions.jsonl</c> holds, whole - its state, every answer it was given with who gave
@@ -369,6 +373,7 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Withdrawn = entry.Withdrawn,
             Loop = entry.Loop,
             Approves = entry.Approves,
+            Before = entry.Before,
             RaisedBy = raisedBy,
             AgentQuestions = entry.Questions,
             Recommendation = entry.Recommendation ?? FlowRecommendation.NotSought,
@@ -496,8 +501,8 @@ public enum FlowEstimate
 /// </summary>
 public static class FlowQuestions
 {
-    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row, a cell both changed, a build output the repository does not show, a compiler other than the one declared, a way for a work item they disagree with, a submodule nobody approved, and what keeps one from being changed.</summary>
-    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement, Submodule, SubmoduleKept];
+    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row, a cell both changed, a build output the repository does not show, a compiler other than the one declared, a way for a work item they disagree with, a submodule nobody approved, what keeps one from being changed, a path too long for the machine, and a wait for another process's launch, which the run ends itself.</summary>
+    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement, Submodule, SubmoduleKept, PathTooLong, LaunchElsewhere];
 
     /// <summary>
     /// The question the run's budget asks at its reserve: whether to spend more. What asks for more money spends none of it,
@@ -523,12 +528,33 @@ public static class FlowQuestions
     /// <summary>The question a plan's check raises where something a person alone puts right keeps the run from changing a submodule the plan names (<see cref="PlanSubmodules"/>).</summary>
     public const string SubmoduleKept = "submoduleKept";
 
+    /// <summary>
+    /// The question a step waits on whose git was not run since the work of another process's launch may write there
+    /// (<see cref="Git.LaunchHold"/>): the run answers it itself, <c>retry</c>, once that launch's process has ended.
+    /// </summary>
+    public const string LaunchElsewhere = "launchElsewhere";
+
+    /// <summary>Who gave an answer the run gave itself (<see cref="LaunchElsewhere"/>).</summary>
+    public const string ByTheRun = "engine";
+
+    /// <summary>
+    /// The answer to the failure of a step whose wait for another fix closed a circle: it goes on without waiting for it. Asked in the place of <c>retry</c>, which would
+    /// have the step meet the same issue in the same tree.
+    /// </summary>
+    internal const string GoOn = "goOn";
+
     /// <summary>The answer to <see cref="SubmoduleKept"/> that has the plan do without the submodule: the check then answers it as a problem of the plan.</summary>
     public const string Without = "without";
 
+    /// <summary>
+    /// The question a step raises whose agent's worktree, or whose leg's own copy of its tree, would hold a path too long for this machine, met while the run is under way: a build made since the start went deeper than was counted then.
+    /// The machine keeps the step from working, never the work, so the run waits for its person and the step runs again (<see cref="FlowStepRunners"/>).
+    /// </summary>
+    public const string PathTooLong = "pathTooLong";
+
     /// <summary>Whether a question of <paramref name="kind"/> may be waited on by steps beside the one that asked it: one question for one thing.</summary>
     /// <param name="kind">The question's kind.</param>
-    internal static bool Shared(string kind) => kind is BuildOutputs or Submodule;
+    internal static bool Shared(string kind) => kind is BuildOutputs or Submodule or PathTooLong;
 
     /// <summary>The type of a question whether one thing is done: answered <see cref="Yes"/> or <see cref="No"/>, which has one plain meaning.</summary>
     public const string YesNo = "yesNo";
@@ -653,6 +679,11 @@ public static class FlowQuestions
         var at = held.TakeWhile(option => option.Answer is not ("abort" or Idea) && (kind == "pause" || option.Answer is not ("skip" or "accept" or "fail"))).Count();
         return [.. held.Take(at), new FlowQuestionOption(Plan, FlowAnswerDoes.Of(kind, Plan), TextOptional: true), .. held.Skip(at)];
     }
+
+    /// <summary>Whether <paramref name="answer"/> to a question of <paramref name="kind"/> stops the run: an <c>abort</c>, or a no to a run past its budget.</summary>
+    /// <param name="kind">The question's kind.</param>
+    /// <param name="answer">The answer.</param>
+    internal static bool StopsTheRun(string kind, string answer) => answer == "abort" || (kind == "runBudget" && answer == No);
 
     /// <summary>
     /// Whether <paramref name="answer"/> leaves a question of <paramref name="kind"/> open, to be answered still: an
@@ -835,6 +866,10 @@ public static class FlowQuestions
                     return [Yes, No, "abort"];
                 case SubmoduleKept:
                     return ["retry", Without, "abort"];
+                case PathTooLong:
+                    return ["retry", "abort"];
+                case LaunchElsewhere:
+                    return ["retry", "fail", "abort"];
                 case Disagreement:
                     return [Keep, Mine, "abort"];
                 default:
@@ -868,6 +903,7 @@ public static class FlowQuestions
             "turnLimit" or "stepBudget" or "truncated" or "contextLimit"
                 => DssHarness.Core.Results.HarnessExit.CommandFailed,
             "noChecks" => 2,
+            LaunchElsewhere => DssHarness.Core.Git.GitFailure.Exit,
             "checksPending" or "checksUnsettled" => DssHarness.Core.Results.HarnessExit.Incomplete,
             _ => DssHarness.Core.Results.HarnessExit.CommandFailed,
         };
@@ -955,8 +991,7 @@ public static class FlowQuestions
 
         return question.Kind switch
         {
-            "foldConflicts" => $"{step} was refused: paths both trees changed conflict in their three-way merge: {string.Join(", ", question.Named)}"
-                + (dry.Lines.Count > 0 ? $"\n{string.Join("\n", dry.Lines)}" : string.Empty),
+            "foldConflicts" => FlowStepResult.Said($"{step} was refused: paths both trees changed conflict in their three-way merge: {string.Join(", ", question.Named)}", dry.Lines),
             FoldOutside => $"{step}: the fold of '{dry.Agent}' would write {named}, which {(question.Named.Count == 1 ? "is" : "are")} outside the paths its within names"
                 + (dry.OutsideSaid is { } said ? $"; {said}" : string.Empty),
             _ => $"{step} was not applied: it lacks what nobody gave ({question.Kind}) for {named}: {dry.Summary}",
@@ -985,12 +1020,13 @@ public static class FlowQuestions
 
     /// <summary>
     /// The recommendation the engine gives a question itself, so no advisor is paid for one: of a question about what the
-    /// configuration lacks, whose own words say what to declare and where; null for every other.
+    /// configuration lacks, whose own words say what to declare and where, and of every failure no change of the code mends; null for every other.
     /// </summary>
     /// <param name="kind">The question's kind.</param>
     /// <param name="cause">What the step it asks of failed for.</param>
     /// <param name="options">The answers it takes.</param>
-    public static FlowRecommendation? OwnRecommendation(string kind, Results.OutcomeCause cause, IReadOnlyList<string> options)
+    /// <param name="mendedBy">Who can mend what the step it asks of failed for; null where it asks of no failure.</param>
+    public static FlowRecommendation? OwnRecommendation(string kind, Results.OutcomeCause cause, IReadOnlyList<string> options, Results.EndMendedBy? mendedBy = null)
         => kind == BuildOutputs
             ? options.Contains(Choose, StringComparer.Ordinal)
                 ? new FlowRecommendation("given", Choose, Why: "nothing the run could read shows the file, and you know what your build makes", By: "engine")
@@ -1001,8 +1037,16 @@ public static class FlowQuestions
                 ? new FlowRecommendation("given", Yes, Why: "the work item passed its check, and what it is to change lies in that repository; no is right where you mean this run to leave that repository alone", By: "engine")
             : kind == SubmoduleKept
                 ? new FlowRecommendation("given", "retry", Why: "what the question names is put right outside the run, and the plan then stands as it is", By: "engine")
+            : kind == PathTooLong
+                ? new FlowRecommendation("given", "retry", Why: "what the question names is put right outside the run, and the step goes on once it is", By: "engine")
+            : kind == LaunchElsewhere
+                ? new FlowRecommendation("given", "retry", Why: "nothing is to be done: the run gives this answer itself once what it waits for has ended, and until then the step would be refused again", By: "engine")
             : kind == "failure" && cause == Results.OutcomeCause.Configuration
                 ? new FlowRecommendation("given", "retry", Why: "the leg's line says what config.json is to say: put it right, commit it, and the step runs again", By: "engine")
+            : kind == "failure" && options.Contains("retry", StringComparer.Ordinal) && mendedBy is Results.EndMendedBy.ItsOwnTime
+                ? new FlowRecommendation("given", "retry", Why: "nothing is to be done: the run gives this answer itself after a while, as often as it takes until what stands in the way has gone", By: "engine")
+            : kind == "failure" && options.Contains("retry", StringComparer.Ordinal) && mendedBy is Results.EndMendedBy.Person
+                ? new FlowRecommendation("given", "retry", Why: "no change of the code mends it: put right what the question names, and the step runs again", By: "engine")
                 : null;
 
     /// <summary>The question kind a reason step's limit is, by the limit a runner reports.</summary>

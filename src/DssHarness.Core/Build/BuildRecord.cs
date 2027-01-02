@@ -45,11 +45,20 @@ internal sealed record BuildRecord(
     /// <summary>The project the build was of, by its name: several can be built in one directory, and what one's build took up says nothing of another's. <see langword="null"/> where an earlier version recorded it.</summary>
     public string? Project { get; init; }
 
+    /// <summary>The configuration the build was told, where its generator may hold several (<see cref="CMakeAdapter.ConfigurationTold"/>): no file of the build's own says which it made. By its name, which its directories and CMake's cache beside this hold too. <see langword="null"/> where it was told none, and where an earlier version recorded it.</summary>
+    public string? Configuration { get; init; }
+
     /// <summary>
     /// What the directory's files held together as the build finished; <see langword="null"/> for a build
     /// that never finished, whose directory could not then be read, or that an earlier version recorded.
     /// </summary>
     public long? Bytes { get; init; }
+
+    /// <summary>
+    /// The length of the longest path the build left below the directory, but for what no target of it makes any more: what a build of the variant in another tree is counted to need
+    /// (<see cref="Worktrees.PathReserves"/>). <see langword="null"/> where <see cref="Bytes"/> is.
+    /// </summary>
+    public int? Deepest { get; init; }
 
     /// <summary>
     /// What the build was given that its build system does not wholly work out again (<see cref="IBuildAdapter.GivenUnkept"/>), each by
@@ -163,9 +172,16 @@ internal sealed record BuildRecord(
 
     private const string BytesPrefix = "size ";
 
+    /// <summary>What the line saying how long the longest path left there is starts with.</summary>
+    private const string DeepestPrefix = "deepest ";
+
     /// <summary>What the line naming the project starts with, a word before the name as every line of a name has.</summary>
     private const string ProjectPrefix = "built ";
     private const string OfProject = "for";
+
+    /// <summary>What the line naming the configuration the build was told starts with, a word before the name likewise.</summary>
+    private const string ConfigurationPrefix = "told ";
+    private const string OfConfiguration = "config";
 
     /// <summary>What every line holding the hash of what the build was given starts with, its name after it.</summary>
     private const string GivenPrefix = "given ";
@@ -230,9 +246,19 @@ internal sealed record BuildRecord(
             text.Append(BytesPrefix).Append(bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
+        if (Deepest is { } deepest)
+        {
+            text.Append(DeepestPrefix).Append(deepest.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+
         if (Project is { Length: > 0 } project)
         {
             text.Append(ProjectPrefix).Append(OfProject).Append(' ').Append(Name(project)).Append('\n');
+        }
+
+        if (Configuration is { Length: > 0 } configuration)
+        {
+            text.Append(ConfigurationPrefix).Append(OfConfiguration).Append(' ').Append(Name(configuration)).Append('\n');
         }
 
         Add(GivenPrefix, Given);
@@ -366,6 +392,37 @@ internal sealed record BuildRecord(
     public static long? BytesIn(IFileSystem fileSystem, string buildDirectory) => In(fileSystem, buildDirectory)?.Bytes;
 
     /// <summary>
+    /// How long the longest path is that the build that last finished in <paramref name="buildDirectory"/> recorded it left there, or <see langword="null"/> where nothing did. Read to its line
+    /// alone, which stands before all a build lists of its tree: every worktree made asks it of each tree there is.
+    /// </summary>
+    /// <param name="fileSystem">Reads the record.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    public static int? DeepestIn(IFileSystem fileSystem, string buildDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        try
+        {
+            using var reader = new StreamReader(UnfollowedFiles.OpenRead(fileSystem, buildDirectory, Path.Combine(buildDirectory, FileName)));
+
+            while (reader.ReadLine() is { } line && !line.StartsWith(ProjectPrefix, StringComparison.Ordinal))
+            {
+                if (line.StartsWith(DeepestPrefix, StringComparison.Ordinal)
+                    && int.TryParse(line.AsSpan(DeepestPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+                {
+                    return length;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// When the newest file the build that last finished in <paramref name="buildDirectory"/> left was written, as it
     /// recorded it, or <see langword="null"/> where nothing did: what a file dated forward must be dated past, so no
     /// output of that build is dated after it.
@@ -426,7 +483,9 @@ internal sealed record BuildRecord(
         var variant = next < lines.Count ? lines[next] : string.Empty;
         WrittenFile? newest = null;
         string? project = null;
+        string? configuration = null;
         long? bytes = null;
+        int? deepest = null;
         var contents = new Dictionary<string, string>(StringComparer.Ordinal);
         var written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         var given = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -452,9 +511,18 @@ internal sealed record BuildRecord(
             {
                 bytes = size;
             }
+            else if (line.StartsWith(DeepestPrefix, StringComparison.Ordinal)
+                && int.TryParse(line.AsSpan(DeepestPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var length))
+            {
+                deepest = length;
+            }
             else if (Split(line, ProjectPrefix) is (OfProject, var built))
             {
                 project = built;
+            }
+            else if (Split(line, ConfigurationPrefix) is (OfConfiguration, var toldOne))
+            {
+                configuration = toldOne;
             }
             else if (Split(line, GivenPrefix) is (var hash, var name))
             {
@@ -526,7 +594,9 @@ internal sealed record BuildRecord(
         return new BuildRecord(unordered, variant, newest, contents, written)
         {
             Project = project,
+            Configuration = configuration,
             Bytes = bytes,
+            Deepest = deepest,
             Given = given,
             Defined = defined,
 

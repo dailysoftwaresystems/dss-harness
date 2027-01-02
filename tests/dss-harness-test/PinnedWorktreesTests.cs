@@ -67,23 +67,39 @@ public sealed class PinnedWorktreesTests
     /// <summary>
     /// A linked worktree inside the main checkout, at a place git does not ignore, is one entry of what git finds there while the
     /// work writes the git directory, as where nothing is pinned, and none of its files is: so an agent made then is handed the
-    /// checkout's own uncommitted work and nothing of that worktree. A tracked file under a <c>.git</c> file that names the
+    /// checkout's own uncommitted work and nothing of that worktree - whether it is this repository's or another's, and whether
+    /// the work writes the git directory or the isolation seals it. A tracked file under a <c>.git</c> file that names the
     /// worktree's record is changed all the same.
     /// </summary>
-    [Fact]
-    public async Task AWorktreeInsideTheTree_IsNoUncommittedWorkOfIt_WhileTheWorkRuns()
+    /// <param name="another">Whether it is the worktree of another repository.</param>
+    /// <param name="writesGit">Whether the work writes the git directory.</param>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task AWorktreeInsideTheTree_IsNoUncommittedWorkOfIt_WhileTheWorkRuns(bool another, bool writesGit)
     {
+        using var elsewhere = new TempDirectory();
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var main = (await kit.Harness.GitClient.GetRepositoryRootAsync(kit.Main, Token))!;
         var git = Path.Combine(main, ".git");
-        await kit.GitAsync(main, "worktree", "add", "--quiet", "--detach", Path.Combine(main, "seen", "inside"));
+
+        if (another)
+        {
+            await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+            await File.WriteAllTextAsync(elsewhere.Combine("theirs.txt"), "theirs\n", Token);
+            await kit.Harness.CommitAllAsync(elsewhere.Path, "theirs", Token);
+        }
+
+        await kit.GitAsync(another ? elsewhere.Path : main, "worktree", "add", "--quiet", "--detach", Path.Combine(main, "seen", "inside"));
         await File.WriteAllTextAsync(Path.Combine(main, "made.txt"), "made\n", Token);
         await File.WriteAllTextAsync(Path.Combine(main, "a.txt"), "changed\n", Token);
         await File.WriteAllTextAsync(Path.Combine(main, "docs", "x.md"), "changed\n", Token);
 
         var pins = new GitDirectoryPins();
-        pins.Pin(main, git, git, written: [main], writesGitDirectory: true);
+        pins.Pin(main, git, git, written: [main], writesGitDirectory: writesGit);
         var pinned = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
 
         async Task<IReadOnlyList<string>> ChangedAsync(IGitClient asked) => [.. (await asked.ReadStatusAsync(main, Token)).SelectMany(entry => entry.Paths).Select(name => name.Text).Order(StringComparer.Ordinal)];
@@ -103,6 +119,11 @@ public sealed class PinnedWorktreesTests
         Assert.Equal("changed\n", await File.ReadAllTextAsync(Path.Combine(kit.Worktree("a1"), "a.txt"), Token));
         Assert.True(File.Exists(Path.Combine(kit.Worktree("a1"), "made.txt")));
         Assert.False(Directory.Exists(Path.Combine(kit.Worktree("a1"), "seen")));
+
+        if (another)
+        {
+            return;
+        }
 
         await File.WriteAllTextAsync(Path.Combine(main, "docs", ".git"), $"gitdir: {Path.Combine(git, "worktrees", "inside")}\n", Token);
         await File.WriteAllTextAsync(Path.Combine(git, "worktrees", "inside", "gitdir"), Path.Combine(main, "docs", ".git") + "\n", Token);
@@ -275,30 +296,6 @@ public sealed class PinnedWorktreesTests
 
         Assert.Equal([Path.Combine(Inside("before"), ".git"), Path.Combine(Inside("made"), ".git")], await HeldAsync());
         Assert.Empty(looks.Seen);
-    }
-
-    /// <summary>A file system that keeps each path asked of it that holds <paramref name="name"/>.</summary>
-    private sealed class Looks(IFileSystem inner, string name) : PassThroughFileSystem(inner)
-    {
-        public List<string> Seen { get; } = [];
-
-        public override bool FileExists(string path) => base.FileExists(Asked(path));
-
-        public override bool DirectoryExists(string path) => base.DirectoryExists(Asked(path));
-
-        public override PathKind KindOf(string path) => base.KindOf(Asked(path));
-
-        public override PathKind KindOf(string path, bool linkKind) => base.KindOf(Asked(path), linkKind);
-
-        private string Asked(string path)
-        {
-            if (path.Contains(name, StringComparison.Ordinal))
-            {
-                Seen.Add(path);
-            }
-
-            return path;
-        }
     }
 
     private static async Task<Scene> SceneAsync(string kind, bool pins = true)

@@ -71,6 +71,21 @@ public sealed class SshHostNames(
     }
 
     /// <summary>
+    /// The repository on a forge as the forge's tool takes it: over ssh, on the host ssh's configuration dials
+    /// (<see cref="HostNameAsync"/>), ssh asked where git's push starts it; where it names none, and where the address is not over
+    /// ssh, as the address names it.
+    /// </summary>
+    /// <param name="address">The address of the remote.</param>
+    /// <param name="checkout">The checkout the push is from.</param>
+    /// <param name="cancellationToken">Stops ssh, and the wait.</param>
+    public async Task<GitForgeAddress> DialedAsync(GitForgeAddress address, string checkout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+
+        return address.OverSsh && await HostNameAsync(address.Host, checkout, cancellationToken).ConfigureAwait(false) is { } dialed ? address with { Host = dialed } : address;
+    }
+
+    /// <summary>
     /// Where ssh takes a push to <paramref name="address"/>, as a clause a person reads after the repository the address names: what ssh's configuration makes of
     /// the host, its port and the way there, else that it cannot be told (<see cref="Untold"/>). Null where ssh reaches the very host and port the address names,
     /// and where the address is not over ssh. ssh is asked as git calls it: by the command git's own settings name, with the address's user and port.

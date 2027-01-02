@@ -61,6 +61,45 @@ public sealed partial class CodebaseGraphToolTests
             .. more,
         ]);
 
+    /// <summary>A place an answer that lists places gives of <paramref name="card"/>, as <see cref="Flat"/> writes one.</summary>
+    private static string Decides(GraphCard card, string how) => $"{card.Path}:{card.Start}{(card.End > card.Start ? $"-{card.End}" : string.Empty)} {how}";
+
+    private static string Decides(CodebaseGraphQueries queries, GraphCard card, string how) => queries.Holds(card.Id) ? Decides(card, how) : throw new ArgumentException(card.Id);
+
+    /// <summary>
+    /// The lines of an answer that lists places by file (<c>path</c>, then <c>  Type.Name does 12 40-44; more 50</c>), each place a line of its own, <c>path:lines what</c>: of a declaration what it does as a whole, then the lines
+    /// of a literal or of the text in it. Every other line as it is.
+    /// </summary>
+    internal static string[] Flat(string answer)
+    {
+        var said = new List<string>();
+        var path = string.Empty;
+
+        foreach (var line in answer.Split('\n'))
+        {
+            var words = string.Join('|', GraphSiteHows.All.Select(System.Text.RegularExpressions.Regex.Escape));
+
+            if (System.Text.RegularExpressions.Regex.Match(line, $"^  (.*? )?(?<said>(?:{words})(?:,| \\(| \\d).*)$") is { Success: true } place)
+            {
+                var given = place.Groups["said"].Value.Split("; ")
+                    .Select(one => System.Text.RegularExpressions.Regex.Match(one, "^(?<how>.*?)(?<at>(?: \\d+(?:-\\d+)?)+)$"))
+                    .SelectMany(one => one.Groups["at"].Value.Trim().Split(' ').Select(at => (How: one.Groups["how"].Value, At: at)))
+                    .OrderBy(one => one.How is GraphSiteHows.Text or GraphSiteHows.HoldsTheLiteral);
+                said.AddRange(given.Select(one => $"{path}:{one.At} {one.How}"));
+            }
+            else if (System.Text.RegularExpressions.Regex.Match(line, @"^(?<path>[^\s…]*[./]\S*|Makefile|Dockerfile)( … goes on)?$") is { Success: true } file)
+            {
+                path = file.Groups["path"].Value;
+            }
+            else
+            {
+                said.Add(line);
+            }
+        }
+
+        return [.. said];
+    }
+
     /// <summary>The places that decide a value.</summary>
     public sealed class Sites
     {
@@ -90,18 +129,17 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal(
                 [
                     "every place that decides 'Area':",
-                    "csharp in project Demo.csproj (4):",
-                    "  c9e2b2 member public static double Total(IShape[] shapes) | src/Geometry.cs:5-14 #7294fa2d | 2 caller(s), 1 callee(s) | calls",
-                    "  bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s) | defines",
-                    "  51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s) | defines, implements",
-                    "  473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated | defines, a line holds it",
-                    "      src/Shapes.g.cs:6 public double Area()",
+                    "src/Geometry.cs:5-14 calls",
+                    "src/Shapes.cs:6 defines",
+                    "src/Shapes.cs:12-15 defines, implements",
+                    "src/Shapes.g.cs:6-9 defines",
+                    "src/Shapes.g.cs:6 a line holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 1 hit(s)",
                     OutlinedRoot,
                     LimitsOf("csharp"),
                 ],
-                answer.Text.Split('\n'));
+                Flat(answer.Text));
             Assert.Equal(1, answer.Paging!.Pages);
             Assert.Equal(4, answer.Paging.Total);
             Assert.Equal(["csharp:/Demo/Demo.Circle.Area()", "csharp:/Demo/Demo.Generated.Square.Area()", "csharp:/Demo/Demo.IShape.Area()"], answer.Facts.Asked);
@@ -121,16 +159,14 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, await QueriesAsync(tree));
 
             var byHandle = await AskAsync(tool, """{"op":"sites","data":"51b3dd"}""");
-            var lines = byHandle.Text.Split('\n');
+            var lines = Flat(byHandle.Text);
 
             Assert.Equal(
                 [
                     "every place that decides '51b3dd':",
-                    "csharp in project Demo.csproj (3):",
-                    "  c9e2b2 member public static double Total(IShape[] shapes) | src/Geometry.cs:5-14 #7294fa2d | 2 caller(s), 1 callee(s) | calls",
-                    "  51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s) | defines",
-                    "  473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated | a line holds it",
-                    "      src/Shapes.g.cs:6 public double Area()",
+                    "src/Geometry.cs:5-14 calls",
+                    "src/Shapes.cs:12-15 defines",
+                    "src/Shapes.g.cs:6 a line holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 1 hit(s)",
                     OutlinedRoot,
@@ -141,7 +177,7 @@ public sealed partial class CodebaseGraphToolTests
             foreach (var data in new[] { "csharp:/Demo/Demo.Circle.Area()", "src/Shapes.cs:14", "Demo.Circle.Area", "Demo::Circle::Area", "Circle.Area" })
             {
                 var other = await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""");
-                var said = other.Text.Split('\n');
+                var said = Flat(other.Text);
 
                 Assert.Equal($"every place that decides '{data}':", said[0]);
                 Assert.Equal(lines[1..], said[1..]);
@@ -162,16 +198,15 @@ public sealed partial class CodebaseGraphToolTests
 
             var answer = await AskAsync(tool, """{"op":"sites","data":"Payments.TimeoutSeconds"}""");
             var key = queries.Card("json:config/app.json#Payments.TimeoutSeconds");
-            var lines = answer.Text.Split('\n');
+            var lines = Flat(answer.Text);
 
             // The key's place stands in a JSON file alone: the limits of JSON end the answer, and neither C#'s - no file of it
             // holds the key or its last name - nor the README's, which shows no place, are said.
             Assert.Equal(
                 [
                     "every place that decides 'Payments.TimeoutSeconds':",
-                    "json in project Demo.csproj (1):",
-                    $"  {GraphLines.Of(key)} | holds the key, a line holds it",
-                    "      config/app.json:3 \"TimeoutSeconds\": 30",
+                    Decides(key, "holds the key"),
+                    "config/app.json:3 a line holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
                     "coverage: 3 file(s) the graph outlines (.csproj, .json, .md), their values and their text held by no literal of it, searched by text too - 1 hit(s)",
@@ -197,8 +232,8 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => path is not ("src/Keys.cs" or "src/Geometry.cs" or "src/Hidden.cs"));
 
             var named = await AskAsync(tool, """{"op":"sites","data":"Area"}""");
-            var quoted = (await AskAsync(tool, """{"op":"sites","data":"\"Area\""}""")).Text.Split('\n');
-            var hidden = (await AskAsync(tool, """{"op":"sites","data":"'Hidden value'"}""")).Text.Split('\n');
+            var quoted = Flat((await AskAsync(tool, """{"op":"sites","data":"\"Area\""}""")).Text);
+            var hidden = Flat((await AskAsync(tool, """{"op":"sites","data":"'Hidden value'"}""")).Text);
             var fallback = (await AskAsync(tool, """{"op":"find","query":"Okapi"}""")).Text.Split('\n')[^1];
 
             // The text fallback takes every file, Keys.cs, Hidden.cs and Geometry.cs among them, and says those three are left out; a sites answer
@@ -210,18 +245,17 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal(
                 [
                     "every place that decides 'Area':",
-                    "csharp in project Demo.csproj (3):",
-                    "  bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s) | defines",
-                    "  51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s) | defines, implements",
-                    "  473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated | defines, a line holds it",
-                    "      src/Shapes.g.cs:6 public double Area()",
+                    "src/Shapes.cs:6 defines",
+                    "src/Shapes.cs:12-15 defines, implements",
+                    "src/Shapes.g.cs:6-9 defines",
+                    "src/Shapes.g.cs:6 a line holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 1 hit(s)",
                     OutlinedRoot,
                     LimitsOf("csharp"),
                     "2 place(s) left out: in files your reads do not reach",
                 ],
-                named.Text.Split('\n'));
+                Flat(named.Text));
             Assert.Equal(["csharp:/Demo/Demo.Circle.Area()", "csharp:/Demo/Demo.Generated.Square.Area()", "csharp:/Demo/Demo.IShape.Area()"], named.Facts.Asked);
 
             // A literal a file the reads do not reach holds is no place shown, and is counted; a quoted value takes every file the
@@ -232,7 +266,7 @@ public sealed partial class CodebaseGraphToolTests
             // Where every place is in such a file, the answer says so, and what it searched by text holds none.
             Assert.Equal(
                 [
-                    "every place that decides the literal 'Hidden value':",
+                    "every place that holds 'Hidden value':",
                     "every place the graph holds of it is in a file your reads do not reach, and no line of the files searched by text holds it",
                 ],
                 hidden[..2]);
@@ -256,7 +290,7 @@ public sealed partial class CodebaseGraphToolTests
             tree.Write("docs/new.txt", "A new Okapi arrived.\n");
             var tool = Tool(tree, queries, sync: false);
 
-            var answer = (await AskAsync(tool, """{"op":"sites","data":"Okapi"}""")).Text.Split('\n');
+            var answer = Flat((await AskAsync(tool, """{"op":"sites","data":"Okapi"}""")).Text);
             var guide = queries.AtLine("docs/guide.md", 3)!;
 
             // The text fallback's notes of the same tree, from a find no node's name, summary or path matches: the guide's section
@@ -268,14 +302,10 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal(
                 [
                     "every place that decides 'Okapi':",
-                    ".txt in project Demo.csproj (2):",
-                    "  docs/new.txt:1 A new Okapi arrived.",
-                    "  docs/zoo.txt:1 An Okapi grazes here.",
-                    "Makefile in project Demo.csproj (1):",
-                    "  Makefile:2 echo Okapi",
-                    "markdown in project Demo.csproj (1):",
-                    $"  {GraphLines.Of(guide)} | a line holds it",
-                    "      docs/guide.md:3 An Okapi lives here.",
+                    "Makefile:2 a line holds it",
+                    "docs/guide.md:3 a line holds it",
+                    "docs/new.txt:1 a line holds it",
+                    "docs/zoo.txt:1 a line holds it",
                     "coverage: 2 file(s) the graph lists only (.txt, Makefile) searched by text - 2 hit(s)",
                     "coverage: 1 file(s) the graph does not hold, written since its last sync or kept out of it (.txt), searched by text - 1 hit(s)",
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
@@ -302,15 +332,13 @@ public sealed partial class CodebaseGraphToolTests
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
 
-            var answer = (await AskAsync(tool, """{"op":"sites","data":"CancelPendingRequests"}""")).Text.Split('\n');
+            var answer = Flat((await AskAsync(tool, """{"op":"sites","data":"CancelPendingRequests"}""")).Text);
 
             Assert.Equal(
                 [
                     "every place that decides 'CancelPendingRequests':",
-                    "csharp in project Demo.csproj (2):",
-                    $"  {GraphLines.Of(CardOf(queries, "Caller.Run"))} | a line holds it",
-                    "      src/Caller.cs:7 client.CancelPendingRequests();",
-                    $"  {GraphLines.Of(CardOf(queries, "Pinger.CancelPendingRequests"))} | defines",
+                    "src/Caller.cs:7 a line holds it",
+                    Decides(queries, CardOf(queries, "Pinger.CancelPendingRequests"), "defines"),
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
                     OutlinedRoot,
@@ -335,18 +363,18 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, queries);
 
             var selector = await AskAsync(tool, """{"op":"sites","data":".btn-primary"}""");
-            var lines = selector.Text.Split('\n');
+            var lines = Flat(selector.Text);
             var rule = queries.Card("css:web/site.css#.btn-primary");
 
             Assert.Equal(["css:web/site.css#.btn-primary"], selector.Facts.Asked);
-            Assert.Contains($"  {GraphLines.Of(rule)} | defines, a line holds it", lines);
-            Assert.Contains("      web/site.css:1 .btn-primary {", lines);
-            Assert.Contains($"  {GraphLines.Of(CardOf(queries, "mark"))} | holds the literal", lines);
-            Assert.Contains("      web/app.ts:2 holds the literal 'btn-primary'", lines);
-            Assert.Contains($"  {GraphLines.Of(CardOf(queries, "find"))} | holds the literal", lines);
-            Assert.Contains("      web/app.ts:6 holds the literal 'button.btn-primary'", lines);
+            Assert.Contains(Decides(rule, "defines"), lines);
+            Assert.Contains("web/site.css:1 a line holds it", lines);
+            Assert.Contains("\n  mark holds the literal 2", selector.Text, StringComparison.Ordinal);
+            Assert.Contains("web/app.ts:2 holds the literal", lines);
+            Assert.Contains("\n  find holds the literal 6", selector.Text, StringComparison.Ordinal);
+            Assert.Contains("web/app.ts:6 holds the literal", lines);
             Assert.Contains("coverage: '.btn-primary' searched as a rule writes it and as the name 'btn-primary', a whole word of a class list", lines);
-            Assert.DoesNotContain(lines, line => line.Contains("btn-primary-outline", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, line => line.StartsWith("web/app.ts:10", StringComparison.Ordinal) || line.StartsWith("web/site.css:5", StringComparison.Ordinal));
 
             // The search itself: the selector with no character of a class's name after it, and its name a whole word of a class list.
             var search = GraphSitesSearch.Of(".btn-primary");
@@ -377,24 +405,24 @@ public sealed partial class CodebaseGraphToolTests
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
 
-            async Task<string[]> Sections(string data, int count) => (await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text.Split('\n')[..count];
+            async Task<string[]> Sections(string data, int count) => Flat((await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text)[..count];
 
-            var animal = GraphLines.Of(CardOf(queries, "Animal.Sound"));
-            var dog = GraphLines.Of(CardOf(queries, "Dog.Sound"));
-            var animalPy = GraphLines.Of(CardOf(queries, "Animal.sound"));
-            var dogPy = GraphLines.Of(CardOf(queries, "Dog.sound"));
+            var animal = CardOf(queries, "Animal.Sound");
+            var dog = CardOf(queries, "Dog.Sound");
+            var animalPy = CardOf(queries, "Animal.sound");
+            var dogPy = CardOf(queries, "Dog.sound");
 
-            Assert.Equal(["every place that decides 'Animal.Sound':", "csharp in project Demo.csproj (2):", $"  {animal} | defines", $"  {dog} | overrides", ListedZoo], await Sections("Animal.Sound", 5));
-            Assert.Equal(["every place that decides 'Dog.Sound':", "csharp in project Demo.csproj (2):", $"  {animal} | overrides", $"  {dog} | defines", ListedZoo], await Sections("Dog.Sound", 5));
-            Assert.Equal(["every place that decides 'Animal.sound':", "python in project Demo.csproj (2):", $"  {animalPy} | defines", $"  {dogPy} | overrides", ListedZoo], await Sections("Animal.sound", 5));
-            Assert.Equal(["every place that decides 'Dog.sound':", "python in project Demo.csproj (2):", $"  {animalPy} | overrides", $"  {dogPy} | defines", ListedZoo], await Sections("Dog.sound", 5));
+            Assert.Equal(["every place that decides 'Animal.Sound':", Decides(animal, "defines"), Decides(dog, "overrides"), ListedZoo], await Sections("Animal.Sound", 4));
+            Assert.Equal(["every place that decides 'Dog.Sound':", Decides(animal, "overrides"), Decides(dog, "defines"), ListedZoo], await Sections("Dog.Sound", 4));
+            Assert.Equal(["every place that decides 'Animal.sound':", Decides(animalPy, "defines"), Decides(dogPy, "overrides"), ListedZoo], await Sections("Animal.sound", 4));
+            Assert.Equal(["every place that decides 'Dog.sound':", Decides(animalPy, "overrides"), Decides(dogPy, "defines"), ListedZoo], await Sections("Dog.sound", 4));
 
             // The type's implements, and the interface member's dispatch: each reaches its implementation alone.
-            var circle = (await AskAsync(tool, """{"op":"sites","data":"IShape"}""")).Text.Split('\n');
-            var area = (await AskAsync(tool, """{"op":"sites","data":"IShape.Area"}""")).Text.Split('\n');
+            var circle = Flat((await AskAsync(tool, """{"op":"sites","data":"IShape"}""")).Text);
+            var area = Flat((await AskAsync(tool, """{"op":"sites","data":"IShape.Area"}""")).Text);
 
-            Assert.Contains($"  {GraphLines.Of(CardOf(queries, "Demo.Circle"))} | implements", circle);
-            Assert.Contains("  51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s) | implements", area);
+            Assert.Contains(Decides(queries, CardOf(queries, "Demo.Circle"), "implements"), circle);
+            Assert.Contains("src/Shapes.cs:12-15 implements", area);
         }
 
         /// <summary>
@@ -413,8 +441,8 @@ public sealed partial class CodebaseGraphToolTests
             using var marked = await ByNamesAsync("python", ("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, name) for line in cart.lines)\n"));
             using var typed = await ByNamesAsync("python", ("shop/total.py", "def total(make):\n    return make()\n"));
 
-            var computed = (await AskAsync(Tool(marked, await QueriesAsync(marked)), """{"op":"sites","data":"total"}""")).Text.Split('\n');
-            var duck = (await AskAsync(Tool(typed, await QueriesAsync(typed)), """{"op":"sites","data":"total"}""")).Text.Split('\n');
+            var computed = Flat((await AskAsync(Tool(marked, await QueriesAsync(marked)), """{"op":"sites","data":"total"}""")).Text);
+            var duck = Flat((await AskAsync(Tool(typed, await QueriesAsync(typed)), """{"op":"sites","data":"total"}""")).Text);
 
             // After the coverage lines, the one line of limits, and nothing of the harness's own files, which no graph lists. The word searched for is
             // Python's own - <c>total</c>, which no C# file writes, C#'s being <c>Total</c> - so no C# file shows a place, and
@@ -460,7 +488,7 @@ public sealed partial class CodebaseGraphToolTests
                 ("shop/rates.py", "from vendor.rates import convert\n\n\ndef rate():\n    name = \"total\"\n    return convert(1)\n"),
                 ("web/page.html", "<main>\n  <p>{% if user %}Hello{% endif %}</p>\n</main>\n"));
             var signedQueries = await QueriesAsync(signed);
-            var shown = Tail((await AskAsync(Tool(signed, signedQueries), """{"op":"sites","data":"total"}""")).Text.Split('\n'));
+            var shown = Tail(Flat((await AskAsync(Tool(signed, signedQueries), """{"op":"sites","data":"total"}""")).Text));
 
             // Each file's own signs, as the view reads them: the kind of its mark, and what the linker found of its references and imports.
             Assert.Equal([PythonReading.Unclosed], signedQueries.SignsOf("shop/total.py"));
@@ -497,23 +525,17 @@ public sealed partial class CodebaseGraphToolTests
                 ("src/Keys.cs", "namespace Demo;\n\npublic static class Keys\n{\n    public static string Of()\n    {\n        return \"Area\";\n    }\n}\n"));
             var tool = Tool(tree, await QueriesAsync(tree));
 
-            var quoted = (await AskAsync(tool, """{"op":"sites","data":"\"Area\""}""")).Text.Split('\n');
-            var okapi = (await AskAsync(tool, """{"op":"sites","data":"'Okapi'"}""")).Text.Split('\n');
+            var quoted = Flat((await AskAsync(tool, """{"op":"sites","data":"\"Area\""}""")).Text);
+            var okapi = Flat((await AskAsync(tool, """{"op":"sites","data":"'Okapi'"}""")).Text);
 
             Assert.Equal(
                 [
-                    "every place that decides the literal 'Area':",
-                    "csharp in project Demo.csproj (5):",
-                    "  c9e2b2 member public static double Total(IShape[] shapes) | src/Geometry.cs:5-14 #7294fa2d | 2 caller(s), 1 callee(s) | a line holds it",
-                    "      src/Geometry.cs:10 sum += shape.Area();",
-                    "  946598 member public static string Of() | src/Keys.cs:5-8 #22f96ba7 | holds the literal",
-                    "      src/Keys.cs:7 holds the literal 'Area'",
-                    "  bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s) | a line holds it",
-                    "      src/Shapes.cs:6 double Area();",
-                    "  51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s) | a line holds it",
-                    "      src/Shapes.cs:12 public double Area()",
-                    "  473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated | a line holds it",
-                    "      src/Shapes.g.cs:6 public double Area()",
+                    "every place that holds 'Area':",
+                    "src/Geometry.cs:10 a line holds it",
+                    "src/Keys.cs:7 holds the literal",
+                    "src/Shapes.cs:6 a line holds it",
+                    "src/Shapes.cs:12 a line holds it",
+                    "src/Shapes.g.cs:6 a line holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 1 hit(s)",
                     OutlinedRoot,
@@ -524,12 +546,11 @@ public sealed partial class CodebaseGraphToolTests
             // Single quotes ask by the value as double ones do, and a value only a listed file holds is a raw line.
             Assert.Equal(
                 [
-                    "every place that decides the literal 'Okapi':",
-                    ".txt in project Demo.csproj (1):",
-                    "  docs/zoo.txt:1 An Okapi grazes here.",
+                    "every place that holds 'Okapi':",
+                    "docs/zoo.txt:1 a line holds it",
                     "coverage: 1 file(s) the graph lists only (.txt) searched by text - 1 hit(s)",
                 ],
-                okapi[..4]);
+                okapi[..3]);
         }
 
         /// <summary>
@@ -539,29 +560,29 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task Sites_AnswersInPagesOfWholeEntries_EverySiteOnExactlyOnePage()
         {
-            var overloads = new StringBuilder("namespace Demo;\n\npublic static class Decider\n{");
+            const int Callers = 2000;
+            var overloads = new StringBuilder("namespace Demo;\n\npublic static class Decider\n{\n    public static int Decides(int value) => value;\n");
 
-            for (var at = 0; at < 61; at++)
+            for (var at = 0; at < Callers; at++)
             {
-                overloads.Append(CultureInfo.InvariantCulture, $"\n    public static void Decides(int value{at})\n    {{\n    }}\n");
+                overloads.Append(CultureInfo.InvariantCulture, $"\n    public static int Asks{at}() => Decides({at});\n");
             }
 
             using var tree = await TreeAsync(("src/Decider.cs", overloads.Append("}\n").ToString()));
             var tool = Tool(tree, await QueriesAsync(tree));
 
-            var first = (await AskAsync(tool, """{"op":"sites","data":"Decides"}""")).Text.Split('\n');
+            var first = Flat((await AskAsync(tool, """{"op":"sites","data":"Decides"}""")).Text);
             var pages = int.Parse(first[0].Split(' ')[3], CultureInfo.InvariantCulture);
 
-            Assert.Equal($"page 1 of {pages} · 61 results · ask again with page: 2 for the next", first[0]);
+            Assert.Equal($"page 1 of {pages} · {Callers + 1} results · ask again with page: 2 for the next", first[0]);
             Assert.Equal("every place that decides 'Decides':", first[1]);
-            Assert.Equal("csharp in project Demo.csproj (61):", first[2]);
 
             // Every page read to the last: the union is every site once, and the coverage lines end the last.
-            var all = first[3..].ToList();
+            var all = first[2..].ToList();
 
             for (var page = 2; page <= pages; page++)
             {
-                var later = (await AskAsync(tool, $$"""{"op":"sites","data":"Decides","page":{{page}}}""")).Text.Split('\n');
+                var later = Flat((await AskAsync(tool, $$"""{"op":"sites","data":"Decides","page":{{page}}}""")).Text);
                 all.AddRange(later[1..]);
 
                 if (page == pages)
@@ -570,11 +591,12 @@ public sealed partial class CodebaseGraphToolTests
                 }
             }
 
-            var sites = all.Where(line => line.StartsWith("  ", StringComparison.Ordinal)).ToList();
+            var sites = all.Where(line => line.StartsWith("src/", StringComparison.Ordinal)).ToList();
 
-            Assert.Equal(61, sites.Count);
+            Assert.Equal(Callers + 1, sites.Count);
             Assert.Distinct(sites);
-            Assert.All(sites, site => Assert.EndsWith(" | defines", site, StringComparison.Ordinal));
+            Assert.EndsWith(" defines", sites[0], StringComparison.Ordinal);
+            Assert.All(sites[1..], site => Assert.EndsWith(" calls", site, StringComparison.Ordinal));
 
             var past = await AskAsync(tool, $$"""{"op":"sites","data":"Decides","page":{{pages + 1}}}""");
 
@@ -615,7 +637,7 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, await QueriesAsync(tree));
 
             var answer = await AskAsync(tool, """{"op":"sites","data":"NothingAnywhere"}""");
-            var quoted = (await AskAsync(tool, """{"op":"sites","data":"'NothingAnywhere'"}""")).Text.Split('\n');
+            var quoted = Flat((await AskAsync(tool, """{"op":"sites","data":"'NothingAnywhere'"}""")).Text);
 
             Assert.Equal(
                 [
@@ -625,11 +647,11 @@ public sealed partial class CodebaseGraphToolTests
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
                     OutlinedRoot,
                 ],
-                answer.Text.Split('\n'));
+                Flat(answer.Text));
             Assert.Equal(0, answer.Paging!.Total);
             Assert.Equal(
                 [
-                    "every place that decides the literal 'NothingAnywhere':",
+                    "every place that holds 'NothingAnywhere':",
                     "the graph holds no literal that holds it, and no line of the files searched by text holds it",
                     ListedZoo,
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
@@ -638,17 +660,15 @@ public sealed partial class CodebaseGraphToolTests
                 ],
                 quoted);
 
-            // Where the step reads no file the graph lists only and none it is unsure of, the coverage lines say none was searched,
+            // Where the step reads no file the graph lists only and none it is unsure of, no coverage line says any was searched,
             // nothing is said of a language with no extractor, whose files were not searched, and no limit of any language: the
             // answer shows no place, and a limit is said of what the answer shows alone.
-            var unread = (await AskAsync(Tool(tree, await QueriesAsync(tree), mayRead: path => !path.StartsWith("docs/", StringComparison.Ordinal) && path is not ("src/Geometry.cs" or "src/Shapes.g.cs")), """{"op":"sites","data":"NothingAnywhere"}""")).Text.Split('\n');
+            var unread = Flat((await AskAsync(Tool(tree, await QueriesAsync(tree), mayRead: path => !path.StartsWith("docs/", StringComparison.Ordinal) && path is not ("src/Geometry.cs" or "src/Shapes.g.cs")), """{"op":"sites","data":"NothingAnywhere"}""")).Text);
 
             Assert.Equal(
                 [
                     "every place that decides 'NothingAnywhere':",
                     "the graph holds no declaration of it and no literal that holds it, and no line of the files searched by text holds it",
-                    "coverage: no file the graph lists only was searched by text",
-                    "coverage: no file the graph is unsure of was searched by text",
                     OutlinedRoot,
                 ],
                 unread[..^1]);
@@ -792,9 +812,9 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, queries, mayRead: path => path != "lib/Util.cs");
 
             var answer = await AskAsync(tool, """{"op":"sites","data":"Helper"}""");
-            var lines = answer.Text.Split('\n');
+            var lines = Flat(answer.Text);
 
-            Assert.Equal(["every place that decides 'Helper':", "csharp in project Demo.csproj (1):", $"  {GraphLines.Of(CardOf(queries, "App.Run"))} | calls", ListedZoo], lines[..4]);
+            Assert.Equal(["every place that decides 'Helper':", Decides(queries, CardOf(queries, "App.Run"), "calls"), ListedZoo], lines[..3]);
             Assert.Equal("1 place(s) left out: in files your reads do not reach", lines[^1]);
             Assert.Empty(answer.Facts.Asked);
         }
@@ -826,14 +846,14 @@ public sealed partial class CodebaseGraphToolTests
             foreach (var data in new[] { "Payments:TimeoutSeconds", "Payments__TimeoutSeconds", "Payments.TimeoutSeconds" })
             {
                 var answer = await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""");
-                var lines = answer.Text.Split('\n');
+                var lines = Flat(answer.Text);
 
                 Assert.Equal([key.Id, variable.Id], answer.Facts.Asked);
-                Assert.Contains($"  {GraphLines.Of(key)} | holds the key, a line holds it", lines);
-                Assert.Contains("      config/app.json:3 \"TimeoutSeconds\": 30", lines);
-                Assert.Contains("      src/Settings.cs:7 holds the literal 'Payments:TimeoutSeconds'", lines);
-                Assert.Contains($"  {GraphLines.Of(variable)} | holds the key, a line holds it", lines);
-                Assert.Contains("      deploy/compose.yml:2 Payments__TimeoutSeconds: 60", lines);
+                Assert.Contains(Decides(key, "holds the key"), lines);
+                Assert.Contains("config/app.json:3 a line holds it", lines);
+                Assert.Contains("src/Settings.cs:7 holds the literal", lines);
+                Assert.Contains(Decides(variable, "holds the key"), lines);
+                Assert.Contains("deploy/compose.yml:2 a line holds it", lines);
                 Assert.Contains(KeyPathsSearched("TimeoutSeconds", 1), lines);
             }
 
@@ -897,13 +917,13 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal(["Logging__LogLevel__Microsoft.AspNetCore"], search.Spellings.Order(StringComparer.Ordinal).ToArray());
 
             var answer = await AskAsync(tool, """{"op":"sites","data":"Logging:LogLevel:Microsoft.AspNetCore"}""");
-            var lines = answer.Text.Split('\n');
+            var lines = Flat(answer.Text);
 
-            Assert.Contains($"  {GraphLines.Of(key)} | holds the key, a line holds it", lines);
-            Assert.Contains("      config/appsettings.json:4 \"Microsoft.AspNetCore\": \"Warning\",", lines);
-            Assert.Contains("      src/Logs.cs:7 holds the literal 'Logging:LogLevel:Microsoft.AspNetCore'", lines);
-            Assert.Contains($"  {GraphLines.Of(variable)} | holds the key, a line holds it", lines);
-            Assert.Contains("      deploy/compose.yml:2 Logging__LogLevel__Microsoft.AspNetCore: Debug", lines);
+            Assert.Contains(Decides(key, "holds the key"), lines);
+            Assert.Contains("config/appsettings.json:4 a line holds it", lines);
+            Assert.Contains("src/Logs.cs:7 holds the literal", lines);
+            Assert.Contains(Decides(variable, "holds the key"), lines);
+            Assert.Contains("deploy/compose.yml:2 a line holds it", lines);
             Assert.Contains(KeyPathsSearched("Microsoft.AspNetCore", 1), lines);
             Assert.DoesNotContain(lines, line => line.StartsWith($"  {GraphLines.Of(nested)}", StringComparison.Ordinal));
         }
@@ -989,7 +1009,7 @@ public sealed partial class CodebaseGraphToolTests
             using var tree = await TreeAsync();
             var whole = await Asked();
 
-            Assert.Contains(whole, line => line.Contains(" Total(IShape[] shapes)", StringComparison.Ordinal) && line.EndsWith(" | defines", StringComparison.Ordinal));
+            Assert.Contains(whole, line => line == "src/Geometry.cs:5-14 defines");
 
             File.Delete(tree.Run.GraphExtractFile(tree.Manifest().Files["src/Geometry.cs"].Extract!));
             Assert.Equal(whole, await Asked());
@@ -998,15 +1018,15 @@ public sealed partial class CodebaseGraphToolTests
             var lines = await Asked();
 
             Assert.Equal("every place that decides 'Total':", lines[0]);
-            Assert.Contains("  src/Geometry.cs:5 public static double Total(IShape[] shapes)", lines);
-            Assert.Contains("  src/Geometry.cs:18 return Total([shape, shape]);", lines);
+            Assert.Contains("src/Geometry.cs:5 a line holds it", lines);
+            Assert.Contains("src/Geometry.cs:18 a line holds it", lines);
             Assert.Contains("coverage: 1 file(s) whose extract the graph no longer holds, their declarations in no answer (.cs), searched by text - 2 hit(s)", lines);
 
             // Read by a process begun again: the one whose sync linked the base holds each extract of it.
             async Task<string[]> Asked()
             {
                 using var read = (await tree.Restarted().ReadOnlyAsync())!;
-                return (await AskAsync(Tool(tree, new CodebaseGraphQueries(read), sync: false), """{"op":"sites","data":"Total"}""")).Text.Split('\n');
+                return Flat((await AskAsync(Tool(tree, new CodebaseGraphQueries(read), sync: false), """{"op":"sites","data":"Total"}""")).Text);
             }
         }
 
@@ -1026,89 +1046,51 @@ public sealed partial class CodebaseGraphToolTests
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
 
-            async Task<string[]> Lines(string data) => (await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text.Split('\n');
+            async Task<string[]> Lines(string data) => Flat((await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text);
 
-            var shipment = GraphLines.Of(CardOf(queries, "Demo.Shipping.Shipment"));
-            var express = GraphLines.Of(CardOf(queries, "ExpressShipment"));
-            var days = GraphLines.Of(CardOf(queries, "Days.Of"));
+            var shipment = CardOf(queries, "Demo.Shipping.Shipment");
+            var express = CardOf(queries, "ExpressShipment");
+            var days = CardOf(queries, "Days.Of");
 
-            Assert.Equal(["every place that decides 'Shipment':", "csharp in project Demo.csproj (3):", $"  {shipment} | defines", $"  {express} | calls, inherits", $"  {days} | references", ListedZoo], (await Lines("Shipment"))[..6]);
-            Assert.Equal(["every place that decides 'ExpressShipment':", "csharp in project Demo.csproj (2):", $"  {express} | defines", $"  {days} | references", ListedZoo], (await Lines("ExpressShipment"))[..5]);
+            Assert.Equal(["every place that decides 'Shipment':", Decides(shipment, "defines"), Decides(express, "calls, inherits"), Decides(days, "references"), ListedZoo], (await Lines("Shipment"))[..5]);
+            Assert.Equal(["every place that decides 'ExpressShipment':", Decides(express, "defines"), Decides(days, "references"), ListedZoo], (await Lines("ExpressShipment"))[..4]);
 
             // Python's: a test of a value's kind, and a class built on one.
-            Assert.Contains(await Lines("ExpressOrder"), line => line.StartsWith($"  {GraphLines.Of(CardOf(queries, "days"))} | references", StringComparison.Ordinal));
-            Assert.Contains(await Lines("Order"), line => line.StartsWith($"  {GraphLines.Of(CardOf(queries, "ExpressOrder"))} | inherits", StringComparison.Ordinal));
+            Assert.Contains(await Lines("ExpressOrder"), line => line.StartsWith(Decides(CardOf(queries, "days"), "references"), StringComparison.Ordinal));
+            Assert.Contains(await Lines("Order"), line => line.StartsWith(Decides(CardOf(queries, "ExpressOrder"), "inherits"), StringComparison.Ordinal));
         }
 
         /// <summary>
-        /// A place's lines never stand on a page without its card: a page that gives anything before a place it cannot hold whole
-        /// ends before its card, and the next page gives it whole; a place no page holds is given in parts, the page that ends
-        /// inside it saying it goes on and each page after beginning with its card again, said as going on and counted nothing -
-        /// every place counted once, every line given once.
+        /// A file's path stands on every page that gives a place in it, said as going on where an earlier page began it, and every place is given once with all its lines: no page tells lines of a file it does not
+        /// name. Red where a page begins with places and no path.
         /// </summary>
         [Fact]
-        public async Task Sites_GiveAPlacesLinesOnlyBesideItsCard_WholeOnAPageThatHoldsIt_ItsCardAgainOnEachPageAfter()
+        public async Task Sites_GiveTheFileOfEveryPlaceOnItsPage_AndEveryPlaceOnce()
         {
-            const int Long = 900;
-            const int Short = 200;
-            var code = new StringBuilder("// <auto-generated/>\nnamespace Demo.Big;\n\npublic static class Tally\n{\n    public static int Long(int zebu)\n    {\n        var total = 0;\n");
+            const int Tallies = 900;
+            var code = new StringBuilder("// <auto-generated/>\nnamespace Demo.Big;\n\npublic static class Tally\n{\n");
 
-            code.Append(string.Concat(Enumerable.Repeat("        total += zebu;\n", Long)));
-            code.Append("        return total;\n    }\n\n    public static int Short(int zebu)\n    {\n        var total = 0;\n");
-            code.Append(string.Concat(Enumerable.Repeat("        total += zebu;\n", Short)));
-            code.Append("        return total;\n    }\n}\n");
+            for (var at = 0; at < Tallies; at++)
+            {
+                code.Append(CultureInfo.InvariantCulture, $"    public static int Sum{at}(int zebu)\n        => zebu + zebu;\n");
+            }
 
-            using var tree = await TreeAsync(("src/Big.g.cs", code.ToString()));
-            var queries = await QueriesAsync(tree);
-            var tool = Tool(tree, queries);
-            var longCard = $"  {GraphLines.Of(CardOf(queries, "Tally.Long"))} | a line holds it";
-            var shortCard = $"  {GraphLines.Of(CardOf(queries, "Tally.Short"))} | a line holds it";
-            var shortStart = CardOf(queries, "Tally.Short").Start;
-
+            using var tree = await TreeAsync(("src/Big.g.cs", code.Append("}\n").ToString()));
+            var tool = Tool(tree, await QueriesAsync(tree));
             var first = await AskAsync(tool, """{"op":"sites","data":"zebu"}""");
-            var pages = new List<string[]> { first.Text.Split('\n') };
+            var pages = new List<string> { first.Text };
 
             for (var page = 2; page <= first.Paging!.Pages; page++)
             {
-                pages.Add((await AskAsync(tool, $$"""{"op":"sites","data":"zebu","page":{{page}}}""")).Text.Split('\n'));
+                pages.Add((await AskAsync(tool, $$"""{"op":"sites","data":"zebu","page":{{page}}}""")).Text);
             }
 
-            Assert.Equal(3, pages.Count);
-            Assert.Equal(2, first.Paging.Total);
+            Assert.True(pages.Count > 1);
+            Assert.All(pages, (page, at) => Assert.Equal(at == 0 ? "src/Big.g.cs" : "src/Big.g.cs … goes on", page.Split('\n')[2]));
 
-            // Page 1 ends inside the long place, saying so; page 2 begins with its card again, then goes on with its lines.
-            Assert.Equal("… Demo.Big.Tally.Long goes on", pages[0][^1]);
-            Assert.Equal(["every place that decides 'zebu':", "csharp in project Demo.csproj (2):", $"{longCard} … goes on"], pages[1][1..4]);
+            var given = pages.SelectMany(Flat).Where(line => line.EndsWith(" a line holds it", StringComparison.Ordinal)).ToList();
 
-            // The short place, which page 2 has no room left for whole, begins page 3 and is given whole on it.
-            Assert.DoesNotContain(pages[1], line => line.StartsWith(shortCard, StringComparison.Ordinal) || line.Contains($"src/Big.g.cs:{shortStart.ToString(CultureInfo.InvariantCulture)} ", StringComparison.Ordinal));
-            Assert.Equal(shortCard, pages[2][3]);
-
-            // Every line of a place stands beneath its own card on its page, and every line is given once.
-            var given = new List<int>();
-
-            foreach (var lines in pages)
-            {
-                string? card = null;
-
-                foreach (var line in lines)
-                {
-                    if (line.StartsWith("  ", StringComparison.Ordinal) && !line.StartsWith("      ", StringComparison.Ordinal))
-                    {
-                        card = line;
-                    }
-                    else if (line.StartsWith("      src/Big.g.cs:", StringComparison.Ordinal))
-                    {
-                        var at = int.Parse(line["      src/Big.g.cs:".Length..line.IndexOf(' ', "      src/Big.g.cs:".Length)], CultureInfo.InvariantCulture);
-                        Assert.NotNull(card);
-                        Assert.StartsWith(at < shortStart ? longCard : shortCard, card, StringComparison.Ordinal);
-                        given.Add(at);
-                    }
-                }
-            }
-
-            Assert.Equal(Long + Short + 2, given.Count);
-            Assert.Distinct(given);
+            Assert.Equal(Enumerable.Range(6, 2 * Tallies).Select(line => $"src/Big.g.cs:{line} a line holds it"), given);
         }
 
         /// <summary>
@@ -1126,7 +1108,7 @@ public sealed partial class CodebaseGraphToolTests
             var answer = await AskAsync(tool, """{"op":"sites","data":"zebu"}""");
 
             Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
-            Assert.Equal(["every place that decides 'zebu':", ".txt in project Demo.csproj (1):", "  docs/a\\b.txt:1 A zebu grazes here."], answer.Text.Split('\n')[..3]);
+            Assert.Equal(["every place that decides 'zebu':", "docs/a\\b.txt:1 a line holds it"], Flat(answer.Text)[..2]);
         }
 
         /// <summary>
@@ -1154,24 +1136,24 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, queries);
 
             var first = await AskAsync(tool, """{"op":"sites","data":"name"}""");
-            var lines = new List<string>(first.Text.Split('\n'));
+            var lines = new List<string>(Flat(first.Text));
 
             for (var page = 2; page <= first.Paging!.Pages; page++)
             {
                 var later = await AskAsync(tool, $$"""{"op":"sites","data":"name","page":{{page}}}""");
 
                 Assert.Equal(GraphToolOutcome.Answered, later.Outcome);
-                lines.AddRange(later.Text.Split('\n'));
+                lines.AddRange(Flat(later.Text));
             }
 
             Assert.Equal(GraphToolOutcome.Answered, first.Outcome);
             Assert.Equal(Jobs, queries.DefinersOf("name").Count(card => card.SubKind == CodeSubKinds.Key));
-            Assert.Contains("  deploy/jobs.txt:1 jobs__job150__steps__0__name=build", lines);
-            Assert.Contains("      src/Env.cs:5 holds the literal 'jobs__job7__steps__0__name'", lines);
+            Assert.Contains("deploy/jobs.txt:1 a line holds it", lines);
+            Assert.Contains("src/Env.cs:5 holds the literal", lines);
             Assert.Contains(KeyPathsSearched("name", Jobs), lines);
 
             // Another name ending alike, and a longer word that begins with a key path, are no places.
-            Assert.DoesNotContain(lines, line => line.Contains("other__name", StringComparison.Ordinal) || line.Contains("__names", StringComparison.Ordinal) || line.Contains("nobody__name", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, line => line.StartsWith("deploy/jobs.txt:2", StringComparison.Ordinal) || line.StartsWith("deploy/jobs.txt:3", StringComparison.Ordinal) || line.StartsWith("src/Env.cs:7", StringComparison.Ordinal));
 
             // Every key path is searched, none left out.
             Assert.Equal(Jobs, queries.SitesSearch("name", queries.DefinersOf("name")).Spellings.Count);
@@ -1200,19 +1182,19 @@ public sealed partial class CodebaseGraphToolTests
             var asked = $$"""{"op":"sites","data":"\"{{value}}\""}""";
 
             var first = await AskAsync(tool, asked);
-            var lines = new List<string>(first.Text.Split('\n'));
+            var lines = new List<string>(Flat(first.Text));
 
             for (var page = 2; page <= (first.Paging?.Pages ?? 1); page++)
             {
                 var later = await AskAsync(tool, $$"""{{asked[..^1]}},"page":{{page}}}""");
 
                 Assert.Equal(GraphToolOutcome.Answered, later.Outcome);
-                lines.AddRange(later.Text.Split('\n'));
+                lines.AddRange(Flat(later.Text));
             }
 
             // One hit of the two lines, zoo.txt holding none: the line the value ends with an 's' after is no place of it.
             Assert.Equal(GraphToolOutcome.Answered, first.Outcome);
-            Assert.StartsWith("  docs/long.txt:1 okapiokapi", Assert.Single(lines, line => line.StartsWith("  docs/long.txt:", StringComparison.Ordinal)), StringComparison.Ordinal);
+            Assert.Equal("docs/long.txt:1 a line holds it", Assert.Single(lines, line => line.StartsWith("docs/long.txt:", StringComparison.Ordinal)));
             Assert.Contains("coverage: 2 file(s) the graph lists only (.txt) searched by text - 1 hit(s)", lines);
 
             // A word is held where its boundaries hold, an earlier place of its characters it overlaps none.
@@ -1263,14 +1245,14 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, queries);
 
             var answer = await AskAsync(tool, """{"op":"sites","data":".card__title"}""");
-            var lines = answer.Text.Split('\n');
+            var lines = Flat(answer.Text);
 
             Assert.Equal(["css:web/card.css#.card__title"], answer.Facts.Asked);
-            Assert.Contains($"  {GraphLines.Of(queries.Card("css:web/card.css#.card__title"))} | defines, a line holds it", lines);
-            Assert.Contains("      web/card.ts:2 holds the literal 'card__title'", lines);
-            Assert.Contains("  docs/card.txt:1 <h2 class=\"card__title\">Cart</h2>", lines);
+            Assert.Contains(Decides(queries, queries.Card("css:web/card.css#.card__title"), "defines"), lines);
+            Assert.Contains("web/card.ts:2 holds the literal", lines);
+            Assert.Contains("docs/card.txt:1 a line holds it", lines);
             Assert.Contains("coverage: '.card__title' searched as a rule writes it and as the name 'card__title', a whole word of a class list", lines);
-            Assert.DoesNotContain(lines, line => line.Contains("'title'", StringComparison.Ordinal) || line.Contains("docs/card.txt:2", StringComparison.Ordinal) || line.Contains("environment variable", StringComparison.Ordinal));
+            Assert.DoesNotContain(lines, line => line.StartsWith("web/card.ts:6", StringComparison.Ordinal) || line.Contains("docs/card.txt:2", StringComparison.Ordinal) || line.Contains("environment variable", StringComparison.Ordinal));
             Assert.Equal((".card__title", "card__title"), (queries.SitesSearch(".card__title", queries.DefinersOf(".card__title")).Word, queries.SitesSearch(".card__title", queries.DefinersOf(".card__title")).Selector));
         }
 
@@ -1296,7 +1278,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal([CardOf(queries, "Canvas.this[]").Id], answer.Facts.Asked);
             Assert.Equal("this[]", queries.SitesSearch("Canvas.this[]", queries.DefinersOf("Canvas.this[]")).Word);
-            Assert.DoesNotContain(answer.Text.Split('\n'), line => line.Contains("Click this button", StringComparison.Ordinal));
+            Assert.DoesNotContain(Flat(answer.Text), line => line.Contains("Click this button", StringComparison.Ordinal));
 
             // The places a path or a name is written of: a bracket opens a place only as a key's path writes one.
             string[] Places(string path) => [.. CodeKeyPaths.Places(path).Select(place => path[place.Start..place.End])];
@@ -1326,7 +1308,7 @@ public sealed partial class CodebaseGraphToolTests
 
             foreach (var data in new[] { "csharp:/Demo/Demo.Circle.Area()", "src/Shapes.cs:14", "csharp:/Demo/Demo.Gone()", "src/Gone.cs:7", "RETRY__LIMIT" })
             {
-                var lines = (await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text.Split('\n');
+                var lines = Flat((await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""")).Text);
 
                 Assert.DoesNotContain(lines, line => line.Contains("environment variable", StringComparison.Ordinal));
                 Assert.Empty(queries.SitesSearch(data, queries.DefinersOf(data)).Spellings);
@@ -1335,8 +1317,8 @@ public sealed partial class CodebaseGraphToolTests
             var limit = await AskAsync(tool, """{"op":"sites","data":"RETRY__LIMIT"}""");
 
             Assert.Equal("RETRY__LIMIT", queries.SitesSearch("RETRY__LIMIT", queries.DefinersOf("RETRY__LIMIT")).Word);
-            Assert.Contains($"  {GraphLines.Of(CardOf(queries, "Retry.RETRY__LIMIT"))} | defines", limit.Text.Split('\n'));
-            Assert.Contains(KeyPathsSearched("TimeoutSeconds", 1), (await AskAsync(tool, """{"op":"sites","data":"Payments:TimeoutSeconds"}""")).Text.Split('\n'));
+            Assert.Contains(Decides(queries, CardOf(queries, "Retry.RETRY__LIMIT"), "defines"), Flat(limit.Text));
+            Assert.Contains(KeyPathsSearched("TimeoutSeconds", 1), Flat((await AskAsync(tool, """{"op":"sites","data":"Payments:TimeoutSeconds"}""")).Text));
         }
 
         /// <summary>
@@ -1408,7 +1390,7 @@ public sealed partial class CodebaseGraphToolTests
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
 
-            Assert.Contains("db/orders.sql:1 CREATE TABLE ORDERS (id int);", (await AskAsync(tool, """{"op":"sites","data":"Shop.Orders"}""")).Text, StringComparison.Ordinal);
+            Assert.Contains("db/orders.sql:1 a line holds it", Flat((await AskAsync(tool, """{"op":"sites","data":"Shop.Orders"}""")).Text));
         }
 
         /// <summary>
@@ -1430,9 +1412,9 @@ public sealed partial class CodebaseGraphToolTests
 
             var answer = (await AskAsync(tool, """{"op":"sites","data":"Shop.Rates.GetRate"}""")).Text;
 
-            Assert.Contains("scripts/rates:2 $rate = [Shop.Rates]::getrate()", answer, StringComparison.Ordinal);
-            Assert.Contains("tools/rates.local:2 $local = [Shop.Rates]::GETRATE()", answer, StringComparison.Ordinal);
-            Assert.DoesNotContain("notes/rates:1", answer, StringComparison.Ordinal);
+            Assert.Contains("scripts/rates:2 a line holds it", Flat(answer));
+            Assert.Contains("tools/rates.local:2 a line holds it", Flat(answer));
+            Assert.DoesNotContain("notes/rates", answer, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -1489,17 +1471,14 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal(
                 [
                     "every place that decides 'Retry.RETRY__LIMIT':",
-                    "Dockerfile in project Demo.csproj (1):",
-                    "  Dockerfile:2 ENV RETRY__LIMIT=5",
-                    "csharp in project Demo.csproj (2):",
-                    $"  {GraphLines.Of(CardOf(queries, "Retry.RETRY__LIMIT"))} | defines",
-                    $"  {GraphLines.Of(CardOf(queries, "Retry.Name"))} | holds the literal",
-                    "      src/Retry.cs:7 holds the literal 'RETRY__LIMIT'",
+                    "Dockerfile:2 a line holds it",
+                    Decides(queries, CardOf(queries, "Retry.RETRY__LIMIT"), "defines"),
+                    "src/Retry.cs:7 holds the literal",
                     "coverage: 3 file(s) the graph lists only (.sql, .txt, Dockerfile) searched by text - 1 hit(s)",
                     "coverage: 1 file(s) the graph is unsure of, searched by text too - 0 hit(s)",
                     OutlinedRoot,
                 ],
-                (await AskAsync(tool, """{"op":"sites","data":"Retry.RETRY__LIMIT"}""")).Text.Split('\n')[..^1]);
+                Flat((await AskAsync(tool, """{"op":"sites","data":"Retry.RETRY__LIMIT"}""")).Text)[..^1]);
         }
 
         /// <summary>
@@ -1524,7 +1503,7 @@ public sealed partial class CodebaseGraphToolTests
                 var definers = queries.DefinersOf(data);
                 var search = queries.SitesSearch(data, definers);
                 var answer = await AskAsync(tool, $$"""{"op":"sites","data":"{{data}}"}""");
-                var lines = answer.Text.Split('\n');
+                var lines = Flat(answer.Text);
 
                 Assert.Equal(["csharp:/Demo/Api.JwtSettings.Secret"], definers.Select(card => card.Id));
                 Assert.Equal("Secret", search.Word);
@@ -1537,15 +1516,11 @@ public sealed partial class CodebaseGraphToolTests
                 Assert.Equal(
                     [
                         $"every place that decides '{data}':",
-                        "Dockerfile in project Demo.csproj (1):",
-                        "  Dockerfile:2 ENV JwtSettings__Secret=change-me",
-                        "csharp in project Demo.csproj (4):",
-                        $"  {GraphLines.Of(CardOf(queries, "Api.JwtSettings"))} | calls",
-                        $"  {GraphLines.Of(CardOf(queries, "JwtSettings.Secret"))} | defines",
-                        $"  {GraphLines.Of(CardOf(queries, "Program.Key"))} | a line holds it",
-                        "      src/Program.cs:7 return options.Value.Secret;",
-                        $"  {GraphLines.Of(CardOf(queries, "Program.Raw"))} | holds the literal",
-                        "      src/Program.cs:12 holds the literal 'JwtSettings:Secret'",
+                        "Dockerfile:2 a line holds it",
+                        Decides(queries, CardOf(queries, "Api.JwtSettings"), "calls"),
+                        Decides(queries, CardOf(queries, "JwtSettings.Secret"), "defines"),
+                        "src/Program.cs:7 a line holds it",
+                        "src/Program.cs:12 holds the literal",
                         "coverage: 2 file(s) the graph lists only (.txt, Dockerfile) searched by text - 1 hit(s)",
                         "coverage: 2 file(s) the graph is unsure of, searched by text too - 2 hit(s)",
                         OutlinedRoot,

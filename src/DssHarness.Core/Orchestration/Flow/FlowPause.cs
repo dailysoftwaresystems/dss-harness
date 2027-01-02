@@ -88,8 +88,8 @@ public sealed class FlowBudgetSpent
     public double Minutes { get; internal set; }
 
     /// <summary>
-    /// The grant of the budget under which the run's dollars reached its reserve whatever their count says - a launch the
-    /// run's share ended, or a part whose cost could not be counted in a run budgeted in dollars - kept with what was spent
+    /// The grant of the budget under which the run's dollars reached its reserve whatever their count says - by a part
+    /// whose cost could not be counted in a run budgeted in dollars - kept with what was spent
     /// so the change that met it writes it, and a resume reads it back; null where none did.
     /// </summary>
     public int? ReserveMetAt { get; internal set; }
@@ -182,53 +182,6 @@ public sealed class FlowBudgetSpent
         Charge(tokens, dollars, pricedAt);
         return dollars;
     }
-}
-
-/// <summary>
-/// The bound in dollars a reason step's agent is held to: its own, or what is left of the run's budget before its
-/// reserve where that is less - the one place the two meet - so one long launch cannot spend through the reserve, which
-/// is what the handoffs are written in. The advisor is never held to it: an advice is bounded by its own definition
-/// alone (<see cref="AdvisorRunner"/>), and none is begun once the reserve is reached until a person allows the run more.
-/// </summary>
-public static class FlowRunBudget
-{
-    /// <summary>
-    /// The bound the agent is held to; null where neither its own definition nor the run bounds it. A share past the largest
-    /// number a cost is counted in is refused (12, <see cref="ShareProblem"/>) - the engine refuses the step it would hold
-    /// before any runner is asked - never cast past a decimal's range.
-    /// </summary>
-    /// <param name="own">The agent's own bound, as its definition says it; null where it says none.</param>
-    /// <param name="left">What is left of the run's budget in dollars before its reserve; null where the run budgets no dollars.</param>
-    /// <exception cref="Results.HarnessException">Where the run's share is past the largest number a cost is counted in.</exception>
-    public static decimal? Bound(decimal? own, double? left)
-        => left is not { } run ? own
-            : ShareProblem(run) is { } past ? throw new Results.HarnessException(Results.HarnessExit.ConfigInvalid, past)
-            : Agents.AgentPrices.Decimal(Math.Round(Math.Max(0, run), 6, MidpointRounding.ToZero)) is var share && (own is not { } mine || share < mine) ? share
-            : own;
-
-    /// <summary>
-    /// What is wrong with <paramref name="left"/>, what is left of the run's dollars before its reserve, as a share an agent
-    /// is held to; null where nothing is. <c>budget.usd</c> is held within the largest number a cost is counted in where the
-    /// workflow is checked, but each grant of more allows it once again, so the share may pass it: such a share holds an
-    /// agent to no bound a cost can be counted against, and the step it would hold is refused, naming the key - the one rule
-    /// of the share's range (<see cref="Agents.AgentPrices.PastCountingProblem"/>), read by the engine before a reason
-    /// step's runner is asked and by <see cref="Bound"/>.
-    /// </summary>
-    /// <param name="left">What is left of the run's budget in dollars before its reserve.</param>
-    public static string? ShareProblem(double left)
-        => Agents.AgentPrices.PastCountingProblem("what is left of budget.usd before its reserve, the amount allowed once again by each grant of more,", left) is { } past
-            ? $"{past}; a reason step is held to no share no cost can be counted against: start the run again with a smaller budget.usd; where it still stands, stop it or answer its open question with abort first"
-            : null;
-
-    /// <summary>
-    /// Whether the run's share, and not the agent's own bound, is what ended an agent at its budget: where the run's is
-    /// less than its own, or the agent has none - so the run pauses for its budget rather than asking the step's own
-    /// question.
-    /// </summary>
-    /// <param name="own">The agent's own bound, as its definition says it; null where it says none.</param>
-    /// <param name="left">What is left of the run's budget in dollars before its reserve; null where the run budgets no dollars.</param>
-    public static bool RunsShareBinds(decimal? own, double? left)
-        => left is not null && Bound(own, left) != own;
 }
 
 /// <summary>

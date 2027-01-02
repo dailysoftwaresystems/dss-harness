@@ -52,6 +52,20 @@ public sealed class WorkflowValidatorTests
                 """)));
     }
 
+    /// <summary>A test step may name the step its older problems go to, and is asked for none; the one it names is held as a reasoning step's is.</summary>
+    /// <param name="key">What the test step says.</param>
+    /// <param name="problem">What is wrong with it; null for nothing.</param>
+    [Theory]
+    [InlineData("failOn: red", null)]
+    [InlineData("onPreExisting: triage-pre-existing-issue", null)]
+    [InlineData("onPreExisting: nowhere", "step 'checked' says onPreExisting: 'nowhere', which is no step of the flow's top level; the step that triages a reported issue is one the whole flow names")]
+    public void ATestStep_MayNameWhereItsOlderProblemsGo(string key, string? problem)
+        => Assert.Equal(problem is null ? [] : [problem], Problems(PreExisting($"""
+              - name: checked
+                type: test
+                {key}
+            """)));
+
     /// <summary>
     /// The issue a step reported is read by the step raised by it and by the recovery that fixes one - with the step
     /// that reported it, as source - and by nothing else.
@@ -412,7 +426,7 @@ public sealed class WorkflowValidatorTests
     /// is refused where the definition is checked. Red where a read of an issue may be anything.
     /// </summary>
     [Theory]
-    [InlineData("!empty(issue.title) && !empty(issue.description) && !empty(issue.where) && !empty(issue.evidence) && issue.blocks && issue.reaches == 'nothing' && empty(issue.beside)", null)]
+    [InlineData("!empty(issue.title) && !empty(issue.description) && !empty(issue.where) && !empty(issue.evidence) && issue.blocks && issue.reaches == 'nothing' && empty(issue.beside) && empty(issue.partOf)", null)]
     [InlineData("!empty(issue.nope)", "reads 'issue.nope', and the pre-existing issue has no property 'nope'")]
     [InlineData("!empty(issue[0].title)", "reads 'issue[0].title', and the pre-existing issue says 'issue' is an object, which is no list to index")]
     public void AnIssue_IsReadByTheMembersTheRunGivesOfOne(string when, string? refusal)
@@ -1180,7 +1194,7 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask', 'buildOutputs', 'compilerId', 'olderIssue', 'disagreement', 'submodule', 'submoduleKept'.",
+                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask', 'buildOutputs', 'compilerId', 'olderIssue', 'disagreement', 'submodule', 'submoduleKept', 'pathTooLong', 'launchElsewhere'.",
                 "step 'asked' answers 'pause' and says person: the step is one only a person answers",
                 "step 'asked' offers no options; a question with nothing to answer leaves a person typing into a run that reads nothing",
                 "step 'offered' says the option 'halt' takes a text, and offers no such option",
@@ -1464,7 +1478,7 @@ public sealed class WorkflowValidatorTests
 
     /// <summary>
     /// V44: the step that plans an update is raised by an update alone, in the newest instance of its scope - so it is
-    /// one step, in no forEach and no always group; it says no on, when, dependsOn or maxVisits; it goes on with the work
+    /// one step, in no forEach, no always group and no handler's; it says no on, when, dependsOn or maxVisits; it goes on with the work
     /// of a step beside it; and its then never sends the run back to itself, which would be it calling itself.
     /// </summary>
     [Fact]
@@ -1500,6 +1514,39 @@ public sealed class WorkflowValidatorTests
                     "  - name: wrap\n    always: true\n    steps:\n      - name: replan\n        type: reason\n        agent: planner\n        prompt: prompts/plan.md\n        outputs: schemas/plan.json\namend:\n",
                     StringComparison.Ordinal)
                 .Replace("  step: planning.plan-update\n  then: check\n  scope: 'plan.latest.scope'", "  step: wrap.replan\n  scope: 'replan.latest.scope'", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// V44: the step that plans an update is in no handler's group, at any depth under one and through a use: the group is there only once its ending came, and
+    /// a run sent back over what it answers leaves it. The same step beside such a group is taken. Red where the check lets it stand.
+    /// </summary>
+    /// <param name="place">What stands for the step: in the handler's group <c>itself</c>, <c>deep</c> in a group of it, in a workflow a step of it <c>uses</c>, or <c>beside</c> it.</param>
+    /// <param name="named">Its path, as the check names it; null where it is taken.</param>
+    [Theory]
+    [InlineData("itself", "wrap.replan")]
+    [InlineData("deep", "wrap.inner.replan")]
+    [InlineData("uses", "wrap.part.replan")]
+    [InlineData("beside", null)]
+    public void TheStepThatPlansAnUpdate_StandsInNoHandlersGroup(string place, string? named)
+    {
+        static string Replan(int indent) => string.Concat(new[] { "- name: replan", "  type: reason", "  agent: planner", "  prompt: prompts/plan.md", "  outputs: schemas/plan.json" }.Select(line => $"{new string(' ', indent)}{line}\n"));
+        const string Wrap = "  - name: wrap\n    on: {step: gate, outcome: failure}\n    steps:\n";
+        var steps = place switch
+        {
+            "itself" => Wrap + Replan(6),
+            "deep" => Wrap + "      - name: inner\n        steps:\n" + Replan(10),
+            "uses" => Wrap + "      - name: part\n        use: ./part/part.yml\n",
+            _ => Wrap + "      - name: look\n        type: orient\n" + Replan(2),
+        };
+        var flow = Amended
+            .Replace("amend:\n", steps + "amend:\n", StringComparison.Ordinal)
+            .Replace("  step: planning.plan-update\n  then: check\n  scope: 'plan.latest.scope'", $"  step: {named ?? "replan"}\n  scope: 'replan.latest.scope'", StringComparison.Ordinal);
+
+        var problems = WorkflowValidator.Validate(Resolved(flow, ("flow/part/part.yml", "name: part\nsteps:\n" + Replan(2))), hasCommitTemplate: false).Where(problem => problem.Contains("handler's group", StringComparison.Ordinal));
+
+        Assert.Equal(
+            named is null ? [] : [$"amend.step names '{named}', which is inside 'wrap', a handler's group (on): that group is there only once what it answers has ended so, and is left as the run is sent back over that, while an update may come at any time; name a step outside such a group"],
+            problems);
     }
 
     /// <summary>
@@ -6693,15 +6740,15 @@ public sealed class WorkflowValidatorTests
                 "'d.when' reads 'make.ready', and step 'make', a create-agent step, has no output to read",
                 "'e.when' reads 'check.code.x', and the engine's fact 'code' of step 'check' says 'check.code' is a whole number, which has no property 'x'",
                 "'f.when' reads 'input.request.x', and input 'request' says 'input.request' is a text, which has no property 'x'",
-                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview, run.toAudit too",
                 "'h.when' reads 'run.ran', which is text for a template, not a value for an expression: the engine writes it from its step records for a person to read",
                 "'items.inner.when' reads 'item.path', and the work item of group 'items' says 'item' is a text, which has no property 'path'",
                 "'i.when' reads 'checks.found', and group 'checks' holds no step 'found' and gathers none of that name",
                 "'i.when' reads 'it.x', and each item of 'checks.findings' says 'it' is a text, which has no property 'x'",
                 "'j.when' reads 'items.x', and group 'items' holds no step 'x' and gathers nothing",
-                "'k.when' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
-                "'l.message' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
-                "'m.message' reads 'run[0].name', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'k.when' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview, run.toAudit too",
+                "'l.message' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview, run.toAudit too",
+                "'m.message' reads 'run[0].name', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview, run.toAudit too",
             ],
             Problems(
                 """

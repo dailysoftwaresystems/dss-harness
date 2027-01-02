@@ -754,7 +754,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         var asked = new List<string>();
         var listing = await _strategy.ListAsync(Tests("pytest|@args.txt", Versioned(asked, "9.0.0", 0, Collected)), token);
 
-        Assert.Equal(["pytest --version", "pytest -k adds -c other.ini --collect-only --verbosity=-1 tests"], asked);
+        Assert.Equal(["pytest --version", "pytest -k adds -c other.ini -p dssharness_groups --collect-only --verbosity=-1 tests"], asked);
         Assert.Equal(["9.0.0"], listing.About);
 
         var tests = Tests("pytest|@args.txt");
@@ -792,7 +792,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
         var plain = await _strategy.ListAsync(Tests("pytest|tests", Versioned(asked, "9.0.0", 0, Collected)), token);
 
-        Assert.Equal(["pytest --collect-only --verbosity=-1 tests"], asked);
+        Assert.Equal(["pytest -p dssharness_groups --collect-only --verbosity=-1 tests"], asked);
         Assert.Empty(plain.About);
 
         // A listing that says no version gives no shard a word pytest may read either way.
@@ -905,7 +905,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
                 ("tests/test_cart.py::test_stacked[a-1]", "tests/test_cart.py", "tests/test_cart.py::test_stacked[a-1]", "tests.test_cart.test_stacked[a-1]"),
             ],
             listing.Units.Select(unit => (unit.Name, unit.Source, unit.Tests[0].Given, unit.Tests[0].Name)));
-        Assert.Equal("python -m pytest -k adds -q -v --collect-only --verbosity=-1 tests", asked.Single());
+        Assert.Equal("python -m pytest -k adds -q -v -p dssharness_groups --collect-only --verbosity=-1 tests", asked.Single());
     }
 
     /// <summary>The listing is told to write UTF-8, so a name beyond ASCII reads as pytest has it on any machine.</summary>
@@ -1035,7 +1035,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
         Assert.Equal(["tests/test_cart.py::test_adds", "tests/test_cart.py::test_stacked[a-1]"], listing.Units.Select(unit => unit.Name));
         Assert.Equal(
-            ["pytest --collect-only --verbosity=-1 tests", "pytest --collect-only --verbosity=-1 --override-ini=verbosity_test_cases=-1 tests"],
+            ["pytest -p dssharness_groups --collect-only --verbosity=-1 tests", "pytest -p dssharness_groups --collect-only --verbosity=-1 --override-ini=verbosity_test_cases=-1 tests"],
             asked);
     }
 
@@ -1287,6 +1287,53 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
             return new ShardAnswer(0, $"pytest {version}\n", string.Empty);
         });
+    }
+
+    /// <summary>
+    /// Tests of one group of pytest-xdist's are dealt as one, as the harness's own module, which the listing has pytest load
+    /// from the front of where Python looks, says of each; one of two groups ties both. Where Python is told to read no
+    /// variable, no module can be handed to it, and where it wrote nothing nothing is known: no two shards run at once, and the listing says why.
+    /// </summary>
+    /// <param name="command">The leg's command.</param>
+    /// <param name="wrote">What the module wrote; <see langword="null"/> where it wrote nothing.</param>
+    /// <param name="together">Which of the four tests are dealt with which, by the first of them.</param>
+    /// <param name="told">Whether the groups are told.</param>
+    [Theory]
+    [InlineData("pytest", "{}", "a b c d", true)]
+    [InlineData("pytest", "{\"t.py::a\":[\"db\"],\"t.py::c\":[\"db\"],\"t.py::d\":[\"net\"]}", "a b a d", true)]
+    [InlineData("python|-m|pytest", "{\"t.py::a\":[\"db\"],\"t.py::b\":[\"net\",\"db\"],\"t.py::d\":[\"net\"]}", "a a c a", true)]
+    [InlineData("pytest", null, "a b c d", false)]
+    [InlineData("python|-I|-m|pytest", null, "a b c d", false)]
+    public async Task TestsOfOneXdistGroup_AreDealtAsOne(string command, string? wrote, string together, bool told)
+    {
+        const string Modules = "PYTHONPATH";
+
+        _temp.WriteFile("t.py", string.Empty);
+
+        var tests = Tests(command, new Answers((question, _) =>
+        {
+            Assert.Equal(!command.Contains("-I", StringComparison.Ordinal), question.Arguments.Contains("dssharness_groups"));
+
+            if (question.Arguments.Contains("dssharness_groups"))
+            {
+                var places = question.Environment[Modules].Split(Path.PathSeparator);
+
+                Assert.Equal("own", places[1]);
+                Assert.Equal(ShardReporters.TextOf(ShardReporters.PytestGroups), File.ReadAllText(Path.Combine(places[0], "dssharness_groups.py")));
+
+                if (wrote is not null)
+                {
+                    File.WriteAllText(question.Environment[ShardReporters.ReportVariable], wrote);
+                }
+            }
+
+            return new ShardAnswer(0, "t.py::a\nt.py::b\nt.py::c\nt.py::d\n\n4 tests collected\n", string.Empty);
+        }));
+        var listing = await _strategy.ListAsync(tests with { Variable = name => name == Modules ? "own" : null }, TestContext.Current.CancellationToken);
+        var first = listing.Units.Select(unit => unit.Name[^1..]).ToList();
+
+        Assert.Equal(together, string.Join(' ', listing.Units.Select((unit, at) => unit.Together is null ? first[at] : first[listing.Units.ToList().FindIndex(other => other.Together == unit.Together)])));
+        Assert.Equal(told ? null : "which of its tests pytest-xdist's groups keep in one process could not be asked", listing.OneAtATime);
     }
 
     private SplitTests Tests(string command, Answers? answers = null)

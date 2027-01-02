@@ -54,6 +54,40 @@ public static class NodeShims
             }
         }
 
+        return Beside(file, word) is { } script ? new NodeShim(script, modules) : null;
+    }
+
+    /// <summary>
+    /// The program the batch file at <paramref name="file"/>, holding <paramref name="text"/>, starts by itself, where it is to the letter the one
+    /// npm writes for a package's program that no Node.js runs - pnpm's own from 12 on; null where it is not. cmd finds that
+    /// program by its name with an end put after it, and so its <c>.exe</c> is answered.
+    /// </summary>
+    /// <param name="file">The batch file, whole.</param>
+    /// <param name="text">What it holds.</param>
+    public static string? ReadProgram(string file, string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(text);
+
+        const string Head = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\"";
+        const string Tail = "\"   %*\n";
+        var held = text.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        if (!held.StartsWith(Head, StringComparison.Ordinal) || !held.EndsWith(Tail, StringComparison.Ordinal) || held.Length <= Head.Length + Tail.Length)
+        {
+            return null;
+        }
+
+        var word = held[Head.Length..^Tail.Length];
+
+        return word.Contains('"', StringComparison.Ordinal) || Beside(file, word) is not { } program
+            ? null
+            : Path.GetExtension(program).Equals(".exe", StringComparison.OrdinalIgnoreCase) ? program : program + ".exe";
+    }
+
+    /// <summary>The file <paramref name="word"/> names, as npm and pnpm write one beside the batch file <paramref name="file"/>; null where it names none beside it.</summary>
+    private static string? Beside(string file, string word)
+    {
         const string Npm = "%dp0%\\";
         const string Pnpm = "%~dp0\\";
         var beside = word.StartsWith(Npm, StringComparison.Ordinal) ? word[Npm.Length..] : word.StartsWith(Pnpm, StringComparison.Ordinal) ? word[Pnpm.Length..] : null;
@@ -61,7 +95,7 @@ public static class NodeShims
         // A '%' is cmd's to read, and a script on another drive, in a file's stream or from a root is none beside the file.
         return beside is not { Length: > 0 } || beside.AsSpan().ContainsAny('%', ':') || Path.IsPathRooted(beside) || Path.GetDirectoryName(file) is not { } directory
             ? null
-            : new NodeShim(Path.GetFullPath(Path.Combine(directory, beside)), modules);
+            : Path.GetFullPath(Path.Combine(directory, beside));
     }
 
     /// <summary>The file npm writes for the script <paramref name="word"/>.</summary>

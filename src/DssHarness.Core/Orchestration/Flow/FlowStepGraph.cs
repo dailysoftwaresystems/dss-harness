@@ -19,9 +19,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// A reason step's serving of the run's codebase graph: the view of the tree its agent reads - its worktree, the tree of an
 /// agent that only reads as well, synced at the step's start or once that tree was readied - read whole, every call of the
 /// graph service made through a request of that
-/// view (<see cref="FlowGraphSyncs.RequestOf"/>); its context pack made at its start and the run's repository map of its
-/// ground of reads - made once for each ground the run's steps share, from the base as it stands when the first graphed
-/// reason step of that ground is given its prompt, and read as it is by every one after. Pull, not push: a step at
+/// view (<see cref="FlowGraphSyncs.RequestOf"/>); its context pack - made at its start where it is pushed, else as the
+/// tool is first asked for a page of it, of the view the step began with - and the run's repository map of its
+/// ground of reads - made once for each ground the run's steps share, from the base as it stands when the first step
+/// of that ground is pushed it or asks for it, and read as it is by every one after. Pull, not push: a step at
 /// <c>tools</c> is pushed neither - the one tool <c>graph</c>, offered with the operations and the narrowing of reads its
 /// step says, serves the map's and the pack's pages from page 1 when asked - unless its <c>graphPromptTokens</c> says a
 /// size, which pushes page 1 of its pack; a step at <c>map</c>, which has no tool, is pushed both, the map ahead of the
@@ -38,12 +39,12 @@ public sealed class FlowStepGraph : IDisposable
 {
     /// <summary>
     /// How the run's repository maps are made and kept, as every help text that names them says it: one for each ground of
-    /// reads, from the base as it stands when the first step of that ground is given its prompt (<see cref="MapOfAsync"/>,
+    /// reads, from the base as it stands when the first step of that ground is pushed it or asks for it (<see cref="MapOfAsync"/>,
     /// <see cref="OrchestrationStore.MapOnce"/>), at the files <see cref="OrchestratorLayout.GraphMapFileOf"/> and
-    /// <see cref="OrchestratorLayout.GraphMapPageFileOf"/> name.
+    /// <see cref="OrchestratorLayout.GraphMapPagesFileOf"/> name.
     /// </summary>
-    public const string MapsKept = "made once for each ground of reads the run's steps share - steps whose read rules are the same share one, and no map lists a declaration of a file its steps may not read - from the base as it stands when the first graphed reason step of that ground is given its prompt, kept whole in pages in "
-        + OrchestratorLayout.GraphMapFileName + " with the pages after it in map.2.md and on (map-<a digest of the read rules>.md and on for steps whose read rules narrow them)";
+    public const string MapsKept = "made once for each ground of reads the run's steps share - steps whose read rules are the same share one, and no map lists a declaration of a file its steps may not read - from the base as it stands when the first step of that ground is pushed it or asks the graph tool for a page of it, and never at the start of a step that is pushed none, kept whole in pages, the first in "
+        + OrchestratorLayout.GraphMapFileName + " and those after it in " + OrchestratorLayout.GraphMapPagesFileName + ", where each begins and then a page a line (map-<a digest of the read rules>.md and map-<the digest>.pages.jsonl for steps whose read rules narrow them)";
 
     /// <summary>What waits for a graphify-codebase step of each tree of placed steps, found the first time one asks and kept while the tree is (<see cref="Graphified"/>).</summary>
     private static readonly ConditionalWeakTable<FlowScope.Tree, FlowGraph.Waited> GraphifiedBy = new();
@@ -90,6 +91,9 @@ public sealed class FlowStepGraph : IDisposable
     private readonly string instance;
     private readonly string? noPack;
     private readonly ContextPack? made;
+
+    /// <summary>The step's pack where none of it is pushed, made as its first page is asked of the tool; null where one is pushed, or none is made.</summary>
+    private ContextPackAsked? askedPack;
     private AgentGraphSupport? support;
     private CodebaseGraphQueries? view;
 
@@ -110,7 +114,7 @@ public sealed class FlowStepGraph : IDisposable
     private GraphTextPages? told;
     private AgentCodebaseGiven? given;
 
-    private FlowStepGraph(string mode, string from, string viewName, int tokens, bool pushes, string? map, int mapPages, ContextPack? made, string? missing, string? noPack, OrchestrationStore store, IHarnessOutput output, string lines, string instance)
+    private FlowStepGraph(string mode, string from, string viewName, int tokens, bool pushes, string? map, ContextPack? made, string? missing, string? noPack, OrchestrationStore store, IHarnessOutput output, string lines, string instance)
     {
         Mode = mode;
         From = from;
@@ -118,9 +122,7 @@ public sealed class FlowStepGraph : IDisposable
         Tokens = tokens;
         Pushes = pushes;
 
-        // The map is pushed to a step at map alone: one at tools asks the tool's map for its pages.
-        Map = mode == "map" ? map : null;
-        MapPages = mapPages;
+        Map = map;
         this.made = made;
         Pack = made is { Text.Length: > 0 } ? made : null;
         Missing = missing;
@@ -259,8 +261,7 @@ public sealed class FlowStepGraph : IDisposable
         // The pack's own keys are the step's, its chain's root's where it says none: a step that goes on with another's
         // work shapes its own pack (V53), while the mode and the narrowing of reads are its conversation's, begun where
         // the chain began. Pushed is page 1's size in the first message, by the mode where neither says one; a step at
-        // tools that pushes none still has its pack made - the tool's pack serves it from page 1, and find breaks its ties
-        // by its nearness - at the size a pushed pack has where nothing says one.
+        // tools that pushes none still has a pack to ask - the tool's pack serves it from page 1, made as it is asked - at the size a pushed pack has where nothing says one.
         var from = run.Step.GraphFrom ?? root.GraphFrom ?? WorkflowStep.GraphFromTask;
         var pushed = WorkflowStep.GraphPromptTokensOf(mode, run.Step.GraphPromptTokens ?? root.GraphPromptTokens);
         var asking = mode == "tools" ? git : null;
@@ -273,7 +274,7 @@ public sealed class FlowStepGraph : IDisposable
             var missing = unread is null ? MissingOutputOf(run.Held, place.Definition) : UnreadOf(unread);
 
             // The sentence stands where the pack would: pushed where the pack is, and the tool's answer to every call.
-            return new FlowStepGraph(mode, from, worktree?.Agent ?? CodebaseGraphService.BaseView, tokens, pushed > 0, map: null, mapPages: 0, made: null, missing, noPack: null, store, output, directory, run.Spelling)
+            return new FlowStepGraph(mode, from, worktree?.Agent ?? CodebaseGraphService.BaseView, tokens, pushed > 0, map: null, made: null, missing, noPack: null, store, output, directory, run.Spelling)
             {
                 section = pushed > 0 ? missing : string.Empty,
                 agentsWork = request.AgentsWork,
@@ -292,7 +293,18 @@ public sealed class FlowStepGraph : IDisposable
             bool Readable(string relative) => policy.Read(Path.Combine(tree, relative.Replace('/', Path.DirectorySeparatorChar))).Refusal() is null;
 
             var reads = ReadsOf(ground);
-            var (map, mapPages) = await MapOfAsync(graph, store, fileSystem, output, layout, GraphAgentsWork.OfTheRun(context, null), place, run, request.Shape.MapTokens, reads, Readable, cancellationToken).ConfigureAwait(false);
+
+            Task<(string? Map, int Pages, string? Why)> MapAsync(CancellationToken stop) => MapOfAsync(graph, store, fileSystem, output, layout, GraphAgentsWork.OfTheRun(context, null), place, run, request.Shape.MapTokens, reads, Readable, stop);
+
+            async Task<GraphMapPage> MapPageAsync(int page, CancellationToken stop)
+            {
+                var (_, pages, why) = await MapAsync(stop).ConfigureAwait(false);
+                return why is null ? store.MapPage(layout, reads, pages, page) : new GraphMapPage(0, null, why);
+            }
+
+            // The map is pushed to a step at map alone, and made for it here: one at tools has it made where it asks the
+            // tool's map for a page, for most never do.
+            var map = mode == "map" ? (await MapAsync(cancellationToken).ConfigureAwait(false)).Map : null;
 
             // The pack's seeds: the working sets of the work the run holds - or, where the step names one, that step's in
             // their place - and what the work changed, under graphFrom: changes, leading the pack. That is what its work item
@@ -334,26 +346,28 @@ public sealed class FlowStepGraph : IDisposable
                 }
             }
 
-            var pack = tokens > 0
-                ? CodebaseContextPack.Make(
-                    queries,
-                    new ContextPackRequest(prompt, Readable)
-                    {
-                        From = from == WorkflowStep.GraphFromChanges ? ContextPackFrom.Changes : ContextPackFrom.Task,
-                        Tokens = tokens,
-                        Asks = serves,
-                        Writes = policy.StepWrites,
-                        Worked = worked,
-                        Closure = ClosureOf(run),
-                        Changes = changed,
-                        ChangesUnread = changesUnread,
-                    })
-                : null;
-            var noPack = NoPackOf(tokens, pushed, held: pack is { Text.Length: > 0 });
-            var served = new FlowStepGraph(mode, from, read.View, tokens, pushed > 0, map, mapPages, pack, missing: null, noPack, store, output, directory, run.Spelling)
+            var work = new ContextPackRequest(prompt, Readable)
+            {
+                From = from == WorkflowStep.GraphFromChanges ? ContextPackFrom.Changes : ContextPackFrom.Task,
+                Tokens = tokens,
+                Asks = serves,
+                Writes = policy.StepWrites,
+                Worked = worked,
+                Closure = ClosureOf(run),
+                Changes = changed,
+                ChangesUnread = changesUnread,
+            };
+
+            // A pack is made here where its page 1 is pushed. One that is not is made as the tool's pack is first asked for a
+            // page, from this same view, which the step holds to its end: most steps never ask.
+            var pack = pushed > 0 ? CodebaseContextPack.Make(queries, work) : null;
+            var askedPack = pushed == 0 && tokens > 0 ? new ContextPackAsked(() => CodebaseContextPack.Make(queries, work)) : null;
+            var noPack = NoPackOf(tokens, pushed, held: askedPack is not null || pack is { Text.Length: > 0 });
+            var served = new FlowStepGraph(mode, from, read.View, tokens, pushed > 0, map, pack, missing: null, noPack, store, output, directory, run.Spelling)
             {
                 view = queries,
                 reading = read,
+                askedPack = askedPack,
                 agentsWork = request.AgentsWork,
             };
 
@@ -364,25 +378,26 @@ public sealed class FlowStepGraph : IDisposable
                 // pack and map wherever there is a page of them the first message does not hold - every page of a pack not
                 // pushed, from page 1, and every page of the map, which is pushed to no step with the tool; changes once the
                 // step is told changes that go on past its message's (ChangesSince).
-                var operations = CodebaseGraphTool.Operations(ground.Capabilities.Contains(AgentCapability.Write), narrowed, pack: served.Pack is { } held && (!served.Pushes || held.More), mapPages: mapPages);
+                var operations = CodebaseGraphTool.Operations(ground.Capabilities.Contains(AgentCapability.Write), narrowed, pack: askedPack is not null || served.Pack is { More: true }, map: request.Shape.MapTokens > 0);
+                var near = CodebaseContextPack.NearOf(queries, work);
                 var tool = new CodebaseGraphTool(
                     queries,
                     new AgentFiles(asking, fileSystem),
                     fileSystem,
                     CodebaseGraphService.PlacesOf(fileSystem, platform, tree, request.WorktreesRoot, new PlacePolicy(policy.Read, policy.Write)),
-                    new CodebaseGraphCheckAgain(async (paths, token) => new CodebaseGraphQueries((await graph.CheckAsync(request, paths, token).ConfigureAwait(false)).Read), served.views),
-                    near: () => served.made?.Near,
+                    new CodebaseGraphCheckAgain(async (paths, token) => new CodebaseGraphQueries((await graph.CheckAsync(request, paths, token).ConfigureAwait(false)).Read), served.views) { Alone = (paths, token) => graph.ReadAloneAsync(request, paths, token) },
+                    near: () => near,
                     pages: PagesOf(fileSystem, layout, run, directory, ground),
                     mask: mask,
-                    pack: () => served.Pack?.Paged,
+                    pack: () => askedPack is null ? served.Pack?.Paged : askedPack.Pages,
                     changes: () => served.told,
-                    map: page => store.MapPage(layout, reads, mapPages, page),
+                    map: MapPageAsync,
                     charsetsOf: () => graph.CharsetsOf(request));
 
                 served.support = new AgentGraphSupport(
                     tool,
                     line => store.AppendGraphStepLine(directory, line),
-                    (written, token) => AfterWriteAsync(graph, store, clock, request, run.Spelling, platform.PathComparison, tool, written, token),
+                    new GraphBehindWrites((written, token) => AfterWriteAsync(graph, store, clock, request, run.Spelling, platform.PathComparison, tool, written, token), clock),
                     operations,
                     Narrow: narrowed);
             }
@@ -397,11 +412,39 @@ public sealed class FlowStepGraph : IDisposable
     }
 
     /// <summary>
+    /// Takes into the graph what the step's agent wrote last, as its run ends (<see cref="GraphBehindWrites.UpToDateAsync"/>): whoever reads the view
+    /// after the step - its own working set, the next step's pack, the tests its changes reach - finds it as the step left the tree. What a sync
+    /// that failed is to say is said, and what one met that is no failure of its own is raised.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the wait: the next step of the tree compares all of it as it begins.</param>
+    public async Task UpToDateAsync(CancellationToken cancellationToken)
+    {
+        if (support?.Behind is not { } behind)
+        {
+            return;
+        }
+
+        await behind.UpToDateAsync(cancellationToken).ConfigureAwait(false);
+
+        foreach (var unsynced in behind.TakeSaid())
+        {
+            output.Warn("reason", $"'{instance}': {unsynced}");
+        }
+
+        if (behind.TakeMet() is { } met)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(met);
+        }
+    }
+
+    /// <summary>
     /// Lets go of the read the step's view was made from, and of the view its tool answers from in its place, as the step
     /// ends: a sweep may take out again what no record names.
     /// </summary>
     public void Dispose()
     {
+        support?.Behind?.Dispose();
+        askedPack?.End();
         views.Dispose();
         reading?.Dispose();
     }
@@ -621,25 +664,23 @@ public sealed class FlowStepGraph : IDisposable
     /// <summary>
     /// The run's repository map of the step's ground of reads, pushed as the <c>&lt;repository-map&gt;</c> part ahead of
     /// the <c>&lt;codebase&gt;</c> part of the first message of each launch that begins a conversation of its own, where
-    /// the step's graph is <c>map</c>: made once from the base as it stood when the first graphed reason step of that
-    /// ground was given its prompt, holding no declaration of a file the step may not read, and read as it is by every
+    /// the step's graph is <c>map</c>: made once from the base as it stood when the first step of that
+    /// ground was pushed it or asked for it, holding no declaration of a file the step may not read, and read as it is by every
     /// step of that ground after - its first page, whole as the map's pages are kept with it; null where the step's graph
-    /// is <c>tools</c> - its tool's <c>map</c> serves every page, from page 1 (<see cref="MapPages"/>) - the workflow's
+    /// is <c>tools</c> - its tool's <c>map</c> serves every page, from page 1, the map made where none was yet - the workflow's
     /// <c>mapTokens</c> is 0, the run's graph was never built or its records do not read, or the map could not be made or
     /// read.
     /// </summary>
     public string? Map { get; }
 
-    /// <summary>How many pages the run's repository map of the step's ground of reads holds, pushed or not; 0 where there is no map.</summary>
-    public int MapPages { get; }
-
     /// <summary>The pushed map's estimated tokens; 0 where none is pushed.</summary>
     public int MapTokens => Map is null ? 0 : EstimatedTokens.Of(Map);
 
     /// <summary>
-    /// The step's pack: its page 1 pushed into a conversation of its own where <see cref="Pushes"/> says, and its pages
-    /// served by the tool's <c>pack</c>; null where none was made, or the pack made held nothing - its first line past
-    /// its cap.
+    /// The step's pack where it is pushed (<see cref="Pushes"/>): its page 1 in the first message of a conversation of its
+    /// own, the pages after it served by the tool's <c>pack</c>; null where none is pushed - every page is then the tool's,
+    /// the pack made as the first is asked (<see cref="ContextPackAsked"/>) - or the pack made held nothing - its first line
+    /// past its cap.
     /// </summary>
     public ContextPack? Pack { get; }
 
@@ -666,7 +707,7 @@ public sealed class FlowStepGraph : IDisposable
     /// pack, the nodes of its own pack the conversation was not given - in the one new user message, never a map or a pack
     /// again whole: their page 1, every one told, page by page, the graph tool's <c>changes</c> given where they go on
     /// past it. Made against the pack as it was made, so a pack that held nothing still tells the conversation what moved
-    /// of what it was told; null where no pack was made, its view was not read, or the step pushes no pack and the
+    /// of what it was told; null where the step has no pack, its view was not read, or the step pushes no pack and the
     /// conversation holds no declaration of the codebase (<see cref="CodebaseConversationChanges.HoldsAny"/>) - nothing it
     /// was told can have moved, and nothing is pushed of its own. Kept, so
     /// the line of the launch told them says what they cost.
@@ -677,7 +718,7 @@ public sealed class FlowStepGraph : IDisposable
         ArgumentNullException.ThrowIfNull(told);
 
         var asks = support?.Tool is not null;
-        var pages = view is null || made is null || (!Pushes && !CodebaseConversationChanges.HoldsAny(told)) ? null : CodebaseConversationChanges.Pages(view, Pushes ? made : null, told, Tokens, asks);
+        var pages = view is null || Tokens == 0 || (!Pushes && !CodebaseConversationChanges.HoldsAny(told)) ? null : CodebaseConversationChanges.Pages(view, Pushes ? made : null, told, Tokens, asks);
 
         changes = pages?.Page(1)!.Text;
         this.told = pages?.Page(1) is { Last: false } ? pages : null;
@@ -1123,7 +1164,7 @@ public sealed class FlowStepGraph : IDisposable
     /// <param name="reads">The digest of the step's read rules (<see cref="ReadsOf"/>), which names its map.</param>
     /// <param name="readable">Whether the step may read a file, by its path relative to the tree.</param>
     /// <param name="cancellationToken">Stops the reading of the base.</param>
-    private static async Task<(string? Map, int Pages)> MapOfAsync(
+    private static async Task<(string? Map, int Pages, string? Why)> MapOfAsync(
         ICodebaseGraphService graph,
         OrchestrationStore store,
         IFileSystem fileSystem,
@@ -1139,12 +1180,13 @@ public sealed class FlowStepGraph : IDisposable
     {
         if (mapTokens <= 0)
         {
-            return (null, 0);
+            return (null, 0, null);
         }
 
         try
         {
             CodebaseGraphRead? @base = null;
+            HarnessException? unread = null;
 
             if (!fileSystem.FileExists(layout.GraphMapFileOf(reads)))
             {
@@ -1152,7 +1194,7 @@ public sealed class FlowStepGraph : IDisposable
                 // (CodebaseGraphService.ReadOnlyOrUnreadAsync answers none): the pack and the tool say what the tree is, and
                 // the step after this one makes the map where the base reads again. One that cannot be read at all - a lock
                 // of the graph's journal another user holds among it - is raised, and said below in its refusal's words.
-                (@base, _) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, null, agentsWork, cancellationToken).ConfigureAwait(false);
+                (@base, unread) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, null, agentsWork, cancellationToken).ConfigureAwait(false);
             }
 
             // The base read holds the graph until the map is made of it, or read as another step made it.
@@ -1161,12 +1203,13 @@ public sealed class FlowStepGraph : IDisposable
             // Made or read under the map's own section, so steps that start together keep one map and are given one map's
             // bytes; another step that made it first is read as it made it. What only a map's making needs - the run's task
             // terms - is read only where it is made: a map already made is read whatever the run's state.
-            return store.MapOnce(layout, reads, () => @base is null ? null : CodebaseRepositoryMap.Make(new CodebaseGraphQueries(@base), TermsOf(place, run), mapTokens, readable));
+            var (first, pages) = store.MapOnce(layout, reads, () => @base is null ? null : CodebaseRepositoryMap.Make(new CodebaseGraphQueries(@base), TermsOf(place, run), mapTokens, readable), cancellationToken);
+            return (first, pages, first is null ? unread is null ? "the run's graph holds no view of the main checkout" : HarnessException.CauseOf(unread).TrimEnd('.') : null);
         }
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            output.Warn("reason", $"the repository map of run '{layout.Name}' was not made or read for '{run.Spelling}': {ReportText.Sentence(HarnessException.CauseOf(ex))} The step goes on without it; the next step tries again.");
-            return (null, 0);
+            output.Warn("reason", $"the repository map of run '{layout.Name}' was not made or read for '{run.Spelling}': {ReportText.Sentence(HarnessException.CauseOf(ex))} The step goes on without it; it is made where it is next pushed or asked for.");
+            return (null, 0, HarnessException.CauseOf(ex).TrimEnd('.'));
         }
     }
 

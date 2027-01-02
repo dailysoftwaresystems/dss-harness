@@ -297,8 +297,9 @@ public sealed class SyncExclusions
     /// <summary>
     /// Refuses when git has stopped ignoring something the configuration withholds.
     /// </summary>
-    /// <param name="gitClient">Used to ask git what it ignores.</param>
+    /// <param name="gitClient">Asked of what <paramref name="status"/> does not answer.</param>
     /// <param name="root">The source tree.</param>
+    /// <param name="status">What git says changed in the whole of it, each untracked file named (<see cref="IGitClient.ReadStatusAtHeadAsync(string, CancellationToken)"/>).</param>
     /// <param name="cancellationToken">Stops the check.</param>
     /// <exception cref="HarnessException">
     /// A withheld path is no longer ignored, so the two statements of what is local to a machine
@@ -322,41 +323,42 @@ public sealed class SyncExclusions
     public async Task RefuseWhenNoLongerIgnoredAsync(
         IGitClient gitClient,
         string root,
+        IReadOnlyList<GitStatusEntry> status,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
+        ArgumentNullException.ThrowIfNull(status);
 
-        var uncovered = new List<string>();
+        var asked = _withheld.Where(path => path is not (NeverRead or AnyRepository)).ToList();
+        var holding = HoldingUntracked(status, asked.Where(path => !IsAskedAlone(path)).ToHashSet(StringComparer.Ordinal));
 
-        foreach (var path in _withheld.Where(path => path is not (NeverRead or AnyRepository)))
+        foreach (var path in asked.Where(IsAskedAlone))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var status = await gitClient
+            var one = await gitClient
                 .RunAsync(
                     root,
                     ["status", "--porcelain=v1", "--untracked-files=all", "--", path],
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
 
-            if (!status.Succeeded)
+            if (!one.Succeeded)
             {
                 // Unreadable is not clean. A status that failed says nothing about whether the rule
                 // still covers the path, and reporting it as covered is the answer that hides a
                 // build tree becoming committable.
                 throw GitFailure.Of(
-                    $"Whether git still ignores '{path}' could not be established: {status.FailureSentence}");
+                    $"Whether git still ignores '{path}' could not be established: {one.FailureSentence}", met: one);
             }
 
-            // The placeholder init keeps in the worktrees root and in each slot is the harness's own, tracked on purpose,
-            // and shows as untracked only until it is committed: it is no file an ignore rule stopped covering.
-            var placeholder = $"?? {path}/{HarnessLayout.GitKeepFileName}";
-
-            if (status.OutputLines.Any(line => line.StartsWith("?? ", StringComparison.Ordinal) && !string.Equals(line, placeholder, StringComparison.Ordinal)))
+            if (one.OutputLines.Any(line => line.StartsWith("?? ", StringComparison.Ordinal) && !IsPlaceholderOf(path, line[3..])))
             {
-                uncovered.Add(path);
+                holding.Add(path);
             }
         }
+
+        var uncovered = asked.Where(holding.Contains).ToList();
 
         if (uncovered.Count == 0)
         {
@@ -376,8 +378,51 @@ public sealed class SyncExclusions
             HarnessExit.Refused,
             $"{string.Join(", ", named)} now {(uncovered.Count == 1 ? "holds" : "hold")} files git neither ignores nor tracks. "
             + "Sync still withholds them, but the repository has two disagreeing statements of what is local to a machine, "
-            + "and those files read as work to commit: restore the ignore rule, or, for a sync.neverTransfer entry, drop it.");
+            + "and those files read as work to commit: restore the ignore rule, or, for a sync.neverTransfer entry, drop it.")
+        {
+            Mend = EndMend.OfFile(".gitignore"),
+        };
     }
+
+    /// <summary>
+    /// Whether git is asked about <paramref name="path"/> itself: it reads a pattern, or a magic word, in it, and what it takes that for is its own to say.
+    /// Any other names what is at it and below it, which the status of the whole tree lists as one of the path would.
+    /// </summary>
+    private static bool IsAskedAlone(string path) => path[0] == ':' || path.AsSpan().ContainsAny('*', '?', '[') || path.Contains('\\', StringComparison.Ordinal);
+
+    /// <summary>Which of <paramref name="paths"/> an untracked file of <paramref name="status"/> is at or below, each entry looked for by the directories on its own way.</summary>
+    private static HashSet<string> HoldingUntracked(IReadOnlyList<GitStatusEntry> status, HashSet<string> paths)
+    {
+        var holding = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var name in Untracked(status))
+        {
+            // A repository of its own is named with a separator at its end.
+            for (var at = name.EndsWith('/') ? name[..^1] : name; at.Length > 0; at = at.LastIndexOf('/') is > 0 and var slash ? at[..slash] : string.Empty)
+            {
+                if (paths.Contains(at) && !IsPlaceholderOf(at, name))
+                {
+                    holding.Add(at);
+                }
+            }
+        }
+
+        return holding;
+    }
+
+    /// <summary>The untracked files of <paramref name="status"/>.</summary>
+    private static IEnumerable<string> Untracked(IReadOnlyList<GitStatusEntry> status)
+        => status.Where(entry => entry is { Index: '?', WorkTree: '?' }).Select(entry => entry.Path.Text);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is the placeholder init keeps in the worktrees root and in each slot, <paramref name="path"/>: the harness's own,
+    /// tracked on purpose, which shows as untracked only until it is committed, and is no file an ignore rule stopped covering.
+    /// </summary>
+    private static bool IsPlaceholderOf(string path, string name)
+        => name.Length == path.Length + 1 + HarnessLayout.GitKeepFileName.Length
+            && name.StartsWith(path, StringComparison.Ordinal)
+            && name[path.Length] == '/'
+            && name.EndsWith(HarnessLayout.GitKeepFileName, StringComparison.Ordinal);
 
     /// <summary>
     /// The <c>.git</c> of a repository in the tree, wherever it is, a submodule's or another's: a copy is given each by the

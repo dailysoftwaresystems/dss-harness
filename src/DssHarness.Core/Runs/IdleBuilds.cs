@@ -3,10 +3,10 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
-using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Space;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Runs;
@@ -24,7 +24,7 @@ public sealed record ReclaimedBuild(string Tree, string Directory, long Bytes, D
 /// <param name="After">The room as it was read once the removing ended; <see langword="null"/> where it could not be read again.</param>
 /// <param name="Left">
 /// Each idle-looking build there that was not removed, and why: a run or a sweep holding it, a lock that could not be read,
-/// or a removal that failed.
+/// work in a repository in it that is found nowhere else, or a removal that failed.
 /// </param>
 public sealed record ReclaimedRoom(IReadOnlyList<ReclaimedBuild> Removed, DiskSpace Before, DiskSpace? After, IReadOnlyList<string> Left)
 {
@@ -122,7 +122,7 @@ public sealed record IdleBuildsScope(IReadOnlyList<RepositoryTree> Trees, Harnes
 /// Makes room for a heavy leg from the build directories the repository's other trees keep on the same filesystem of its
 /// machine that nothing holds (<see cref="Configuration.AdmissionSettings.ReclaimIdleBuilds"/>): the least recently built
 /// first, one at a time, until what was removed covers what the leg is to have made - and never one a run's lock names,
-/// one a sweep of its variant in that tree holds, or one of the leg's own tree; and none at all where every one that could
+/// one a sweep of its variant in that tree holds, one a repository in which holds work found nowhere else, or one of the leg's own tree; and none at all where every one that could
 /// be removed comes to less than the least the leg must have. Each is removed as <c>clean --legs</c> removes a build
 /// directory (<see cref="BuildDirectoryRemoval"/>), and leaves a note where it was that its tree's next build says.
 /// </summary>
@@ -150,7 +150,8 @@ public sealed record IdleBuildsScope(IReadOnlyList<RepositoryTree> Trees, Harnes
 /// <param name="fileSystem">Lists, measures and removes the builds.</param>
 /// <param name="slots">The machine's heavy-leg records, which hold which leg makes room on each filesystem.</param>
 /// <param name="clock">When a build was removed, as its note says it.</param>
-public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineDispatchQueue slots, TimeProvider clock)
+/// <param name="loss">Tells what work would go with a build.</param>
+public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineDispatchQueue slots, TimeProvider clock, RepositoryLoss loss)
 {
     /// <summary>The command a removal asks the lock under: the leg's admission's.</summary>
     public const string CommandName = MachineDispatchQueue.CommandName;
@@ -173,11 +174,12 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
     /// <param name="read">The room on the filesystem that is short of it, as the leg read it; its filesystem is a path there.</param>
     /// <param name="least">The least the leg must have made, without which nothing is removed.</param>
     /// <param name="most">The most it is to have made, at least <paramref name="least"/>.</param>
+    /// <param name="cancellationToken">Stops the making before anything is removed; from the first removal on it goes to its end, so what went is said.</param>
     /// <exception cref="UntoldPathException">
     /// A place could not be told before anything was removed. One met from then on is answered beside what went
     /// (<see cref="ReclaimedRoom.Untold"/>).
     /// </exception>
-    public ReclaimedRoom? MakeRoom(IdleBuildsScope scope, DiskSpace read, long least, long most)
+    public async Task<ReclaimedRoom?> MakeRoomAsync(IdleBuildsScope scope, DiskSpace read, long least, long most, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(read);
@@ -219,7 +221,7 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
                 return null;
             }
 
-            return Remove(scope, before, least - made, most - made);
+            return await RemoveAsync(scope, before, least - made, most - made, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -228,11 +230,11 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
     internal static string Said(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Removes what <see cref="MakeRoom"/> decided to, holding the making of room on <paramref name="before"/>'s filesystem:
+    /// Removes what <see cref="MakeRoomAsync"/> decided to, holding the making of room on <paramref name="before"/>'s filesystem:
     /// the builds no run or sweep holds, weighed first, and removed only where they come to <paramref name="least"/>. A
     /// place that could not be told, met from the first removal on, ends the making there, answered beside what had gone.
     /// </summary>
-    private ReclaimedRoom? Remove(IdleBuildsScope scope, DiskSpace before, long least, long most)
+    private async Task<ReclaimedRoom?> RemoveAsync(IdleBuildsScope scope, DiskSpace before, long least, long most, CancellationToken cancellationToken)
     {
         var left = new List<string>();
         var candidates = Candidates(scope, before.Filesystem, left);
@@ -248,7 +250,7 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
         foreach (var candidate in candidates)
         {
-            if (HeldOrUnread(scope, candidate, left))
+            if (HeldOrUnread(scope, candidate, left) || await HoldsWorkAsync(candidate, left, cancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
@@ -285,8 +287,8 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
 
             try
             {
-                // Asked again as it is removed: a run or a sweep may have taken it since it was weighed.
-                if (HeldOrUnread(scope, candidate, left))
+                // Asked again as it is removed: a run or a sweep may have taken it since it was weighed, or a person worked in it.
+                if (HeldOrUnread(scope, candidate, left) || await HoldsWorkAsync(candidate, left, CancellationToken.None).ConfigureAwait(false))
                 {
                     continue;
                 }
@@ -373,22 +375,12 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
     private bool HeldOrUnread(IdleBuildsScope scope, Candidate candidate, List<string> left)
     {
         var (tree, directory, _, _) = candidate;
-        var layout = LayoutOf(scope, tree);
-        var variant = Path.GetFileName(directory);
 
         try
         {
-            // A sweep of the variant in that tree holds it as well as a build does: the sweep's own lock, which no build
-            // takes, asked first.
-            if (_runLock.HeldBy(layout, MutationWorkers.SweepLock(HostId.Local, WorkerFamily.Of(tree.Root, VariantKey.CopyKeyOf(variant)), RunId.New(), CommandName)) is { } sweeping)
+            if (BuildHolders.Of(_runLock, LayoutOf(scope, tree), tree.Root, directory, CommandName) is { } holding)
             {
-                left.Add($"{tree.Name}'s build at '{directory}' was left, as a sweep holds it: {sweeping}");
-                return true;
-            }
-
-            if (_runLock.HeldBy(layout, PlacedLeg.BuildLock(HostId.Local, tree.Root, variant, RunId.New(), CommandName)) is { } building)
-            {
-                left.Add($"{tree.Name}'s build at '{directory}' was left, as a run holds it: {building}");
+                left.Add($"{tree.Name}'s build at '{directory}' was left, as {holding}");
                 return true;
             }
 
@@ -399,6 +391,23 @@ public sealed class IdleBuilds(RunLock runLock, IFileSystem fileSystem, MachineD
             left.Add($"{tree.Name}'s build at '{directory}' was left, as its tree's lock could not be read: {ex.Message.TrimEnd('.')}");
             return true;
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="candidate"/> is not to be removed for a repository in it with work found nowhere else, or one that cannot be asked,
+    /// said in <paramref name="left"/>: nobody looks at what a leg removes to make itself room.
+    /// </summary>
+    private async Task<bool> HoldsWorkAsync(Candidate candidate, List<string> left, CancellationToken cancellationToken)
+    {
+        var (tree, directory, _, _) = candidate;
+
+        if (await loss.HeldInAsync(directory, tree.Root, new FolderMeasures(), cancellationToken).ConfigureAwait(false) is not { } held)
+        {
+            return false;
+        }
+
+        left.Add($"{tree.Name}'s build at '{directory}' was left, as {held}");
+        return true;
     }
 
     /// <summary>The lock that holds <paramref name="tree"/>'s builds: the repository's, or a host's copy's own.</summary>

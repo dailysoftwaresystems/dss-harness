@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -204,6 +205,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What the run's events are, as a failure of their read names them.</summary>
     public const string EventsKind = "the run's events";
 
+    /// <summary>What the log of what a run's turns spend is, in a refusal's words.</summary>
+    public const string SpendKind = "what the run's turns spent";
+
     /// <summary>What another process asked of the running engine is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string StopFileKind = "what another process asked of the running engine";
 
@@ -308,7 +312,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>
     /// The clock the store reads, taken as it is made: each wait of its for another process or program measured on it - told
-    /// every <see cref="Waiting.Waits.SaidEvery"/> of it - a bind's for its place, a read's or a log's append's for a program
+    /// as a wait for what is held here is (<see cref="Waiting.WaitWatch.Held"/>) - a bind's for its place, a read's or a log's append's for a program
     /// holding the file - a record's log (<see cref="EntryLog{TFile, TLine}"/>) and the run's step log
     /// (<see cref="Flow.FlowStepsLog"/>) alike - and a section's where the store makes its sections (<see cref="MachineWideSections"/>), each given it
     /// as it is made; and the time a line of a run's steps is written at. The system's unless one is given.
@@ -1438,6 +1442,35 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         => ReadFlowAs(orchestrator, own: false).File;
 
     /// <summary>
+    /// As <see cref="ReadFlow"/>, with what the turns of its attempts under way spent since that state was written
+    /// (<see cref="Flow.FlowSpendLog.Over"/>), so the run's spend and each step's are said up to the last turn: for whoever tells
+    /// how the run stands, and never for one who writes the state again.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <exception cref="HarnessException">As <see cref="ReadFlow"/>, or the log of what its turns spent does not read, or holds less than the state counts (<see cref="HarnessExit.Refused"/>).</exception>
+    public Flow.FlowFile? ReadFlowAsSpent(OrchestratorLayout orchestrator)
+    {
+        if (ReadFlow(orchestrator) is not { } flow)
+        {
+            return null;
+        }
+
+        var file = orchestrator.SpendFile;
+
+        return ReadOf(file, SpendKind, () =>
+        {
+            try
+            {
+                return Flow.FlowSpendLog.Over(flow, _fileSystem, file, (line, why) => Unreadable(file, SpendKind, $"line {line.ToString(CultureInfo.InvariantCulture)}: {why}"));
+            }
+            catch (LogCutException cut)
+            {
+                throw Unreadable(file, SpendKind, cut.Missing ? "it is not there, and the run's state counts lines of it" : string.Create(CultureInfo.InvariantCulture, $"no line of it ends at byte {cut.Asked}, to which the run's state counts it"));
+            }
+        }) ?? flow;
+    }
+
+    /// <summary>
     /// As <see cref="ReadFlow"/>, with each step's record as it is written - its own words alone, or the queue it waits in -
     /// and what holds the steps as one beside them, as the log's lines come to it, with each step's holds since the log last
     /// put it (<see cref="Flow.FlowStepsHeld.HoldsSincePut"/>), which the step's own record does not hold: what a resume takes
@@ -1499,7 +1532,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (definition is { Definition: null } unread)
         {
-            _output.Warn(Hosts.ToolPackage.Id, ClassWordsUntold(orchestrator, unread.Why));
+            WarnAfterwards(Hosts.ToolPackage.Id, ClassWordsUntold(orchestrator, unread.Why));
         }
 
         return (Flow.FlowFile.Of(state, held.Inputs, told, Flow.FlowAdmissionOrder.Next(told), held.Redirects), held.Waits, held.HoldsSincePut);
@@ -1577,6 +1610,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>Removes one file of the store's, once no other program's open of it forbids that (<see cref="FileHolds.RemoveRecord"/>).</summary>
     private void Remove(string path) => FileHolds.RemoveRecord(_fileSystem, path, Told, Clock);
+
+    /// <summary>Warns <paramref name="line"/>, once every record this thread holds for a change is let go (<see cref="MachineWideFile.Afterwards"/>).</summary>
+    private void WarnAfterwards(string area, string line) => MachineWideFile.Afterwards(() => _output.Warn(area, line));
 
     /// <summary>Says a wait for another program to let go of a record of the run.</summary>
     private void Told(Waiting.WaitTold told) => _output.Info(Hosts.ToolPackage.Id, told.Line());
@@ -4073,7 +4109,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
-                _output.Warn("graph", $"the extract '{path}', found not to read, was moved aside to '{aside}' to be taken out, and could not be removed there: {ReportText.Sentence(ex.Message)} It is out of the graph, named by no record, for the graph's sweep to remove.");
+                WarnAfterwards("graph", $"the extract '{path}', found not to read, was moved aside to '{aside}' to be taken out, and could not be removed there: {ReportText.Sentence(ex.Message)} It is out of the graph, named by no record, for the graph's sweep to remove.");
             }
 
             return null;
@@ -4103,7 +4139,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         // Left aside, named by no record, for the graph's sweep: the path holds none, which the next sync makes again.
         void LeftAside(string why)
-            => _output.Warn("graph", $"the file at '{path}', moved aside to '{aside}' as the extract found not to read there was taken out, could not be put back: {why} It is left there, named by no record, for the graph's sweep to remove; '{path}' holds none, which the graph's next sync makes again.");
+            => WarnAfterwards("graph", $"the file at '{path}', moved aside to '{aside}' as the extract found not to read there was taken out, could not be put back: {why} It is left there, named by no record, for the graph's sweep to remove; '{path}' holds none, which the graph's next sync makes again.");
     }
 
     /// <summary>
@@ -4253,7 +4289,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            _output.Warn("graph", $"the mark of '{marked}', found not to read, could not be taken out: {ReportText.Sentence(ex.Message)} The graph's next sync makes it again once more.");
+            WarnAfterwards("graph", $"the mark of '{marked}', found not to read, could not be taken out: {ReportText.Sentence(ex.Message)} The graph's next sync makes it again once more.");
         }
     }
 
@@ -4796,7 +4832,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <see cref="OrchestratorLayout.GraphResolvedDirectory"/>) for one bind of it, across the machine's processes - by the
     /// machine-wide lock of the place (<see cref="GraphResolvedLock"/>), as a process's syncs under way of a run's graph are held
     /// (<see cref="BeginGraphSyncs"/>): another process's bind of the place is waited for for as long as it holds it - a holder
-    /// that ended holding it let go by the system - told as every wait is, every <see cref="Waits.SaidEvery"/> of the store's
+    /// that ended holding it let go by the system - told as every wait for what is held here is (<see cref="WaitWatch.Held"/>), on the store's
     /// clock (<see cref="Clock"/>), and ended by <paramref name="cancellationToken"/>; never refused for how long another took.
     /// So two binds of one place never overlap: what one writes of the place - a tree's index, a project's record - is never
     /// written between what another wrote of it, and the last writing of a place's index on disk goes with the records
@@ -4814,7 +4850,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         var end = await Waits.ForAsync(
                 token => Platform.MachineWideMutex.HoldAsync(GraphResolvedLock(place), $"the binds of '{place}'", Timeout.InfiniteTimeSpan, token),
-                new WaitWatch($"another process's bind of '{place}'", Told, Bound: null, Clock),
+                new WaitWatch($"another process's bind of '{place}'", Told, Bound: null, Clock) { Held = true },
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -4971,7 +5007,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (untaken is not null)
         {
-            _output.Warn("graph", ViewNotTakenOn(orchestrator, named.Agent, untaken));
+            WarnAfterwards("graph", ViewNotTakenOn(orchestrator, named.Agent, untaken));
         }
 
         return named;
@@ -5009,7 +5045,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (unkept is not null)
         {
-            _output.Warn("graph", ViewsIndexUnkept(orchestrator, unkept));
+            WarnAfterwards("graph", ViewsIndexUnkept(orchestrator, unkept));
         }
 
         _fileSystem.CreateDirectory(orchestrator.GraphViewsDirectory);
@@ -5074,7 +5110,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
                 if (ViewsIndexUnkeptHeld(orchestrator, () => KeepGraphViewNamingHeld(orchestrator, agent, null)) is { } unkept)
                 {
-                    _output.Warn("graph", ViewsIndexUnkept(orchestrator, unkept));
+                    WarnAfterwards("graph", ViewsIndexUnkept(orchestrator, unkept));
                 }
 
                 return true;
@@ -5498,10 +5534,10 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             _fileSystem.WriteAllTextAtomic(orchestrator.GraphMapMetaFileOf(reads), made.Meta.ToText(JsonStateFile.Options), Stopping);
 
             // The pages after the first are kept before it, so a first page that is there says its pages are: no step
-            // reads a map whose rest is missing.
-            for (var page = 2; page <= made.Pages.Count; page++)
+            // reads a map whose rest is missing. One file: a large tree's map has thousands.
+            if (made.Pages.Count > 1)
             {
-                _fileSystem.WriteAllTextUnflushed(orchestrator.GraphMapPageFileOf(reads, page), made.Pages[page - 1], Stopping);
+                _fileSystem.WriteAllTextUnflushed(orchestrator.GraphMapPagesFileOf(reads), PlacedPages([.. made.Pages.Skip(1)]), Stopping);
             }
 
             var first = made.Pages is [var head, ..] ? head : string.Empty;
@@ -5509,6 +5545,29 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
             return (first, made.Pages.Count);
         }, cancellationToken);
+    }
+
+    /// <summary>The characters of a line that says where a page of a map begins in its file of pages, the line's end not counted.</summary>
+    private const int PagePlace = 20;
+
+    /// <summary>
+    /// The pages after a map's first as its one file holds them: a line for each that says where its own line begins, all as
+    /// long as each other, then a line for each page, a JSON string - so a page is read by its place and no other page with
+    /// it. The text is ASCII whatever a page holds, as JSON escapes the rest: a character is a byte.
+    /// </summary>
+    private static string PlacedPages(IReadOnlyList<string> pages)
+    {
+        var lines = pages.Select(page => JsonValue.Create(page).ToText() + "\n").ToList();
+        var text = new System.Text.StringBuilder();
+        var at = (long)lines.Count * (PagePlace + 1);
+
+        foreach (var line in lines)
+        {
+            text.Append(at.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(PagePlace)).Append('\n');
+            at += line.Length;
+        }
+
+        return text.AppendJoin(string.Empty, lines).ToString();
     }
 
     /// <summary>
@@ -5529,12 +5588,42 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         try
         {
-            return new(pages, page > pages ? null : _fileSystem.ReadAllText(orchestrator.GraphMapPageFileOf(reads, page)));
+            if (page > pages)
+            {
+                return new(pages, null);
+            }
+
+            if (page == 1)
+            {
+                return new(pages, _fileSystem.ReadAllText(orchestrator.GraphMapFileOf(reads)));
+            }
+
+            using var kept = _fileSystem.OpenRead(orchestrator.GraphMapPagesFileOf(reads));
+
+            // Page 2 is the first of the file.
+            return LineAt((long)(page - 2) * (PagePlace + 1)) is { } place
+                && long.TryParse(place, System.Globalization.NumberStyles.AllowLeadingWhite, System.Globalization.CultureInfo.InvariantCulture, out var at)
+                && LineAt(at) is { } line
+                    ? new(pages, JsonDepth.ParseNode(line)?.GetValue<string>())
+                    : Unread();
+
+            string? LineAt(long from)
+            {
+                kept.Seek(from, SeekOrigin.Begin);
+                using var read = new StreamReader(kept, leaveOpen: true);
+                return read.ReadLine();
+            }
+        }
+        catch (JsonException)
+        {
+            return Unread();
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return new(0, null, ex.Message.TrimEnd('.'));
         }
+
+        Agents.Runtime.GraphMapPage Unread() => new(0, null, $"its line of '{orchestrator.GraphMapPagesFileOf(reads)}' does not read");
     }
 
     /// <summary>Appends one sync's line to the graph's <c>sync.jsonl</c>, whole and on the disk before it returns.</summary>
@@ -5644,7 +5733,8 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
                 },
                 Told,
                 Clock,
-                held.Stop);
+                held.Stop,
+                files: [path]);
 
     /// <summary>
     /// Writes one change of the record <paramref name="log"/> keeps, decided from the record as it stands, inside the run's
@@ -5797,7 +5887,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// becomes of it (<see cref="ReadGraphExtract"/>).
     /// </summary>
     private void MadeAgain(string path, string what, string why, string becomes = "It is taken as none: the graph's sync makes it again.", string area = "graph")
-        => _output.Warn(area, $"'{path}' is {what}, and does not read as one: {why}. {becomes}");
+        => WarnAfterwards(area, $"'{path}' is {what}, and does not read as one: {why}. {becomes}");
 
     /// <summary>
     /// A record as <paramref name="read"/> reads it, or why it was not - the record null and the why set, typed by which

@@ -68,6 +68,7 @@ internal static class SyncPieces
     /// </summary>
     /// <param name="first">The file's first piece, which says what the whole of it holds.</param>
     /// <param name="next">Reads the piece that starts after the bytes given.</param>
+    /// <param name="hashes">The hashes of the file's first pieces, as many as asked, where it is read (<see cref="ISyncTransport.HashPiecesAsync"/>).</param>
     /// <param name="to">How the tree it is written to is reached.</param>
     /// <param name="toRoot">That tree's root.</param>
     /// <param name="relativePath">The file, relative to both roots.</param>
@@ -79,9 +80,11 @@ internal static class SyncPieces
     /// <param name="executable">Whether it is put in place as a file that can be run; null where nothing says (<see cref="ISyncTransport.PlacePiecesAsync"/>).</param>
     /// <param name="placing">Told just before the file is asked to be put in place, the one request that can; null where nobody counts it.</param>
     /// <param name="cancellationToken">Stops the carrying between pieces.</param>
+    /// <param name="crossed">Says how much of the file has crossed, for a person who waits; null where nobody is told.</param>
     public static async Task SendAsync(
         SyncFilePiece first,
         Func<long, CancellationToken, Task<SyncFilePiece>> next,
+        Func<int, CancellationToken, Task<PiecesHeld>> hashes,
         ISyncTransport to,
         string toRoot,
         string relativePath,
@@ -89,24 +92,42 @@ internal static class SyncPieces
         Action<string> warn,
         bool? executable,
         Action? placing,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        PiecesCrossed? crossed = null)
     {
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(hashes);
         ArgumentNullException.ThrowIfNull(to);
         ArgumentNullException.ThrowIfNull(changed);
         ArgumentNullException.ThrowIfNull(warn);
 
         var whole = first.Whole;
         PiecesPlaced placed;
+        var there = 0L;
 
         try
         {
             using var hash = FileContentHash.Running();
             var piece = first;
-            var sent = 0L;
+            var pieceBytes = first.Bytes.Length;
+            var held = await HeldAsync(first, hashes, to, toRoot, relativePath, cancellationToken).ConfigureAwait(false);
+            var sent = Math.Min(whole.Length, (long)held * pieceBytes);
 
-            while (true)
+            there = sent;
+
+            if (sent > 0)
+            {
+                crossed?.GoesOnFrom(sent, whole.Length);
+            }
+
+            // Gone on with at the first piece the other side does not hold.
+            if (sent > 0 && sent < whole.Length)
+            {
+                piece = await next(sent, cancellationToken).ConfigureAwait(false);
+            }
+
+            while (sent < whole.Length)
             {
                 // A piece of a file of another length, or one holding nothing short of the end, was read of a file that
                 // changed since its first piece was.
@@ -116,8 +137,9 @@ internal static class SyncPieces
                 }
 
                 hash.Append(piece.Bytes);
-                await to.WritePieceAsync(toRoot, relativePath, sent, piece.Bytes, cancellationToken).ConfigureAwait(false);
-                sent += piece.Bytes.Length;
+                await to.WritePieceAsync(toRoot, relativePath, whole.Content, sent, piece.Bytes, cancellationToken).ConfigureAwait(false);
+                there = sent += piece.Bytes.Length;
+                crossed?.Crossed(sent, whole.Length);
 
                 if (sent >= whole.Length)
                 {
@@ -128,13 +150,37 @@ internal static class SyncPieces
             }
 
             // Every piece was read as it was, and together they are not the file the first was read of: it changed between.
-            if (!string.Equals(hash.Content(), whole.Content, StringComparison.Ordinal))
+            // Those the other side held were not all read again here, so where any was, its own reading of the whole tells.
+            if (held == 0 && !string.Equals(hash.Content(), whole.Content, StringComparison.Ordinal))
             {
                 throw changed();
             }
 
             placing?.Invoke();
-            placed = await to.PlacePiecesAsync(toRoot, relativePath, whole, executable, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                placed = await to.PlacePiecesAsync(toRoot, relativePath, whole, executable, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception otherwise) when (held > 0 && KnownCauses.Answerable(otherwise) && otherwise is HarnessException { ArrivedOtherwise: true })
+            {
+                // What the pieces hold together is not what the file was read as: the file that changed since, or the journey.
+                if ((await next(0, cancellationToken).ConfigureAwait(false)).Whole != whole)
+                {
+                    throw changed();
+                }
+
+                throw;
+            }
+        }
+        catch (Exception ended) when (KeptToGoOn(ended))
+        {
+            if (there > 0)
+            {
+                warn($"{to.Host}: {DiskSpace.Size(there)} of {DiskSpace.Size(whole.Length)} of '{relativePath}' are kept in '{toRoot}', and the next carrying of it goes on from there");
+            }
+
+            throw;
         }
         catch (Exception)
         {
@@ -147,6 +193,38 @@ internal static class SyncPieces
             warn($"{to.Host}: {aside}");
         }
     }
+
+    /// <summary>
+    /// How many of the file's first pieces the other side holds already, each proved by its hash: those a carrying whose
+    /// connection was lost had sent.
+    /// </summary>
+    private static async Task<int> HeldAsync(
+        SyncFilePiece first,
+        Func<int, CancellationToken, Task<PiecesHeld>> hashes,
+        ISyncTransport to,
+        string toRoot,
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        var there = (await to.BeginPiecesAsync(toRoot, relativePath, first.Whole, first.Bytes.Length, cancellationToken).ConfigureAwait(false)).Hashes;
+
+        if (there.Count == 0)
+        {
+            return 0;
+        }
+
+        var here = (await hashes(there.Count, cancellationToken).ConfigureAwait(false)).Hashes;
+
+        return there.Zip(here).TakeWhile(pair => string.Equals(pair.First, pair.Second, StringComparison.Ordinal)).Count();
+    }
+
+    /// <summary>
+    /// Whether what a carrying had sent stays where it arrived once <paramref name="ended"/> ended it: its connection was lost, or
+    /// it was stopped - which the side that holds the pieces cannot tell apart, and either is carried again. The next carrying of
+    /// the same content proves each by its hash and goes on (<see cref="ISyncTransport.BeginPiecesAsync"/>); after any other end -
+    /// a file that changed, a disk with no room, a refusal - they would only take room, and go.
+    /// </summary>
+    private static bool KeptToGoOn(Exception ended) => KnownCauses.Stop(ended) || HostOutages.UnreportedIn(ended) is not null;
 
     /// <summary>
     /// Whether what ended a request that puts a file in place - a file written whole (<see cref="ISyncTransport.WriteFileAsync"/>),

@@ -371,7 +371,8 @@ internal static class CodebaseCodeChanges
         static string? PartOf(string? kind, IReadOnlySet<string> differing)
         {
             var makes = differing.Any(piece => piece[0] == CodeOwnCode.Makes);
-            return kind == CodeNodeKinds.Type ? (makes && differing.All(piece => piece[0] == CodeOwnCode.Makes) ? GraphAffecting.Making : null)
+            return kind == CodeNodeKinds.Type ? (makes && differing.All(piece => piece[0] == CodeOwnCode.Makes) ? GraphAffecting.Making
+                    : differing.Count > 0 && differing.All(piece => piece[0] == CodeOwnCode.Lies) ? GraphAffecting.Layout : null)
                 : makes ? null
                 : GraphAffecting.Own;
         }
@@ -380,6 +381,9 @@ internal static class CodebaseCodeChanges
         void Rebound()
         {
             var counted = new Dictionary<string, (string Path, bool Named, Dictionary<string, int> Counts)>(StringComparer.Ordinal);
+
+            // The names of each declaration's code that its file's imports bind otherwise.
+            var imported = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
             foreach (var (path, before, after) in bound)
             {
@@ -456,12 +460,98 @@ internal static class CodebaseCodeChanges
                 {
                     Work.Step();
 
-                    if (Holds(then, moved.Was(id)) && Holds(now, id) && !(was.GetValueOrDefault(id) ?? []).SetEquals(after.GetValueOrDefault(id) ?? []))
+                    if (!Holds(then, moved.Was(id)) || !Holds(now, id))
                     {
+                        continue;
+                    }
+
+                    var otherwise = new HashSet<(string Name, string To)>(was.GetValueOrDefault(id) ?? []);
+                    otherwise.SymmetricExceptWith(after.GetValueOrDefault(id) ?? []);
+
+                    if (otherwise.Count > 0)
+                    {
+                        (imported.TryGetValue(id, out var names) ? names : imported[id] = new(StringComparer.Ordinal)).UnionWith(otherwise.Select(one => one.Name[(one.Name.LastIndexOf('.') + 1)..]));
                         Rebinds(id, path);
                     }
                 }
             }
+
+            OnWays();
+
+            // Of each declaration told, and of each that writes otherwise, the names it writes as it did that bind otherwise and have a say in what a
+            // variable of its file is given as that is loaded: told of the one that is told so already, else as a change of its own.
+            void OnWays()
+            {
+                var (written, writes) = (new Dictionary<string, ILookup<string, ExtractReference>>(StringComparer.Ordinal), new Dictionary<string, ILookup<string, ExtractReference>>(StringComparer.Ordinal));
+
+                var rebound = Work.Each(changes.Index()).Where(change => change.Item is { Rebound: true, Id: not null }).ToDictionary(change => (change.Item.Path, change.Item.Id!), change => change.Index);
+
+                foreach (var id in rebound.Keys.Select(change => change.Item2).Union(changed, StringComparer.Ordinal).ToList())
+                {
+                    Work.Step();
+
+                    foreach (var path in now.PartsOf(id).Where(part => part.Node.OnWay).Select(part => part.Path).Distinct(StringComparer.Ordinal))
+                    {
+                        var (before, after) = (BoundIn(then, moved.Was(id), written, moved.Now), BoundIn(now, id, writes, one => one));
+                        var names = Work.Each(ReferencesOf(now, path, id, writes)).Where(reference => reference.Way is not null).Select(reference => reference.Name).Distinct(StringComparer.Ordinal)
+                            .Where(name => before.TryGetValue(name, out var was) && (!was.SetEquals(after[name]) || imported.GetValueOrDefault(id)?.Contains(name) == true))
+                            .Order(StringComparer.Ordinal).ToList();
+
+                        if (names.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        var said = string.Join(' ', names);
+
+                        if (rebound.TryGetValue((path, id), out var at))
+                        {
+                            changes[at] = changes[at] with { Names = said };
+                        }
+                        else
+                        {
+                            Tell(new GraphAffecting(path) { Id = id, Rebound = true, Names = said });
+                        }
+                    }
+                }
+            }
+
+            // What each name the code of a declaration writes binds to: as its compiler says, else by the lines of the links, one of a declaration
+            // of no name its line writes any of that line's.
+            static Dictionary<string, HashSet<string>> BoundIn(CodebaseGraphQueries view, string id, Dictionary<string, ILookup<string, ExtractReference>> known, Func<string, string> named)
+            {
+                var bound = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                var links = view.Affecting.SureAt(id, Named).SelectMany(step => step.Lines.Select(line => (line, step.To))).Distinct().ToLookup(one => one.line, one => one.To);
+
+                foreach (var line in view.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).SelectMany(path => ReferencesOf(view, path, id, known)).GroupBy(reference => reference.Line))
+                {
+                    foreach (var reference in line)
+                    {
+                        Work.Step();
+                        _ = bound.TryAdd(reference.Name, new(StringComparer.Ordinal));
+                        bound[reference.Name].UnionWith((reference.Targets ?? []).Select(named));
+                    }
+
+                    var names = line.Where(reference => reference.Targets is null).Select(reference => reference.Name).ToHashSet(StringComparer.Ordinal);
+
+                    var others = new List<string>();
+
+                    foreach (var to in Work.Each(names.Count > 0 ? links[line.Key] : []))
+                    {
+                        (view.PartsOf(to) is [var part, ..] && names.Contains(part.Node.Name) ? (ICollection<string>)bound[part.Node.Name] : others).Add(named(to));
+                    }
+
+                    foreach (var name in others.Count > 0 ? names : [])
+                    {
+                        bound[name].Add(string.Join('\0', others.Order(StringComparer.Ordinal)));
+                    }
+                }
+
+                return bound;
+            }
+
+            static IEnumerable<ExtractReference> ReferencesOf(CodebaseGraphQueries view, string path, string id, Dictionary<string, ILookup<string, ExtractReference>> known)
+                => (known.TryGetValue(path, out var its) ? its : known[path] = Work.Each(view.ExtractOf(path)?.References ?? []).ToLookup(reference => reference.From.Whole(), StringComparer.Ordinal))[id];
 
             // Where a link says not which nodes it linked otherwise, those of each file no compiler binds: a file is asked that
             // once, and nothing of one a compiler binds is looked at.

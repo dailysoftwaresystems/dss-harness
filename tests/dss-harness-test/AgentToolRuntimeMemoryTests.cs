@@ -78,7 +78,7 @@ public sealed class AgentToolRuntimeMemoryTests : IDisposable
         AgentToolCallResult last;
         int pages;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             first = await runtime.RunAsync(Request("read_1", AgentTools.ReadResult, ("id", "build")), Token);
             pages = int.Parse(first.Text.Split('\n')[0].Split(' ')[3], CultureInfo.InvariantCulture);
@@ -133,7 +133,7 @@ public sealed class AgentToolRuntimeMemoryTests : IDisposable
         AgentToolCallResult inserted;
         int pages;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             first = await runtime.RunAsync(Request("v1", AgentTools.ViewFile, ("path", "dump.sql")), Token);
             pages = int.Parse(first.Text.Split('\n')[0].Split(' ')[3], CultureInfo.InvariantCulture);

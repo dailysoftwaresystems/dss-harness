@@ -557,9 +557,13 @@ public sealed class WorkflowFileParserTests
                 isolatedShards: false
               - name: whole
                 type: test
+              - name: wide
+                type: test
+                shards: auto
             """);
 
-        Assert.Equal([(4, false), ((int?)null, (bool?)null)], definition.Steps.Select(step => (step.Shards, step.IsolatedShards)));
+        Assert.Equal([(4, false), ((int?)null, (bool?)null), (null, null)], definition.Steps.Select(step => (step.Shards, step.IsolatedShards)));
+        Assert.Equal(["wide"], definition.Steps.Where(step => step.ShardsAuto).Select(step => step.Name));
         Assert.Equal(
             [
                 "line 5, column 13: 'shards' is not a key of a build step; it is one of a test step.",

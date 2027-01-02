@@ -99,12 +99,13 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
                     .Concat(Slots(others, cancellationToken))
                     .Distinct(comparer)
                     .Select(place => new HiddenPlace(place, Directory: true)),
+                .. Logins(Records(states), static path => Path.IsPathFullyQualified(path) ? [path] : []).DistinctBy(place => place.Path, comparer),
             ];
         }, cancellationToken);
     }
 
     /// <summary>
-    /// The credential slots that hold anything in the checkouts near <paramref name="folders"/> - each of them, and two folders down - and in those the records in
+    /// The Claude Code directories the records in <paramref name="states"/> name, and the credential slots that hold anything in the checkouts near <paramref name="folders"/> - each of them, and two folders down - and in those the records in
     /// <paramref name="states"/> name: what a WSL distribution asks of the Windows machine's files, by its own paths to them.
     /// </summary>
     /// <param name="folders">The folders looked through.</param>
@@ -122,9 +123,10 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
             KeptWhole,
             () =>
             [
-                .. Slots([.. Near(folders, [.. states.SelectMany(Recorded).SelectMany(here)], PathCase.Guarded(platform.Current), cancellationToken)], cancellationToken)
+                .. Slots([.. Near(folders, [.. states.SelectMany(Repositories).SelectMany(here)], PathCase.Guarded(platform.Current), cancellationToken)], cancellationToken)
                     .Order(StringComparer.Ordinal)
                     .Select(place => new HiddenPlace(place, Directory: true)),
+                .. Logins(states, here),
             ],
             cancellationToken);
     }
@@ -163,6 +165,33 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
             _one.Release();
         }
     }
+
+    /// <summary>
+    /// Every Claude Code directory the records in <paramref name="states"/> name (<see cref="KeptLogins"/>), each hidden as what it is; one that is not there now is left out, and so is one no
+    /// checkout that stands signs in from any more, once no login is left in it: an ordinary folder a slot named by mistake is hidden from nobody for good.
+    /// </summary>
+    /// <param name="states">The directories this tool keeps its records in.</param>
+    /// <param name="here">Every path here of a directory a record names, as the system that wrote it spells it.</param>
+    private IEnumerable<HiddenPlace> Logins(IReadOnlyList<string> states, Func<string, IEnumerable<string>> here)
+        => states.SelectMany(state => Recorded(state, KeptLogins.Prefix, entries =>
+            {
+                var logins = entries.Select(entry => (Path: Text(entry, "path"), Checkout: Text(entry, "checkout"))).ToList();
+                var newest = logins.Select((login, at) => (login.Checkout, at)).Where(login => login.Checkout is not null).GroupBy(login => login.Checkout!, login => login.at, StringComparer.Ordinal)
+                    .ToDictionary(checkout => checkout.Key, checkout => checkout.Last(), StringComparer.Ordinal);
+
+                return logins.SelectMany((login, at) => login is { Path: { } path, Checkout: { } checkout }
+                    ? here(path).Select(there => (Path: there, Checkout: checkout, Current: newest[checkout] == at && here(checkout).Any(IsCheckout)))
+                    : []);
+            }))
+            .Where(login => Looked(() => fileSystem.IsDirectory(login.Path, out _), _ => false)
+                && (login.Current || KeptLogins.Files.Any(file => fileSystem.StandsAtNameOrUnlooked(Path.Combine(login.Path, file)))))
+            .Select(login => new HiddenPlace(Path.TrimEndingDirectorySeparator(login.Path), Directory: true)
+            {
+                As = login.Current ? $"the Claude Code directory '{login.Checkout}' signs in from" : $"a Claude Code directory '{login.Checkout}' signed in from, whose login is still there",
+            });
+
+    /// <summary>Where records are: this tool's directories for its user, and the one a build handed to this machine keeps its own in.</summary>
+    private static IReadOnlyList<string> Records(IReadOnlyList<string> states) => UserState.Own is { } own ? [.. states, own] : states;
 
     /// <summary>The slots of <paramref name="checkouts"/> that hold anything.</summary>
     private IEnumerable<string> Slots(IReadOnlyList<string> checkouts, CancellationToken cancellationToken)
@@ -227,7 +256,7 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
 
         through.Add(platform.HomeDirectory);
         through.AddRange(fileSystem.LocalDrives());
-        alone.AddRange(states.SelectMany(Recorded).Where(Path.IsPathFullyQualified));
+        alone.AddRange(Records(states).SelectMany(Repositories).Where(Path.IsPathFullyQualified));
 
         return Near(through, alone, comparer, cancellationToken);
     }
@@ -321,36 +350,39 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
             },
             _ => Listing.None);
 
-    /// <summary>The roots this tool's records of the repositories its commands ran in name, whichever version wrote each; none of one that is not there, or does not read, the others' kept.</summary>
-    private IReadOnlyList<string> Recorded(string state)
-        => Looked<IReadOnlyList<string>>(
+    /// <summary>The roots this tool's records of the repositories its commands ran in name (<see cref="Space.MachineRepositories"/>), as the system that wrote each spells them.</summary>
+    private IReadOnlyList<string> Repositories(string state) => Recorded(state, Space.MachineRepositories.Prefix, entries => entries.Select(entry => Text(entry, "root")).OfType<string>());
+
+    /// <summary>
+    /// What <paramref name="told"/> reads of the entries of each of the records in <paramref name="state"/> whose names begin with <paramref name="prefix"/>, whichever machine and whichever
+    /// version wrote each; nothing of one that does not read, the others' kept.
+    /// </summary>
+    private IReadOnlyList<T> Recorded<T>(string state, string prefix, Func<IReadOnlyList<JsonObject>, IEnumerable<T>> told)
+        => Looked<IReadOnlyList<T>>(
             () =>
             [
                 .. fileSystem.EnumerateFiles(state, recursive: false)
-                    .Where(file => Path.GetFileName(file) is var name && name.StartsWith("repositories-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal))
-                    .SelectMany(Roots),
+                    .Where(file => Path.GetFileName(file) is var name && name.StartsWith(prefix + "-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal))
+                    .Select(Entries)
+                    .SelectMany(told),
             ],
             _ => []);
 
-    /// <summary>The roots one record names, as the system that wrote it spells them; none where it does not read.</summary>
-    private IReadOnlyList<string> Roots(string record)
+    /// <summary>The entries of one record; none where it does not read.</summary>
+    private IReadOnlyList<JsonObject> Entries(string record)
     {
-        const string Root = "root";
-
         try
         {
-            return
-            [
-                .. (JsonDepth.ParseNode(Looked(() => fileSystem.ReadAllText(record), _ => "[]")) as JsonArray ?? [])
-                    .Select(repository => repository is JsonObject told && told[Root] is JsonValue value && value.TryGetValue<string>(out var root) ? root : null)
-                    .OfType<string>(),
-            ];
+            return [.. (JsonDepth.ParseNode(Looked(() => fileSystem.ReadAllText(record), _ => "[]")) as JsonArray ?? []).OfType<JsonObject>()];
         }
         catch (JsonException)
         {
             return [];
         }
     }
+
+    /// <summary>The text <paramref name="record"/> holds under <paramref name="name"/>; null where it holds none.</summary>
+    private static string? Text(JsonObject record, string name) => record[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
     /// <summary>
     /// Whether the slot holds anything but this tool's placeholder. One that is there and cannot be listed may; one this user may not even look at holds nothing the work, run as
@@ -364,7 +396,7 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
     /// What <paramref name="look"/> answers; where this user may not look, or nobody can tell where a path leads, what <paramref name="unlooked"/> makes of it: nothing met near
     /// another checkout ends a launch.
     /// </summary>
-    private static T Looked<T>(Func<T> look, Func<Exception, T> unlooked)
+    internal static T Looked<T>(Func<T> look, Func<Exception, T> unlooked)
     {
         try
         {

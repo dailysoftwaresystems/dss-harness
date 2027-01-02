@@ -114,6 +114,60 @@ public static class YamlReading
     {
         ArgumentNullException.ThrowIfNull(text);
 
+        if (Documents(text, rules, out stop) is not { } documents)
+        {
+            return null;
+        }
+
+        if (documents.Count == 0)
+        {
+            stop = new YamlStop(0, 0, "the file is empty.") { Empty = true };
+            return null;
+        }
+
+        if (documents.Count > 1)
+        {
+            stop = new YamlStop(0, 0, $"the file holds {documents.Count} YAML documents; {oneDocument}.");
+            return null;
+        }
+
+        return Mapping(documents[0], out stop);
+    }
+
+    /// <summary>
+    /// Loads each document of <paramref name="text"/> that holds anything, in the file's order, as <see cref="Load(string, string, YamlRules?, out YamlStop?)"/>
+    /// loads the one of a file: for a file whose writer puts several in it. Null where one of them does not read; none for a file that holds nothing.
+    /// </summary>
+    /// <param name="text">The file's contents.</param>
+    /// <param name="rules">What the text is held to before it is read into nodes, or <see langword="null"/>.</param>
+    /// <param name="stop">Where and why a document does not read as a mapping; <see langword="null"/> where each does.</param>
+    public static IReadOnlyList<YamlMappingNode>? LoadEach(string text, YamlRules? rules, out YamlStop? stop)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        if (Documents(new StringReader(text), rules, out stop) is not { } documents)
+        {
+            return null;
+        }
+
+        var mappings = new List<YamlMappingNode>();
+
+        foreach (var document in documents.Where(document => !IsNull(document.RootNode)))
+        {
+            if (Mapping(document, out stop) is not { } mapping)
+            {
+                return null;
+            }
+
+            mappings.Add(mapping);
+        }
+
+        return mappings;
+    }
+
+    /// <summary>The documents <paramref name="text"/> holds, read into nodes; null, and why, where it does not read.</summary>
+    private static IList<YamlDocument>? Documents(TextReader text, YamlRules? rules, out YamlStop? stop)
+    {
         var measured = Measured(text, rules);
 
         if (measured.Refusal is not null)
@@ -122,11 +176,11 @@ public static class YamlReading
             return null;
         }
 
-        YamlStream stream;
-
         try
         {
-            stream = DeepCalls.RunSized(
+            stop = null;
+
+            return DeepCalls.RunSized(
                 measured.Depth,
                 FrameBytes,
                 () =>
@@ -134,7 +188,7 @@ public static class YamlReading
                     // The model's own bound of a hundred levels taken off: this thread's stack holds the depth measured.
                     var read = new YamlStream { MaxDepth = 0 };
                     read.Load(new YamlReplay(measured.Events, measured.Fault));
-                    return read;
+                    return read.Documents;
                 });
         }
         catch (InsufficientExecutionStackException exception)
@@ -154,26 +208,18 @@ public static class YamlReading
             stop = new YamlStop(0, 0, $"the file does not read as YAML, at a place its reader does not say ({exception.Message}).");
             return null;
         }
+    }
 
-        if (stream.Documents.Count == 0)
-        {
-            stop = new YamlStop(0, 0, "the file is empty.") { Empty = true };
-            return null;
-        }
-
-        if (stream.Documents.Count > 1)
-        {
-            stop = new YamlStop(0, 0, $"the file holds {stream.Documents.Count} YAML documents; {oneDocument}.");
-            return null;
-        }
-
-        if (stream.Documents[0].RootNode is YamlMappingNode mapping)
+    /// <summary>The mapping <paramref name="document"/> is; null, and where and why, where it is none.</summary>
+    private static YamlMappingNode? Mapping(YamlDocument document, out YamlStop? stop)
+    {
+        if (document.RootNode is YamlMappingNode mapping)
         {
             stop = null;
             return mapping;
         }
 
-        var node = stream.Documents[0].RootNode;
+        var node = document.RootNode;
         stop = new YamlStop(Line(node.Start.Line), Line(node.Start.Column), "the file's top level is not a mapping of keys.") { Empty = IsNull(node) };
         return null;
     }

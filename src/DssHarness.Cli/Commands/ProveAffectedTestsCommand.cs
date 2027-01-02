@@ -60,6 +60,7 @@ internal static class ProveAffectedTestsCommand
                             : null,
                         ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                         Json = context.Json,
+                        BringsLeftBack = true,
                         Here = arguments.GetValue(DispatchOptions.Here),
                     },
                     run!,

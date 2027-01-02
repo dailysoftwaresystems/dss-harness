@@ -3,6 +3,7 @@ using DssHarness.Core.Anchors;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
 using DssHarness.Core.Schemas;
 
 namespace DssHarness.Tests;
@@ -176,7 +177,7 @@ public sealed class WorkflowStepTypesTests
                 ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, edgeKinds, languages, skipped, notes, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
-                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation, proof"),
+                ("test", "passed, exitCode, verdicts, red, runDirectory, isolation, older, onlyOlder, proof"),
                 ("run", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("check-mutations", "passed, exitCode, verdicts, red, runDirectory, isolation, swept, copy"),
                 ("shard-form", "passed, exitCode, verdicts, red, runDirectory, isolation"),
@@ -188,7 +189,7 @@ public sealed class WorkflowStepTypesTests
                 ("validate-plan", "ok, problems, items, existingTests, submodules"),
                 ("anchor-balance", "passed, findings"),
                 ("anchor-citations", "passed, findings"),
-                ("class-closure", "passed, problems, hotspots, touches, untold, record"),
+                ("class-closure", "passed, problems, hotspots, touches, untold, testsChanged, record"),
                 ("route-findings", "rework, homeAudit, reopened"),
                 ("review-delta", "first, commit, aspects, asks, left, untold, read"),
                 ("ci-read", "passed, branch, matrixRan, legs, red"),
@@ -227,7 +228,7 @@ public sealed class WorkflowStepTypesTests
     public void TheKeysHoldingAnExpression_AreOneListEach_AndEachIsAStepsKey()
     {
         Assert.Equal(
-            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "submodules", "questions", "preAnswer.when", "preAnswer.quote.text"],
+            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "testsChanged", "findings", "submodules", "questions", "preAnswer.when", "preAnswer.quote.text"],
             WorkflowStepTypes.ExpressionKeys);
         Assert.Equal(
             ["writes", "filter", "arms", "allow.new", "allow.merge", "within", "paths", "except", "stale", "merge", "rows"],
@@ -294,6 +295,25 @@ public sealed class WorkflowStepTypesTests
 
             return readings;
         }
+    }
+
+    /// <summary>
+    /// Each key a type of step takes is read by the file's reader: given a value of a shape no key takes, it is refused by its name. Red where a type declares a key the reader passes over, which a workflow then says for nothing.
+    /// </summary>
+    [Fact]
+    public void EveryKeyATypeTakes_IsReadByTheFilesReader()
+    {
+        var unread = WorkflowStepTypes.All
+            .SelectMany(type => WorkflowStepTypes.KeysOf(type).Select(key => (type.Type, Key: key)))
+            .Where(pair =>
+            {
+                var text = $"name: flow\nsteps:\n  - name: one\n    type: {pair.Type}\n    {pair.Key}:\n      zz: [q, {{ r: s }}]\n";
+                return !Assert.Throws<HarnessException>(() => WorkflowFileParser.Parse("workflows/flow/flow.yml", text)).Message
+                    .Split($".{pair.Key}").Skip(1).Any(after => after.Length == 0 || !char.IsLetterOrDigit(after[0]));
+            })
+            .Select(pair => $"{pair.Type}.{pair.Key}");
+
+        Assert.Equal([], unread);
     }
 
     /// <summary>

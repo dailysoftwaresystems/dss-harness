@@ -80,6 +80,7 @@ public static partial class HarnessConfigValidator
         ValidateEmulators(config, problems);
         ValidateDeveloperEnvironments(config, problems);
         ValidateLegs(config, problems);
+        ValidateBuiltConfigurations(config, problems);
         ValidateTools(config, problems);
         ValidateToolSearchDirectories(config, problems);
         ValidateRunners(config, problems);
@@ -909,7 +910,11 @@ public static partial class HarnessConfigValidator
 
         foreach (var (leg, os) in LegsBuilding(config, project))
         {
-            RequireConfigDirectory(config, project, leg, os, owner, problems);
+            // A generator can differ by system, so a leg is held to what the outputs of its own say.
+            if (project.BuildOutputs.Any(output => output.For(os)?.Contains(BuildOutput.ConfigDirectoryPlaceholder, StringComparison.Ordinal) == true))
+            {
+                RequireConfigDirectory(config, project, leg, os, owner, problems);
+            }
         }
     }
 
@@ -952,7 +957,48 @@ public static partial class HarnessConfigValidator
         {
             problems.Add(
                 $"{owner} names {BuildOutput.ConfigDirectoryPlaceholder}, which a '{adapter.Type}' build that leg '{leg}' "
-                + "makes names no directory for; name the path its build leaves as written");
+                + (adapter is Build.CMakeAdapter
+                    ? "makes names no directory for, as its toolchain names no generator that holds several configurations; name the path its build leaves as written, or the generator"
+                    : "makes names no directory for; name the path its build leaves as written"));
+        }
+    }
+
+    /// <summary>The configurations CMake gives a project that lists none of its own.</summary>
+    private static readonly string[] CMakesOwnConfigurations = ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"];
+
+    /// <summary>
+    /// Refuses a leg that says two things: that it builds one configuration, with a generator that holds several, and that ctest runs the tests of another, which its build does not make. A -C that names no configuration there is, chosen to pick
+    /// among the tests alone, is left. So is one whose every output is in another configuration's directory. A toolchain that names no generator, and an output beside others, which can be a dependency's that is always built one way, are judged by what CMake says of the
+    /// directory it configured (<see cref="Build.CMakeToolchainReader.TestsOfAnother"/>, <see cref="Build.CMakeToolchainReader.OfAnother"/>).
+    /// </summary>
+    private static void ValidateBuiltConfigurations(HarnessConfig config, List<string> problems)
+    {
+        foreach (var (name, leg) in config.Legs)
+        {
+            if (string.IsNullOrWhiteSpace(leg.Os) || Build.VariantKey.ProjectFor(config, leg) is not { } project || Build.BuildAdapters.Find(project.Type) is not Build.CMakeAdapter adapter
+                || adapter.BuildTypeOf(config, leg.Config) is not { Length: > 0 } built
+                || adapter.GeneratorOf(config, Build.VariantKey.For(config, leg, leg.Os).Toolchain) is not { } generator || !Build.CMakeAdapter.HoldsSeveral(generator))
+            {
+                continue;
+            }
+
+            bool IsAnother(string name) => !string.Equals(name, built, StringComparison.OrdinalIgnoreCase)
+                && config.BuildConfigs.Values.Select(declared => declared.CmakeBuildType).Concat(CMakesOwnConfigurations).Contains(name, StringComparer.OrdinalIgnoreCase);
+
+            var outputs = project.DeclaredOutputs(leg.Os).Select(output => output.Split('/')).ToList();
+
+            if (outputs.Count > 0 && outputs.All(parts => parts[..^1].Any(IsAnother) && !parts.Contains(built, StringComparer.OrdinalIgnoreCase) && !parts.Contains(BuildOutput.ConfigDirectoryPlaceholder, StringComparer.Ordinal)))
+            {
+                var write = string.Join(", ", outputs.Select(parts => $"'{string.Join('/', parts.Select((part, at) => at < parts.Length - 1 && IsAnother(part) ? BuildOutput.ConfigDirectoryPlaceholder : part))}'"));
+                problems.Add($"project '{project.Name}' buildOutputs names none in the directory of '{built}', which leg '{name}' builds with generator '{generator}': each is in another configuration's, whose files an earlier build left; write {write}");
+            }
+
+            if (TestInvocationResolver.SettingsFor(config, leg, project) is { } settings && TestInvocationResolver.InvocationFor(settings, leg.Os) is { } tests && Ctest.Is(tests.Runner)
+                && Ctest.ConfigurationIn(tests.Args) is { } tested && IsAnother(tested))
+            {
+                problems.Add(
+                    $"leg '{name}' runs ctest with -C {tested} and builds '{built}' with generator '{generator}', so its tests would be another build's; write '-C', '{{{LegPathNames.BuildType}}}', which is the configuration each leg builds");
+            }
         }
     }
 
@@ -2314,7 +2360,7 @@ public static partial class HarnessConfigValidator
             // exist is its own business: ctest says it cannot change into it and exits 1, which reads
             // as a suite that failed. Found here it names the line to fix, and has cost nobody the
             // build that would have preceded it.
-            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, LegPathNames.Given, config.WslDistros);
+            CheckPlaceholders(invocation.Args, $"{setting}.args", problems, LegPathNames.OfArgs, config.WslDistros);
             problems.AddRange((invocation.Args ?? []).Select(LegPathNames.BesideBuildArgs).OfType<string>().Select(beside => $"{setting}.args {beside}"));
 
             CheckPlaceholders(
@@ -2432,22 +2478,25 @@ public static partial class HarnessConfigValidator
         // Every leg a host runs is given them, once a sync has taken the tree there, and a refusal there
         // ends the run: found here it names the line, and costs no host its sync. Each refusal said once,
         // with the systems it holds for.
+        // What a leg inside an isolation leaves out is held to the same: a refusal there would end every agent's test run.
         var unfit = merged
-            .Where(entry => entry.Invocation.RemoteExcludes is { Count: > 0 } && !string.IsNullOrWhiteSpace(entry.Invocation.Runner))
-            .Select(entry => (entry.Platform, Refusal: RemoteExclusionRefusal(entry.Invocation)))
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Invocation.Runner))
+            .SelectMany(entry => new[] { (Key: "remoteExcludes", Left: entry.Invocation.RemoteExcludes), (Key: "ownIsolation", Left: entry.Invocation.OwnIsolation) }
+                .Where(given => given.Left is { Count: > 0 })
+                .Select(given => (entry.Platform, given.Key, Refusal: ExclusionRefusal(entry.Invocation, given.Left!))))
             .Where(entry => entry.Refusal is not null)
-            .GroupBy(entry => entry.Refusal!, StringComparer.Ordinal);
+            .GroupBy(entry => (entry.Key, Refusal: entry.Refusal!));
 
         foreach (var refused in unfit)
         {
             problems.Add(
-                $"{owner} test's remoteExcludes cannot reach the runner on {string.Join(", ", refused.Select(entry => entry.Platform))}: "
-                + refused.Key);
+                $"{owner} test's {refused.Key.Key} cannot reach the runner on {string.Join(", ", refused.Select(entry => entry.Platform))}: "
+                + refused.Key.Refusal);
         }
     }
 
     /// <summary>
-    /// Why <paramref name="invocation"/>'s remoteExcludes could not be given as declared on a leg a host runs,
+    /// Why <paramref name="left"/>, <paramref name="invocation"/>'s remoteExcludes or its ownIsolation, could not be given as declared on a leg that leaves them out,
     /// or <see langword="null"/>: the run's own refusal, in its own words, where the invocation alone decides
     /// it. A test preset the args name is read as the leg starts, and what it says is the run's to find.
     /// </summary>
@@ -2456,7 +2505,7 @@ public static partial class HarnessConfigValidator
     /// would take them apart - leaving out only what every -LE matches, or only what the last -E does - and
     /// every leg a host runs would be refused for it, on a run whose own command line gave one exclusion.
     /// </remarks>
-    private static string? RemoteExclusionRefusal(ResolvedTestInvocation invocation)
+    private static string? ExclusionRefusal(ResolvedTestInvocation invocation, IReadOnlyList<string> left)
     {
         if (Ctest.SelectionOf(invocation.Runner, invocation.ExcludeArg) is not null && string.IsNullOrEmpty(invocation.ExcludeJoin))
         {
@@ -2471,7 +2520,7 @@ public static partial class HarnessConfigValidator
 
         try
         {
-            _ = TestInvocationResolver.CommandFor(invocation, cores: 1, filters: null, excludes: invocation.RemoteExcludes);
+            _ = TestInvocationResolver.CommandFor(invocation, cores: 1, filters: null, excludes: left);
 
             return null;
         }

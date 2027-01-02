@@ -63,6 +63,33 @@ public static class GitVerbClasses
     };
 
     /// <summary>
+    /// Whether the question whose verb is at <paramref name="at"/> can have git look whether a repository stands in a directory of the
+    /// tree: every one but <c>check-ignore</c>, which reads the ignore files on the way to the paths it is given alone (measured: git 2.56).
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    /// <param name="at">Where its verb is.</param>
+    public static bool LooksForRepositories(IReadOnlyList<string> arguments, int at) => arguments[at] != "check-ignore";
+
+    /// <summary>
+    /// Whether the question whose verb is at <paramref name="at"/> has git enter directories its ignore rules leave out, though the index
+    /// holds nothing there: a listing of the untracked that is given no rules, or of the ignored one by one, and a search told to pass the rules over.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    /// <param name="at">Where its verb is.</param>
+    public static bool EntersIgnored(IReadOnlyList<string> arguments, int at)
+    {
+        var options = arguments.Skip(at + 1).TakeWhile(word => word != "--").Where(word => word.StartsWith('-')).ToHashSet(StringComparer.Ordinal);
+
+        return arguments[at] switch
+        {
+            "ls-files" => !options.Contains("--exclude-standard") || (options.Contains("--ignored") && !options.Contains("--directory")) || options.Contains("-i"),
+            "status" => options.Any(option => option.StartsWith("--ignored", StringComparison.Ordinal) && option is not ("--ignored=matching" or "--ignored=no")),
+            "grep" => options.Contains("--no-exclude-standard") || options.Contains("--no-index"),
+            _ => false,
+        };
+    }
+
+    /// <summary>
     /// The forms of a question (<see cref="TreeQuestions"/>) that write objects into the repository's store, each verb
     /// with the short option that makes it write - <c>hash-object</c>'s <c>-w</c> - given whole or in a cluster of short
     /// options (where it may be another option's value, which costs only a way back that carries nothing). Over a tree an

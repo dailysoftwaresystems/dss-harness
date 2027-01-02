@@ -31,6 +31,12 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     public string Runner => "dotnet test on Microsoft.Testing.Platform";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
+    public string? NameIn(TestUnit unit, AffectedTest test) => DotnetClasses.NameIn(unit, test);
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => DotnetClasses.Frameworks;
 
     /// <inheritdoc/>

@@ -2,6 +2,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Secrets;
 
 namespace DssHarness.Core.Agents.Isolation;
@@ -26,7 +27,8 @@ namespace DssHarness.Core.Agents.Isolation;
 /// <param name="environment">Reads this process's environment; its own where left out.</param>
 /// <param name="windowsUser">Reads the places of the Windows machine's user a WSL distribution reaches; none where left out.</param>
 /// <param name="signIns">Finds this tool's own sign-ins beside the slots of the checkout asked for; none where left out.</param>
-public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore? keys, Func<string, string?>? environment = null, WindowsUserPlaces? windowsUser = null, KeptSignIns? signIns = null)
+/// <param name="logins">Records the Claude Code directory the slot of the checkout asked for names, for the launches of the person's others; none where left out.</param>
+public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore? keys, Func<string, string?>? environment = null, WindowsUserPlaces? windowsUser = null, KeptSignIns? signIns = null, KeptLogins? logins = null)
 {
     /// <summary>What a Claude Code directory holds, as a place no reader can tell says it.</summary>
     internal const string Holds = "Claude Code's login and settings";
@@ -75,9 +77,17 @@ public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform pla
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
         var others = signIns is null ? [] : await signIns.OfAsync(mainCheckout, cancellationToken).ConfigureAwait(false);
+        var claudeCode = ClaudeCodeOf(config, mainCheckout);
+        var own = claudeCode.OfType<HiddenPlace>().SelectMany(directory => new[] { directory.Path, Led(directory.Path) }).ToHashSet(PathCase.Guarded(platform.Current));
 
-        return HiddenGround.Of(ClaudeCodeOf(config, mainCheckout), [.. UserCredentials.OnMachine(config, platform, _environment), .. others]);
+        // One this checkout signs in from too is its launch's own, which that launch writes, and is hidden as such.
+        return HiddenGround.Of(
+            claudeCode,
+            [.. UserCredentials.OnMachine(config, platform, _environment), .. others.Where(place => !own.Contains(place.Path) && !own.Contains(Led(place.Path)))]);
     }
+
+    /// <summary>Where <paramref name="path"/> leads; the path itself where that cannot be told, which is compared by its name then.</summary>
+    private string Led(string path) => KeptSignIns.Looked(() => fileSystem.ResolveLinks(path), _ => path);
 
     /// <summary>Every Claude Code directory there is, each once: the home's, the tool's own and the slot's.</summary>
     private IReadOnlyList<ReadPlace> ClaudeCodeOf(HarnessConfig config, string mainCheckout)
@@ -101,7 +111,13 @@ public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform pla
             && providers.SettingOf(ClaudeCode.ClaudeCodeClient.ClientName, AgentClientSetting.ConfigDirKey) is { Length: > 0 } name
             && keys.Value(new HarnessLayout(mainCheckout, mainCheckout), providers.Appointed(), name).Value is { Length: > 0 } held)
         {
-            directories.Add(Read(held, [], PlaceNamer.Slot(name, windows)));
+            var login = Read(held, [], PlaceNamer.Slot(name, windows));
+            directories.Add(login);
+
+            if (login is HiddenPlace told)
+            {
+                logins?.Note(told.Path, mainCheckout);
+            }
         }
 
         return ReadPlace.EachOnce(directories, platform.Current);

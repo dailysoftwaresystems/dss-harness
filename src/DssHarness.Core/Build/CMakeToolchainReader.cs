@@ -726,7 +726,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
         var own = real.Of(buildDirectory);
         var outside = new SortedSet<string>(StringComparer.Ordinal);
 
-        foreach (var file in configurations.EnumerateArray()
+        foreach (var file in BuiltOf(buildDirectory, configurations, null)
             .SelectMany(configuration => configuration.GetProperty("targets").EnumerateArray())
             .Select(target => Text(target, "jsonFile"))
             .OfType<string>()
@@ -838,8 +838,8 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
     /// a build makes it, which ninja's manifest does: the two are read together, as <see cref="NotKept"/> reads them. Of a
     /// target's artifacts the one its <c>nameOnDisk</c> names is its file (<see cref="FileOf"/>); the rest - a <c>.pdb</c>, an
     /// import library - a link may leave out and pass. A target whose file cannot be told is said, and nothing is told of
-    /// the others: a build is never held to a part of what it makes as though it were all. With several configurations in one directory, the manifest's default is one of them and
-    /// the build's can be another, so nothing is told.
+    /// the others: a build is never held to a part of what it makes as though it were all. With several configurations in one directory, it is told of the one that is
+    /// built there (<see cref="BuiltOf"/>), and nothing where that is not said.
     /// </remarks>
     /// <exception cref="UntoldPathException">Where a path it names leads could not be told: never read as spelt.</exception>
     public BuildMakes Makes(ProjectConfig project, string buildDirectory, CompilerQuestion? asked)
@@ -867,7 +867,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
                 return BuildMakes.Untold("this configure did not say what its targets make");
             }
 
-            if (configurations.GetArrayLength() != 1)
+            if (BuiltOf(buildDirectory, configurations, null) is not [var built])
             {
                 return BuildMakes.Untold($"its build directory holds {configurations.GetArrayLength()} configurations, and nothing says which of them the build made");
             }
@@ -882,7 +882,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
             var files = new SortedSet<string>(StringComparer.Ordinal);
             var unplaced = new SortedSet<string>(StringComparer.Ordinal);
 
-            foreach (var file in In(configurations[0], "targets").Select(target => Text(target, "jsonFile")).OfType<string>())
+            foreach (var file in In(built, "targets").Select(target => Text(target, "jsonFile")).OfType<string>())
             {
                 var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
 
@@ -942,7 +942,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
             : BuiltFileKind.Unsaid;
     }
 
-    /// <summary>The file CMake names as each target's own in <paramref name="buildDirectory"/>, whole, in every configuration of it; none where its model was not answered.</summary>
+    /// <summary>The file CMake names as each target's own in <paramref name="buildDirectory"/>, whole, in the configuration built there; none where its model was not answered.</summary>
     private HashSet<string> NamedByCMake(string buildDirectory, StringComparer paths)
     {
         var model = Answer(buildDirectory, Built);
@@ -953,7 +953,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
             return named;
         }
 
-        foreach (var file in In(model.RootElement, "configurations")
+        foreach (var file in (model.RootElement.TryGetProperty("configurations", out var configurations) ? BuiltOf(buildDirectory, configurations, null) : [])
             .SelectMany(configuration => In(configuration, "targets"))
             .Select(target => Text(target, "jsonFile"))
             .OfType<string>()
@@ -968,6 +968,115 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
         }
 
         return named;
+    }
+
+    /// <summary>
+    /// Of the <paramref name="configurations"/> CMake answers of <paramref name="buildDirectory"/>, the one <paramref name="asked"/> names, or, where that is null, the one that is built there
+    /// (<see cref="CMakeCache.BuiltIn"/>). Each of them where that names none.
+    /// </summary>
+    private List<JsonPart> BuiltOf(string buildDirectory, JsonPart configurations, string? asked)
+    {
+        var held = configurations.EnumerateArray().ToList();
+
+        if (held.Count < 2)
+        {
+            return held;
+        }
+
+        asked ??= CMakeCache.BuiltIn(_fileSystem, buildDirectory);
+        var named = held.Where(one => string.Equals(Text(one, "name"), asked, StringComparison.OrdinalIgnoreCase)).ToList();
+        return named.Count > 0 ? named : held;
+    }
+
+    /// <summary>
+    /// Of <paramref name="files"/>, those another configuration of <paramref name="buildDirectory"/> makes and the one that is built there does not, each with that other's name: what an earlier build of it left would stand
+    /// there. A target's are told by CMake, and what a command of the project's own makes by what its generator writes for each configuration, ninja's or Visual Studio's. One none of these names is not told, and none is where nothing says which
+    /// configuration is built.
+    /// </summary>
+    /// <param name="buildDirectory">The build directory, configured.</param>
+    /// <param name="files">The files, whole.</param>
+    public (string? Built, IReadOnlyDictionary<string, string> Files) OfAnother(string buildDirectory, IReadOnlyList<string> files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+
+        var paths = PathCase.In(_fileSystem, buildDirectory);
+        var told = new Dictionary<string, string>(paths);
+
+        try
+        {
+            if (Answer(buildDirectory, Built) is not { } model || !model.RootElement.TryGetProperty("configurations", out var configurations) || configurations.GetArrayLength() < 2
+                || BuiltOf(buildDirectory, configurations, null) is not [var built])
+            {
+                return (null, told);
+            }
+
+            var name = Text(built, "name");
+            var generator = CMakeCache.In(_fileSystem, buildDirectory, "CMAKE_GENERATOR")[0];
+            var own = ArtifactsOf(built);
+            var left = files.Where(file => !own.Contains(file)).ToHashSet(paths);
+
+            // What the built one's own commands make is known first, or what another's do says nothing of it.
+            var ownSteps = left.Count == 0 ? null : OwnStepsOf(name, generator);
+            left.ExceptWith(ownSteps ?? []);
+
+            foreach (var other in left.Count == 0 ? [] : configurations.EnumerateArray().Where(one => Text(one, "name") != name))
+            {
+                foreach (var file in ArtifactsOf(other).Concat(ownSteps is null ? [] : OwnStepsOf(Text(other, "name"), generator) ?? []).Where(left.Contains))
+                {
+                    _ = told.TryAdd(file, Text(other, "name")!);
+                }
+            }
+
+            return (name, told);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
+        {
+            // Nothing told of any: the build is held to its files being there, as with any other generator.
+            return (null, new Dictionary<string, string>(paths));
+        }
+
+        // Null where they are not all read: then what the targets say is all that is told.
+        IReadOnlyList<string>? OwnStepsOf(string? configuration, string? generator)
+        {
+            try
+            {
+                return configuration is null ? null
+                    : VisualStudioSteps.Generates(generator) ? [.. VisualStudioSteps.OutputsOf(_fileSystem, buildDirectory, configuration)]
+                    : CMakeAdapter.IsNinjaOfSeveral(generator) ? [.. NinjaManifest.MadeBy(_fileSystem, buildDirectory, NinjaManifest.FileOf(configuration), _platform.Current)]
+                    : null;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return null;
+            }
+        }
+
+        HashSet<string> ArtifactsOf(JsonPart configuration)
+            => In(configuration, "targets").Select(target => Text(target, "jsonFile")).OfType<string>().Distinct(StringComparer.Ordinal)
+                .SelectMany(file => In(JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file))).RootElement, "artifacts"))
+                .Select(artifact => Text(artifact, "path")).OfType<string>().Select(path => SpeltPath.WholeOrThrow(path, buildDirectory)).ToHashSet(paths);
+    }
+
+    /// <summary>
+    /// Why tests ctest runs as of <paramref name="configuration"/> would be another build's: <paramref name="buildDirectory"/> holds several configurations, and another is the one built there. Null where it is that one, or none CMake says the
+    /// directory holds, which ctest may be told only to choose among its tests.
+    /// </summary>
+    /// <param name="buildDirectory">The build directory, configured.</param>
+    /// <param name="configuration">What ctest's -C names, as written.</param>
+    public string? TestsOfAnother(string buildDirectory, string configuration)
+    {
+        try
+        {
+            return Answer(buildDirectory, Built) is { } model && model.RootElement.TryGetProperty("configurations", out var configurations) && configurations.GetArrayLength() > 1
+                && configurations.EnumerateArray().Any(one => string.Equals(Text(one, "name"), configuration, StringComparison.OrdinalIgnoreCase))
+                && BuiltOf(buildDirectory, configurations, null) is [var built] && Text(built, "name") is { } own && !string.Equals(own, configuration, StringComparison.OrdinalIgnoreCase)
+                    ? $"ctest was told -C {configuration}, and the build, whose generator '{GeneratorOf(buildDirectory)}' holds several configurations, is of '{own}', so what it tested is another build's; write '-C', '{{{Execution.LegPathNames.BuildType}}}'"
+                    : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
+        {
+            return $"what CMake says of the configurations of its build could not be read, so whether ctest's -C {configuration} is the one built is not known: {ex.Message.TrimEnd('.')}";
+        }
     }
 
     /// <summary>The artifact of <paramref name="target"/>, as CMake answers it, that its <c>nameOnDisk</c> names; null where none is.</summary>
@@ -988,8 +1097,8 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
     /// </summary>
     /// <param name="buildDirectory">The build directory.</param>
     /// <param name="configuration">
-    /// The configuration asked for, where the directory holds several and one is named: its programs alone.
-    /// <see langword="null"/>, and one the directory holds none of, for each configuration's, told apart by where each program is.
+    /// The configuration asked for, where the directory holds several and one is named: its programs alone. <see langword="null"/> for that of the one built there (<see cref="BuiltOf"/>). Where nothing says that one, or
+    /// the directory holds none of the name, each configuration's, told apart by where each program is.
     /// </param>
     /// <remarks>
     /// Measured with CMake 4.3.2, by Ninja and Ninja Multi-Config: <c>$&lt;TARGET_OBJECTS&gt;</c> and an object library a
@@ -1019,15 +1128,14 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
             var source = Text(places, "source") ?? buildDirectory;
             var build = Text(places, "build") ?? buildDirectory;
             var paths = PathCase.In(_fileSystem, buildDirectory);
-            var held = configurations.EnumerateArray().ToList();
-            var asked = held.Where(one => string.Equals(Text(one, "name"), configuration, StringComparison.OrdinalIgnoreCase)).ToList();
+            var asked = BuiltOf(buildDirectory, configurations, configuration);
             var objects = new Dictionary<string, IReadOnlyList<string>>(paths);
             var libraries = new Dictionary<string, Linked>(paths);
             var byId = new Dictionary<(int Configuration, string Id), Linked>();
             var links = new List<Linked>();
 
             // A target has one id in every configuration, and a file of its own in each.
-            foreach (var (file, configurationAt) in (asked.Count > 0 ? asked : held)
+            foreach (var (file, configurationAt) in asked
                 .SelectMany((one, at) => In(one, "targets").Select(target => (File: Text(target, "jsonFile"), At: at)))
                 .Where(one => one.File is not null)
                 .DistinctBy(one => one.File, StringComparer.Ordinal))

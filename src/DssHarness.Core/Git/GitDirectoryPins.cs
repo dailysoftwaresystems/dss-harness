@@ -141,6 +141,20 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         }
     }
 
+    /// <summary>Notes that the deletion of the tree at <paramref name="tree"/> begins (<see cref="MadeTrees.DeletionBegins"/>).</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    /// <param name="main">The main checkout it is a tree of.</param>
+    /// <param name="address">Its address there.</param>
+    /// <returns>Whether it is noted: not by a process inside an isolation of the tool's, nor where no record is kept or nothing tells the directory.</returns>
+    /// <exception cref="HarnessException">It could not be.</exception>
+    internal bool DeletionBegins(string tree, string main, string address) => !Inside && Records?.Made?.DeletionBegins(tree, main, address) == true;
+
+    /// <summary>Whether the deletion of the tree at <paramref name="tree"/> began and was not finished (<see cref="MadeTrees.DeletionBegan"/>).</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    /// <param name="main">The main checkout.</param>
+    /// <param name="address">Its address there.</param>
+    internal bool DeletionBegan(string tree, string main, string address) => !Inside && Records?.Made?.DeletionBegan(tree, main, address) == true;
+
     /// <summary>The git directory whose objects the tree at <paramref name="tree"/> borrows, where the tool's own record names it as one it made (<see cref="MadeTrees.LenderOf"/>); null where it does not.</summary>
     /// <param name="tree">The tree's root, absolute.</param>
     internal string? LenderOf(string tree) => Records?.Made?.LenderOf(tree);
@@ -254,6 +268,11 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// <param name="directory">The directory git is run in.</param>
     public bool Covers(string directory)
         => !string.IsNullOrWhiteSpace(directory) && Innermost(Pinned(), Key(directory)) is { Held: false };
+
+    /// <summary>The root of the pinned tree <paramref name="directory"/> is in, the innermost, where <see cref="Covers"/> says it is in one; null otherwise.</summary>
+    /// <param name="directory">A directory, whole.</param>
+    internal string? TreeOver(string directory)
+        => !string.IsNullOrWhiteSpace(directory) && Innermost(Pinned(), Key(directory)) is { Held: false } pin ? pin.Tree : null;
 
     /// <summary>
     /// Whether <paramref name="place"/> is in a tree the isolation this process runs in was made over, or in a git directory of one, by what the paths say
@@ -370,6 +389,47 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     }
 
     /// <summary>
+    /// The hold of other processes' launches on <paramref name="places"/>, where a git refused at one of them would not be
+    /// were this process's launches the only ones: what the pins and the records say of a place - the tree it is met in,
+    /// whether that one's git directory is the work's, whether the work may write it - is asked with every process's and with
+    /// this one's alone, and any that says otherwise is theirs. Null where the refusal stands on this process's own launches,
+    /// whose pins last as long as it does, or where that cannot be told.
+    /// </summary>
+    /// <param name="places">Where git was to run, and each place its options name, whole.</param>
+    /// <param name="fileSystem">Reads what stands on the way.</param>
+    internal LaunchHold? HeldByOthers(IReadOnlyList<string> places, IFileSystem fileSystem)
+    {
+        if (Records is not { } records)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (records.HoldOf(places) is not { } hold)
+            {
+                return null;
+            }
+
+            var alone = new GitDirectoryPins(records.OfThisProcess(), _held);
+
+            foreach (var (tree, pin) in _pins)
+            {
+                alone._pins[tree] = pin;
+            }
+
+            return places.Any(place => Said(this, place) != Said(alone, place)) ? hold : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+            return null;
+        }
+
+        (string? Tree, bool Mirrored, bool Refused, bool Written) Said(GitDirectoryPins pins, string place)
+            => pins.Above(place, fileSystem) is var at ? (at.Pin?.Tree, at.Pin?.GitMirrored is true, at.Refused is not null, pins.WorkWrites(place)) : default;
+    }
+
+    /// <summary>
     /// <see cref="WorkWrites"/> as <paramref name="pins"/> answer it, where a reader is given any: none known where it is
     /// given none - a reader made with no launch's pins, as a test or another composition makes one.
     /// </summary>
@@ -450,6 +510,94 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
 
     /// <summary>What <see cref="KeepLinked"/> kept of the repository of <paramref name="commonDirectory"/>; none where it kept nothing.</summary>
     internal IReadOnlyList<string> LinkedOf(string commonDirectory) => _linked.GetValueOrDefault(Key(commonDirectory)) ?? [];
+
+    /// <summary>The checkouts of other repositories git listed in a tree before any work of this process's wrote it, by the tree: each with the git directory its <c>.git</c> file named.</summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, string>> _others = new(PathCase.Comparer);
+
+    /// <summary>
+    /// Keeps <paramref name="others"/>, the checkouts of other repositories that stood in <paramref name="tree"/> before the first
+    /// work of this process's over it (<see cref="OtherCheckouts"/>): what stands there since may be the work's. The first kept stays.
+    /// </summary>
+    internal void KeepOthers(string tree, IReadOnlyDictionary<string, string> others) => _ = _others.TryAdd(Key(tree), others);
+
+    /// <summary>What <see cref="KeepOthers"/> kept of <paramref name="tree"/>; null where it kept nothing yet.</summary>
+    internal IReadOnlyDictionary<string, string>? OthersOf(string tree) => _others.GetValueOrDefault(Key(tree));
+
+    /// <summary>What the work of each launch of this process that has not ended writes, by a number of its own.</summary>
+    private readonly Dictionary<long, IReadOnlyList<string>> _working = [];
+
+    /// <summary>What the work of each launch writes, once as it began and once as it ended, in that order.</summary>
+    private readonly List<IReadOnlyList<string>> _changes = [];
+
+    /// <summary>For each tree asked of, how many of <see cref="_changes"/> were weighed for it, and the last that writes in it, counted from one.</summary>
+    private readonly Dictionary<string, (int Weighed, int Last)> _weighed = new(PathCase.Comparer);
+
+    /// <summary>
+    /// Takes up that work which writes <paramref name="places"/> begins now, and gives back what says that it has ended: until then a
+    /// tree it writes is never settled (<see cref="Settled"/>).
+    /// </summary>
+    internal Action Working(IReadOnlyList<string> places)
+    {
+        IReadOnlyList<string> keys = [.. places.Select(Key)];
+        int number;
+
+        lock (_changes)
+        {
+            _changes.Add(keys);
+            number = _changes.Count;
+            _working[number] = keys;
+        }
+
+        return () =>
+        {
+            lock (_changes)
+            {
+                if (_working.Remove(number))
+                {
+                    _changes.Add(keys);
+                }
+            }
+        };
+    }
+
+    /// <summary>
+    /// Which work of this process last began or ended that writes in <paramref name="tree"/>, where none goes on there now, in this
+    /// process or another: what was read of the tree at one answer stands while the answer does. Null where some goes on, or may.
+    /// Each launch is weighed once for each tree; another process's, whose records go with it, by the file of them, which each writes anew.
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="apart">Trees below it whose work is weighed apart.</param>
+    internal SettledWork? Settled(string tree, IReadOnlySet<string> apart)
+    {
+        var key = Key(tree);
+        var records = Records?.Standing();
+
+        if (Records is { } kept && (kept.OutsideProcesses().Count > 0 || kept.Pinned().Any(pin => pin.Written is not { } writes || Reaches(writes.Select(Key)))))
+        {
+            return null;
+        }
+
+        lock (_changes)
+        {
+            var (weighed, last) = _weighed.GetValueOrDefault(key);
+
+            for (; weighed < _changes.Count; weighed++)
+            {
+                last = Reaches(_changes[weighed]) ? weighed + 1 : last;
+            }
+
+            _weighed[key] = (weighed, last);
+
+            return _working.Values.Any(Reaches) ? null : new SettledWork(last, records);
+        }
+
+        bool Reaches(IEnumerable<string> places) => places.Any(place =>
+            AtOrBelow(place, key) || (AtOrBelow(key, place) && !apart.Any(other => AtOrBelow(other, place))));
+    }
+
+    /// <summary>The trees pinned below <paramref name="tree"/>, each by its whole path.</summary>
+    internal IReadOnlySet<string> Below(string tree)
+        => Pinned().Keys.Where(other => PathContainment.IsBelow(Key(tree), other, PathCase.Compared)).ToHashSet(PathCase.Comparer);
 
     /// <summary>The processes that still run and whose work ran without the isolation, this one among them (<see cref="GitWorkRecords.OutsideProcesses"/>).</summary>
     internal IReadOnlyList<int> OutsideProcesses => Records?.OutsideProcesses() ?? [];
@@ -1004,6 +1152,11 @@ public readonly record struct WrittenAnswer
         return new(true, $"whether an isolated agent's work writes '{place}' cannot be told ({why.TrimEnd('.')})", null);
     }
 }
+
+/// <summary>What work last changed that can have written a tree (<see cref="GitDirectoryPins.Settled"/>): what was read of the tree at one stands while this is the same.</summary>
+/// <param name="Last">The last launch of this process that began or ended and writes there, by its number.</param>
+/// <param name="Records">How the file every process records its launches in stands; null where there is none.</param>
+internal readonly record struct SettledWork(long Last, FileStanding? Records);
 
 /// <summary>A pinned repository's object directory, with the place it is held from (<see cref="GitDirectoryPins.ObjectStores"/>).</summary>
 /// <param name="Objects">The object directory, whole: its common directory's <c>objects</c>.</param>

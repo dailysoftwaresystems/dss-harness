@@ -15,7 +15,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// them all between them only where each says the same.
 /// </param>
 /// <param name="OneAtATime">
-/// Why they ran one at a time (<see cref="ITestShardStrategy.OneAtATime"/>); <see langword="null"/> where they ran beside
+/// Why they ran one at a time (<see cref="TestListing.OneAtATime"/>); <see langword="null"/> where they ran beside
 /// each other, or only one was run here.
 /// </param>
 /// <param name="Whole">

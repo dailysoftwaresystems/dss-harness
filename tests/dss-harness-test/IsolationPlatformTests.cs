@@ -63,6 +63,53 @@ public sealed class IsolationPlatformTests
     }
 
     /// <summary>
+    /// A process that already runs inside a container of Windows' has no mechanism, for Windows makes none inside one: said as that, with what mends it, and nothing
+    /// started - red where the machine, whose library says it has a container, was called too old for one.
+    /// </summary>
+    [Fact]
+    public async Task InsideAContainerOfWindows_ThereIsNoMechanism_SayingThat()
+    {
+        var runner = new SlowTrialRunner(new TimerClock(), TimeSpan.Zero);
+        var platform = new IsolationPlatform(
+            new SaidPlatform(PlatformId.Windows),
+            runner,
+            path: () => string.Empty,
+            windows: new WindowsContainerHost(() => new WindowsContainerSupport("1.3.0", null)) { InsideAContainer = () => true });
+
+        var found = await platform.ProbeAsync(Path.Combine(Path.GetTempPath(), "dssharness-inside-tree"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ((IIsolationMechanism?)null, "this process already runs inside a container of Windows', which makes no container for a program inside one", OutsideEverySandbox),
+            (found.Mechanism, found.Unavailable, found.Remedy));
+        Assert.Empty(runner.Asked);
+    }
+
+    /// <summary>
+    /// A bubblewrap that does not prove itself inside bubblewrap's isolation is said as that, with what mends it; outside one, as the machine's own, and so is a file
+    /// system that does not tell letter case apart, inside or not.
+    /// </summary>
+    [Fact]
+    public void InsideBubblewrap_AProbeThatFails_IsSaidAsThat()
+    {
+        var mechanism = new Bubblewrap("/usr/bin/bwrap", "0.9.0", []);
+
+        var inside = IsolationPlatform.Unproved(mechanism, "ended 1", inside: true);
+        var outside = IsolationPlatform.Unproved(mechanism, "ended 1", inside: false);
+        var folded = IsolationPlatform.Unproved(mechanism, "read the hidden canary by another case of its name", inside: true);
+
+        Assert.Equal(
+            ("this process already runs inside bubblewrap's isolation, which lets bubblewrap 0.9.0 ('/usr/bin/bwrap') make no other inside it: its probe ended 1", OutsideEverySandbox),
+            (inside.Unavailable, inside.Remedy));
+        Assert.StartsWith("bubblewrap 0.9.0 ('/usr/bin/bwrap') did not prove itself", outside.Unavailable, StringComparison.Ordinal);
+        Assert.DoesNotContain("run this tool outside", outside.Remedy, StringComparison.Ordinal);
+        Assert.StartsWith("keep the tree on a file system that tells letter case apart", folded.Remedy, StringComparison.Ordinal);
+    }
+
+    /// <summary>What mends that this tool already runs inside an isolation.</summary>
+    private const string OutsideEverySandbox =
+        "run this tool outside every sandbox - not from inside another agent's or an application's, or " + IsolationPlatform.PreferredRemedy;
+
+    /// <summary>
     /// The probe's trial runs to its end however long it takes - asked with no time bound of the tool's own - told every
     /// five minutes while it runs, naming the program, and the mechanism it then proves is the machine's: a trial of twelve
     /// minutes is waited out where thirty seconds once ended it unproved.

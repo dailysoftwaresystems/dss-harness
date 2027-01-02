@@ -279,7 +279,7 @@ public static class ActionPath
         {
             // A file the disk would not let be looked at may be there: no fault of the configuration's, never said missing.
             throw !LookedFiles.MayBeThere(unlooked)
-                ? new HarnessException(HarnessExit.ConfigInvalid, $"'{Said(path)}' does not exist.")
+                ? new HarnessException(HarnessExit.ConfigInvalid, $"'{Said(path)}' does not exist.") { Mend = EndMend.OfFile(path) }
                 : KnownCauses.UnplacedInOtherWords(unlooked, why => $"'{Said(path)}' could not be looked at: {why.TrimEnd('.')}");
         }
 

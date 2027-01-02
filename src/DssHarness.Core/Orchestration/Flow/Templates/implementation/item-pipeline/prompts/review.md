@@ -28,6 +28,8 @@ What its builder was asked to do:
 - The paths the item owns: {input.item.ownedPaths}
 - The paths it had to leave alone: {input.item.forbiddenPaths}
 - What must hold when the item is finished, its definition of done: {input.item.done}
+- The small gaps the audit found in the items, each beginning with the name of the item it is of, which the builder of
+  `{input.item.name}` was to close: {input.smallGaps ?? 'none'}
 - The existing code it was to reuse or extend: {input.item.reuses}
 - What it was to create from nothing, and why nothing that exists served: {input.item.creates}
 - What it was to replace because the request asked for it to be rebuilt, and what was to become of the old one:
@@ -92,9 +94,17 @@ why; an empty list is its word that every one holds. It is the `correctness` asp
 Each finding: your aspect, the file and line, what goes wrong and
 in which case, what would put it right, how much it matters, whether it is in production code, the class it reopens in
 `reopens`, where it does, and in `tests` the tests the item should run that it is about, none where it names none. A statement of the
-item's definition of done that the change does not hold is a `correctness` finding; other aspects leave it.
+item's definition of done that the change does not hold is a `correctness` finding, and so is a small gap of the item
+that it leaves open; other aspects leave both.
 
 Report what you confirmed in the code. An empty list is the answer for a change with nothing wrong in your aspect.
+
+## The search for the kind
+
+Of the `closure` aspect: work through this yourself, with searches of your own, over the classes above and the places they say
+are not the same (`others`), each of which you try to show wrong. Other aspects leave it.
+
+{text.kind}
 
 ## Issues that were there before
 
@@ -113,6 +123,8 @@ What its builder wrote, for you to check:
 - The findings it declined: {implement.latest.declined}
 - What it says does not hold: {implement.latest.done}
 
-What the engine could not tell of the record's searches:
+What the engine could not tell of the record's searches, and each test that was there before and that the change took out, had
+skipped or loosened. Of the `tests` aspect: each is a finding unless the item itself asks for what the test asserted to
+change; that it is red or cannot run where the agents work is no reason.
 
 {run.itemUntold}

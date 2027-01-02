@@ -132,6 +132,12 @@ public sealed record LedgerLine(
     /// <summary>What the leg's build lacks, as <see cref="LegEntry.Lacks"/> says.</summary>
     public BuildLacks? Lacks { get; init; }
 
+    /// <summary>Who can mend what the leg ended on, as <see cref="LegEntry.Mend"/> says.</summary>
+    public EndMend? Mend { get; init; }
+
+    /// <summary>Whether nothing of the leg ran for a copy too deep for its machine, as <see cref="LegEntry.PathTooLong"/> says.</summary>
+    public bool PathTooLong { get; init; }
+
     /// <summary>The last lines the leg's last phase that did not pass printed, as <see cref="LegEntry.LogTail"/> says.</summary>
     public IReadOnlyList<string> LogTail { get; init; } = [];
 
@@ -152,6 +158,9 @@ public sealed record LedgerLine(
 
     /// <summary>What the leg did with each set-up its work named, as <see cref="LegEntry.SetUps"/> says.</summary>
     public IReadOnlyList<SetUps.SetUpFact> SetUps { get; init; } = [];
+
+    /// <summary>Why the leg was placed where it ran, as <see cref="LegEntry.Chosen"/> says.</summary>
+    public LegChosen? Chosen { get; init; }
 
     /// <summary>How the leg's machine took it, as <see cref="LegEntry.Admission"/> says.</summary>
     public AdmissionFact? Admission { get; init; }
@@ -197,6 +206,9 @@ public sealed record LedgerLine(
     /// reports named, as <see cref="LegEntry.Reported"/> says.
     /// </summary>
     public Testing.LegReported? Reported { get; init; }
+
+    /// <summary>Of a leg that ran inside the operating system's isolation, what its runner was given to leave out for it, as <see cref="LegEntry.NotRunIsolated"/> says.</summary>
+    public IReadOnlyList<string> NotRunIsolated { get; init; } = [];
 
     /// <summary>Where a call asked for the leg's listing, each unit its runner listed, as <see cref="LegEntry.Listed"/> says.</summary>
     public IReadOnlyList<Testing.Affected.LegListedUnit>? Listed { get; init; }
@@ -303,6 +315,18 @@ public sealed class LedgerReport
     /// tree that never existed.
     /// </summary>
     public LegVerdict Verdict { get; }
+
+    /// <summary>
+    /// The verdict of a run that left <paramref name="unfinished"/> with no line: a failure one of its legs reached, and
+    /// otherwise <see langword="null"/>, for a run some leg of which was never judged did not pass.
+    /// </summary>
+    /// <param name="unfinished">The legs a stop left with no line; none where every leg has one.</param>
+    public LegVerdict? VerdictGiven(IReadOnlyList<string> unfinished)
+    {
+        ArgumentNullException.ThrowIfNull(unfinished);
+
+        return unfinished.Count == 0 || Verdicts.IsFailure(Verdict) ? Verdict : null;
+    }
 
     /// <summary>The exit code the run reports.</summary>
     /// <remarks>
@@ -462,7 +486,7 @@ public sealed class LedgerReport
     /// legs ran and two failed report as incomplete — which reads as a run that did not finish,
     /// when it finished and found bugs. A set-up left up is a change begun and not finished, whatever
     /// the verdicts: what it started may still run, and bringing it down finishes it. Interruption is not visible from the rows at all, so the
-    /// caller that can see it supplies it to <see cref="ExitCodeGiven"/> and <see cref="ToJson(bool, IReadOnlyList{string}, string, Func{string, string}, RunId, string, int?)"/>.
+    /// caller that can see it supplies it to <see cref="ExitCodeGiven"/> and <see cref="ToJson(bool, IReadOnlyList{string}, string, Func{string, string}, RunId, string, int?, IReadOnlyList{JsonObject})"/>.
     /// </remarks>
     public bool Complete => WithoutVerdict.Count == 0 && LeftRunning.Count == 0;
 
@@ -550,6 +574,8 @@ public sealed class LedgerReport
                     UnselectedSteps = entry.UnselectedSteps,
                     Named = entry.Named,
                     Lacks = entry.Lacks,
+                    Mend = entry.Mend,
+                    PathTooLong = entry.PathTooLong,
                     LogTail = entry.LogTail,
                     LogTailEnds = entry.LogTailEnds,
                     CutShort = entry.CutShort,
@@ -558,6 +584,7 @@ public sealed class LedgerReport
                     DeveloperEnvironment = entry.DeveloperEnvironment,
                     SetUps = entry.SetUps,
                     Admission = entry.Admission,
+                    Chosen = entry.Chosen,
                     Space = entry.Space,
                     KeptOutputs = entry.KeptOutputs,
                     KeptOnFailure = entry.KeptOnFailure,
@@ -568,6 +595,7 @@ public sealed class LedgerReport
                     Again = entry.Again,
                     Asked = entry.Asked,
                     Reported = entry.Reported,
+                    NotRunIsolated = entry.NotRunIsolated,
                     Listed = entry.Listed,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
@@ -1140,8 +1168,9 @@ public sealed class LedgerReport
     /// for a command that records none.
     /// </param>
     /// <param name="attempt">The attempt of a workflow's step the run is of, which the ledger the step keeps names; <see langword="null"/> of every other run.</param>
-    public string ToJson(bool cancelled, IReadOnlyList<string> unfinished, string? runDirectory = null, Func<string, string>? shown = null, RunId? run = null, string? mutationRecord = null, int? attempt = null)
-        => Json(ExitCodeGiven(cancelled, unfinished), Summarize(cancelled, unfinished), cancelled, unfinished, stopped: false, run, runDirectory, shown ?? AsWritten, mutationRecord, attempt: attempt);
+    /// <param name="legsLeft">How far each leg of <paramref name="unfinished"/> had come, as the run's state holds it, and no line of the ledger's; <see langword="null"/> where none was left.</param>
+    public string ToJson(bool cancelled, IReadOnlyList<string> unfinished, string? runDirectory = null, Func<string, string>? shown = null, RunId? run = null, string? mutationRecord = null, int? attempt = null, IReadOnlyList<JsonObject>? legsLeft = null)
+        => Json(ExitCodeGiven(cancelled, unfinished), Summarize(cancelled, unfinished), cancelled, unfinished, stopped: false, run, runDirectory, shown ?? AsWritten, mutationRecord, attempt: attempt, legsLeft: legsLeft);
 
     /// <summary>
     /// The ledger as data for a run something other than its legs ended - a refusal of the whole run,
@@ -1173,6 +1202,8 @@ public sealed class LedgerReport
     /// <see langword="null"/> of any other run.
     /// </param>
     /// <param name="attempt">The attempt of a workflow's step the run is of, which the ledger the step keeps names; <see langword="null"/> of every other run.</param>
+    /// <param name="legsLeft">How far each leg of <paramref name="unfinished"/> had come, as the run's state holds it, and no line of the ledger's; <see langword="null"/> where none was left.</param>
+    /// <param name="mend">Who can mend what ended the run (<see cref="EndMends"/>); <see langword="null"/> where <paramref name="exitCode"/> tells.</param>
     /// <remarks>
     /// Whatever ended the run, a reader who asked for data is answered with data: the machine that
     /// dispatched a leg reads a host's standard output as this document, and text there - a table, a
@@ -1190,7 +1221,9 @@ public sealed class LedgerReport
         string? mutationRecord = null,
         IReadOnlyList<string>? unfinished = null,
         HarnessException? metBesideTheStop = null,
-        int? attempt = null)
+        int? attempt = null,
+        IReadOnlyList<JsonObject>? legsLeft = null,
+        EndMend? mend = null)
     {
         ArgumentNullException.ThrowIfNull(stoppedBecause);
 
@@ -1205,7 +1238,9 @@ public sealed class LedgerReport
             shown ?? AsWritten,
             mutationRecord,
             metBesideTheStop,
-            attempt);
+            attempt,
+            legsLeft,
+            mend);
     }
 
     /// <summary>
@@ -1234,10 +1269,10 @@ public sealed class LedgerReport
     /// last lines a phase printed are that program's own lines, beneath the table as here, and stay as it
     /// printed them.
     /// </remarks>
-    private string Json(int exitCode, string summary, bool cancelled, IReadOnlyList<string> unfinished, bool stopped, RunId? run, string? runDirectory, Func<string, string> show, string? mutationRecord = null, HarnessException? metBesideTheStop = null, int? attempt = null) => JsonSerializer.Serialize(
+    private string Json(int exitCode, string summary, bool cancelled, IReadOnlyList<string> unfinished, bool stopped, RunId? run, string? runDirectory, Func<string, string> show, string? mutationRecord = null, HarnessException? metBesideTheStop = null, int? attempt = null, IReadOnlyList<JsonObject>? legsLeft = null, EndMend? mend = null) => JsonSerializer.Serialize(
         new
         {
-            Verdict = stopped ? null : Verdicts.Display(Verdict),
+            Verdict = !stopped && VerdictGiven(unfinished) is { } verdict ? Verdicts.Display(verdict) : null,
             ExitCode = exitCode,
 
             // The line the command ends on, beside the code it exits with, so a script reading the
@@ -1262,9 +1297,16 @@ public sealed class LedgerReport
             Cancelled = cancelled,
             Unfinished = unfinished,
 
+            // How far each of those had come, apart from the lines below: what reads a leg as passed, or a test as chosen or
+            // proven, reads those lines, and nothing here is one.
+            LegsLeft = legsLeft is { Count: > 0 } ? legsLeft : null,
+
             // What refused the run beside its stop, in its own code, which the summary says after the stop's words: a machine
             // that dispatched the leg here reads it by this, never out of the words.
             MetBesideTheStop = metBesideTheStop is null ? null : new { metBesideTheStop.ExitCode, Said = show(metBesideTheStop.Message) },
+
+            // Who can mend what ended the run, where its code does not tell: a machine that dispatched the leg here reads it by this.
+            Mend = LedgerMend.Of(mend),
 
             // Beside Passed rather than folded into it: a script comparing two runs has to be able
             // to tell "nothing failed" from "nothing failed and everything reported", and those are
@@ -1356,6 +1398,12 @@ public sealed class LedgerReport
                 // Only for a leg whose build is unwitnessed for one of the three: what it lacks, for whoever acts on it.
                 Unwitnessed = line is { Verdict: LegVerdict.Unwitnessed, Lacks: { } lacks } ? BuildLack.Word(lacks) : null,
 
+                // Only where the verdict does not tell who can mend it: the code, a person, or its own time.
+                Mend = LedgerMend.Of(line.Mend),
+
+                // Only where nothing of the leg ran for a copy too deep for its machine, for whoever puts that right.
+                PathTooLong = line.PathTooLong ? true : (bool?)null,
+
                 // Only for a leg that has one: a phase of its own did not pass.
                 LogTail = line.LogTail.Count > 0 ? line.LogTail : null,
                 line.TailPhase,
@@ -1392,6 +1440,10 @@ public sealed class LedgerReport
                         Room = admission.Room is { } room ? show(room) : null,
                     }
                     : null,
+
+                // Only where the leg names no host and it was not simply the first that takes it: which machine, why, and what
+                // each machine weighed for it was reckoned to need.
+                Placed = line.Chosen,
 
                 // Only where the command measured the leg's build directory: clean.
                 Space = line.Space is { } space
@@ -1501,6 +1553,9 @@ public sealed class LedgerReport
                 // report said ran apart where any is, and why they may not be every test that filter or choice selected,
                 // shown as every other text is: the record itself, whole, which its reader reads back.
                 Reported = line.Reported?.Through(show),
+
+                // Only where it ran inside an isolation and left out the tests that start one of their own.
+                NotRunIsolated = line.NotRunIsolated.Count > 0 ? line.NotRunIsolated.Select(show) : null,
 
                 // Where a call asked for its listing, each unit its runner listed, with the names its tests are listed by.
                 line.Listed,
@@ -1845,7 +1900,9 @@ public sealed class LedgerReport
             line.Affected,
             line.Outages,
             line.OutagesRecord,
-            line.Red);
+            line.Red,
+            line.Chosen,
+            line.NotRunIsolated);
 
     /// <summary>
     /// <paramref name="detail"/> with what its build said of the units it failed to build, the shards its tests were
@@ -1867,6 +1924,8 @@ public sealed class LedgerReport
     /// <param name="outages">Each try its work made of an ssh host lost under it, if any was lost.</param>
     /// <param name="outagesRecord">Where this machine kept those tries, if it kept them.</param>
     /// <param name="red">Its red tests, of a leg whose run reported any.</param>
+    /// <param name="chosen">Why it was placed where it ran, where that is said.</param>
+    /// <param name="notRunIsolated">What its runner was given to leave out as it ran inside an isolation, if anything was.</param>
     /// <remarks>
     /// Composed here, from fields that travel beside the detail rather than inside it, so a ledger a
     /// host reported and this machine reports again names each once.
@@ -1886,7 +1945,9 @@ public sealed class LedgerReport
         Testing.Affected.AffectedLeg? affected = null,
         IReadOnlyList<Hosts.HostOutage>? outages = null,
         string? outagesRecord = null,
-        Testing.LegRed? red = null)
+        Testing.LegRed? red = null,
+        LegChosen? chosen = null,
+        IReadOnlyList<string>? notRunIsolated = null)
     {
         var parts = new List<string>();
 
@@ -1906,6 +1967,12 @@ public sealed class LedgerReport
         if (red is { Tests.Count: > 0 })
         {
             parts.Add($"{ReportText.Counted(red.Tests.Count, "test")} red{(red is { Unknown: null, Beyond: null } ? string.Empty : ", maybe more")}");
+        }
+
+        // Whatever the leg reached: a pass says nothing of these, which are owed to a run outside.
+        if (notRunIsolated is { Count: > 0 })
+        {
+            parts.Add($"not run, so not proved here, for each needs an isolation of its own and this leg ran inside one: {string.Join(", ", notRunIsolated)}");
         }
 
         // What a work item's changes chose of its tests, where it was given their ask: how many units, or that it ran whole.
@@ -1938,6 +2005,11 @@ public sealed class LedgerReport
         }
 
         parts.AddRange(setUps.Select(setUp => setUp.Describe()));
+
+        if (chosen is not null)
+        {
+            parts.Add(chosen.Describe());
+        }
 
         // A leg not let start says why as its detail; one let start says how, beside it.
         if (admission?.Describe() is { } admitted)

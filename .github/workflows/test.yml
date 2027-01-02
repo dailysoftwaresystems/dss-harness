@@ -11,8 +11,12 @@ name: Test
 # than under emulation: .NET is not supported under QEMU, so an emulated leg could fail,
 # or pass, for reasons that have nothing to do with the code.
 #
-# The solution is built once a runner, by the build job, and every shard of that runner runs what was
+# The solution is built once a runner, by that runner's build job, and every shard of it runs what was
 # built: a build took a shard 4 minutes on Linux and 11 on an Intel Mac, over and over the same.
+#
+# Each runner has a build job and a test job of its own, for a job can wait for a whole other job alone,
+# never for one entry of its matrix: a runner's shards wait for the deal and for their own runner's build,
+# never for another's. The first of each holds the steps, and the others take them by its anchor.
 #
 # The suite is split into shards: a shard is a set of test classes, and of methods of the classes
 # too heavy for one. The deal job deals every runner's shards once for the run, before any shard
@@ -31,28 +35,22 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    # The one build of each runner, which its shards - and, of the Linux x86_64 one, the deal - take in place of
+  build-linux-x64:
+    # The one build of each runner, which its shards - and, of this one, the deal - take in place of
     # building. "Re-run failed jobs" builds again only on a runner whose build failed: the build of one that
     # succeeded stands for every attempt after, for as long as the repository keeps its artifacts.
+    #
+    # A build job for each runner the suite is dealt to: those of the Deal step's RUNNERS, which TestMatrixTests
+    # holds to these and to the test jobs.
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
 
     strategy:
-      # Every platform's result is wanted, as of the shards below.
-      fail-fast: false
       matrix:
-        # The runners the suite is dealt to: those of the Deal step's RUNNERS, which TestMatrixTests holds to these.
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-          - windows-latest
-          - windows-11-vs2026-arm
-          - macos-15-intel
-          - macos-latest
+        os: [ubuntu-latest]
 
-    steps:
+    steps: &build-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,19 +101,75 @@ jobs:
           path: ${{ runner.temp }}/test-build
           compression-level: 0
 
+  build-linux-arm64:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      matrix:
+        os: [ubuntu-24.04-arm]
+
+    steps: *build-steps
+
+  build-windows-x64:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      matrix:
+        os: [windows-latest]
+
+    steps: *build-steps
+
+  build-windows-arm64:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      matrix:
+        os: [windows-11-vs2026-arm]
+
+    steps: *build-steps
+
+  build-macos-x64:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      matrix:
+        os: [macos-15-intel]
+
+    steps: *build-steps
+
+  build-macos-arm64:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      matrix:
+        os: [macos-latest]
+
+    steps: *build-steps
+
   deal:
     # The run's one deal: every runner's shards, from one file of times a runner, before any shard
     # starts. A shard that dealt itself would read whichever times another shard of the same run
     # had just saved, and two shards of one runner could each be dealt a class, or neither. "Re-run failed jobs" runs a failed shard on the classes it failed on: a job
     # that succeeded is not run again, and its outputs and artifacts stand for every attempt after.
-    # After every build, so where one runner's fails nothing is dealt and no shard runs.
+    # After the build it lists the suite of, and no other: another runner's takes up to four times as long, and no shard but
+    # its own waits for it. Where a runner's build fails its shards do not run, those of every other do, and the run fails.
     name: deal
-    needs: build
+    needs: build-linux-x64
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     outputs:
-      matrix: ${{ steps.deal.outputs.matrix }}
+      matrices: ${{ steps.deal.outputs.matrices }}
 
     steps:
       - name: Checkout
@@ -155,7 +209,9 @@ jobs:
         # A class that runs alone in its process, none beside it, holds its shard three times as long, and
         # weighs so: those are named in .github/tests-alone.txt. A test that puts gigabytes through the disk takes what its
         # machine's disk gives it, three times as long on one machine as on the next: each named in .github/tests-disk.txt is a piece by
-        # itself, however light its class, weighs its own seconds, and no shard takes a second one while another has none. A class weighs the seconds its tests took when that
+        # itself, however light its class, weighs its own seconds, and no shard takes a second one while another has none. A class
+        # whose tests share what the first of them makes is never cut, however heavy: each shard with a piece of it would make that
+        # anew. Those are named in .github/tests-whole.txt. A class weighs the seconds its tests took when that
         # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
         # of times gives it: how many tests a class holds says nothing of how long they run - a
         # class of rebases or of flows runs a minute a test where another runs a millisecond, and dealt
@@ -253,7 +309,10 @@ jobs:
           # The tests whose time is the disk's, by their methods, held to the suite in the same way.
           grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-disk.txt > "$deal/disk.txt" || true
 
-          matrix=
+          # The classes dealt whole, whatever they weigh, held to the suite in the same way.
+          grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-whole.txt > "$deal/whole.txt" || true
+
+          matrices=
           while read -r os shards _; do
             [ -n "$os" ] || continue
 
@@ -286,6 +345,7 @@ jobs:
               FILENAME == ARGV[3] { classes[++n] = $0; next }
               FILENAME == ARGV[4] { times[$2] = $1; next }
               FILENAME == ARGV[5] { disk[$1] = 1; sub(/\.[^.]*$/, "", $1); apart[$1] = 1; next }
+              FILENAME == ARGV[6] { uncut[$1] = 1; next }
               {
                 class = $2; sub(/\.[^.]*$/, "", class)
                 methods[class, ++many[class]] = $2
@@ -303,7 +363,7 @@ jobs:
                 most = whole / ENVIRON["SHARDS"] / 4
                 for (i = 1; i <= n; i++) {
                   class = classes[i]
-                  if (!(class in apart) && (weight[class] <= most || many[class] < 2)) { printf "%.3f %s.*\n", weight[class], class; continue }
+                  if (class in uncut || !(class in apart) && (weight[class] <= most || many[class] < 2)) { printf "%.3f %s.*\n", weight[class], class; continue }
                   piece = ""; load = 0
                   for (m = 1; m <= many[class]; m++) {
                     method = methods[class, m]
@@ -314,7 +374,7 @@ jobs:
                   }
                   if (piece != "") printf "%.3f%s\n", load, piece
                 }
-              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/disk.txt" "$deal/methods.txt" \
+              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/disk.txt" "$deal/whole.txt" "$deal/methods.txt" \
               | LC_ALL=C sort -k1,1nr -k2,2 \
               | SHARDS="$shards" DEALT="$deal/shards/$os" LC_ALL=C awk '
                   BEGIN { n = ENVIRON["SHARDS"] + 0 }
@@ -333,6 +393,7 @@ jobs:
                     for (f = 2; f <= NF; f++) print $f > (ENVIRON["DEALT"] "/" least ".txt")
                   }' "$deal/disk.txt" -
 
+            matrix=
             for shard in $(seq "$shards"); do
               if [ ! -s "$deal/shards/$os/$shard.txt" ]; then
                 echo "::error::Shard $shard of $shards of $os holds no test: the suite lists $(wc -l < "$deal/classes.txt" | tr -d ' ') classes."
@@ -341,6 +402,7 @@ jobs:
 
               matrix="$matrix${matrix:+,}{\"os\":\"$os\",\"shard\":$shard,\"shards\":$shards}"
             done
+            matrices="$matrices${matrices:+,}\"$os\":{\"include\":[$matrix]}"
 
             # Every method once: a class dealt whole stands for each it lists.
             if ! cat "$deal/shards/$os"/*.txt | LC_ALL=C awk '
@@ -354,7 +416,8 @@ jobs:
             echo "$os: $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes, $(cat "$deal/shards/$os"/*.txt | grep -v '\.\*$' | sed 's/\.[^.]*$//' | LC_ALL=C sort -u | wc -l | tr -d ' ') of them cut by their methods, in $shards shards, dealt by $by."
           done <<< "$RUNNERS"
 
-          echo "matrix={\"include\":[$matrix]}" >> "$GITHUB_OUTPUT"
+          # A matrix for each runner, by its label: what its test job takes.
+          echo "matrices={$matrices}" >> "$GITHUB_OUTPUT"
 
       - name: Hand on the deal
         # "Re-run all jobs" replaces the deal an earlier attempt of this run handed on.
@@ -363,22 +426,21 @@ jobs:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
 
-  test:
+  test-linux-x64:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
-    needs: deal
+    needs: [deal, build-linux-x64]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
 
     strategy:
-      # Every platform's result is wanted. Cancelling the others on the first failure
-      # hides whether a break is platform specific, which is exactly the question this
-      # matrix exists to answer.
-      fail-fast: false
+      # Every shard's result is wanted: cancelling the others on the first failure would
+      # hide what else fails.
       #
-      # Every runner's every shard, as the deal job dealt them (its Deal step's RUNNERS).
-      matrix: ${{ fromJSON(needs.deal.outputs.matrix) }}
+      # This runner's every shard, as the deal job dealt them (its Deal step's RUNNERS).
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['ubuntu-latest'] }}
 
-    steps:
+    steps: &test-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -438,13 +500,33 @@ jobs:
           fi
 
       - name: Python
-        # For the Test runners step alone: the Python on the PATH stays the image's.
+        # For the Python's checkers step alone: the Python on the PATH stays the image's.
         id: python
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
           update-environment: false
+
+      - name: Python's checkers
+        # mypy and pytest in an environment of their own, each package held to its checksum by the file that names it, on Linux and
+        # on Windows, where a path, a program and an environment's folders are otherwise. The suite reads where the interpreter is
+        # from the variable set here, and the tests of one that lacks its module fail.
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          set -eo pipefail
+          # From its drive's letter on Windows, as a program there reads a path.
+          python="$RUNNER_TEMP/python/bin/python"
+          [ "$RUNNER_OS" != Windows ] || python="$(cygpath -m "$RUNNER_TEMP")/python/Scripts/python.exe"
+
+          "$PYTHON" -m venv "$RUNNER_TEMP/python"
+          "$python" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt
+          "$python" -m mypy --version
+          "$python" -m pytest --version
+          echo "DSSHARNESS_TESTS_PYTHON=$python" >> "$GITHUB_ENV"
 
       - name: Test runners
         # The end-to-end tests of shards really run every runner whose tests the harness splits, and on this one runner a
@@ -463,7 +545,6 @@ jobs:
           DOCTEST_SHA256: cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421
           BOOST: "1.92.0"
           BOOST_SHA256: ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
-          PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
           set -eo pipefail
           sudo apt-get update
@@ -496,13 +577,6 @@ jobs:
           tar -xf "$runners/boost.tar.xz" -C "$runners/headers" --strip-components 1 "boost-$BOOST/boost"
           rm "$runners/boost.tar.xz"
 
-          # mypy and pytest in an environment of their own, each package held to its checksum by the file that names it.
-          "$PYTHON" -m venv "$runners/python"
-          "$runners/python/bin/python" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt
-          "$runners/python/bin/python" -m mypy --version
-          "$runners/python/bin/python" -m pytest --version
-
-          echo "DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python" >> "$GITHUB_ENV"
           echo "DSSHARNESS_TESTS_DOCTEST=$runners/headers" >> "$GITHUB_ENV"
           echo "DSSHARNESS_TESTS_BOOST=$runners/headers" >> "$GITHUB_ENV"
           echo "$runners/bin" >> "$GITHUB_PATH"
@@ -524,10 +598,10 @@ jobs:
           rm -r "$RUNNER_TEMP/pest"
 
       - name: Packages of npm
-        # pyright and Vue with its tools on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
-        # otherwise and the one of 7 is another program: each named by .github/test-runners/npm.txt, held to the registry's checksum
+        # Vue with its tools on Linux, and pyright and TypeScript's two compilers on Linux and on Windows, where they name a file
+        # otherwise and the one of TypeScript 7 is another program: each named by .github/test-runners/npm.txt, held to the registry's checksum
         # and laid out as npm would, no script of it run. The suite reads where
-        # they are from the variables set here, for the steps after this one, and the tests of a compiler whose variable names
+        # they are from the variables set here, for the steps after this one, and the tests of a compiler, or of pyright, whose variable names
         # none fail. Node.js is the image's own.
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
         shell: bash
@@ -549,18 +623,18 @@ jobs:
           at=$(pwd -W 2>/dev/null || pwd)
           if [ "$RUNNER_OS" = Linux ]; then
             {
-              echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright"
               echo "DSSHARNESS_VUE=$at/vue/node_modules"
               echo "DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules"
             } >> "$GITHUB_ENV"
           fi
+          echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright" >> "$GITHUB_ENV"
           echo "DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules" >> "$GITHUB_ENV"
           echo "DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules" >> "$GITHUB_ENV"
 
       - name: libclang
         # The rows of the codebase graph that read C and C++ through a real clang, on the Windows runner that is meant to hold it, as
-        # the step after it has the Linux one: LLVM's own release for Windows, held to its checksum, and of it the library and the headers it finds beside itself
-        # alone. It is compressed over a window past what a reader takes unasked - Windows' own tar cannot read it -, so the image's
+        # the step after it has the Linux one: LLVM's own release for Windows, held to its checksum, and of it the library, the headers it finds beside itself and
+        # the program that makes the file of a C++20 module, alone. It is compressed over a window past what a reader takes unasked - Windows' own tar cannot read it -, so the image's
         # zstd is told to take the largest.
         # The suite reads where the library is from the variable set here, for the steps after this one.
         if: matrix.os == 'windows-latest'
@@ -577,10 +651,11 @@ jobs:
           curl --fail --silent --show-error --location --output llvm.tar.zst \
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/${release//+/%2B}.tar.zst"
           echo "$LLVM_SHA256  llvm.tar.zst" | sha256sum --check
-          zstd -dc --long=31 llvm.tar.zst | tar -xf - --strip-components 1 "$release/bin/libclang.dll" "$release/lib/clang/${LLVM%%.*}"
+          zstd -dc --long=31 llvm.tar.zst | tar -xf - --strip-components 1 "$release/bin/libclang.dll" "$release/bin/clang.exe" "$release/lib/clang/${LLVM%%.*}"
           rm llvm.tar.zst
 
           test -f bin/libclang.dll
+          bin/clang.exe --version
           test -d "lib/clang/${LLVM%%.*}/include"
           echo "DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w "$PWD/bin/libclang.dll")" >> "$GITHUB_ENV"
 
@@ -593,9 +668,10 @@ jobs:
           LLVM: "22"
         run: |
           set -eo pipefail
-          sudo apt-get install --yes --no-install-recommends "libclang1-$LLVM" "libclang-common-$LLVM-dev"
+          sudo apt-get install --yes --no-install-recommends "libclang1-$LLVM" "libclang-common-$LLVM-dev" "clang-$LLVM"
 
           test -f "/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1"
+          "/usr/lib/llvm-$LLVM/bin/clang" --version
           test -d "/usr/lib/llvm-$LLVM/lib/clang/$LLVM/include"
           echo "DSSHARNESS_TESTS_LIBCLANG=/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1" >> "$GITHUB_ENV"
 
@@ -606,6 +682,63 @@ jobs:
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
+
+      - name: The samples' rows
+        # Whether this shard runs the real runs of the sample projects of tests/side-by-side, whose names end so: one shard of
+        # a runner does, or two, so their packages go to it alone and not with the build to every shard.
+        id: samples
+        shell: bash
+        env:
+          RUNS_ON: ${{ matrix.os }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if grep -E '\.ShardsEndToEndTests\.(\*|.*_AreKeptApartInShards)$' "$RUNNER_TEMP/test-deal/shards/$RUNS_ON/$SHARD.txt"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: The samples' packages, kept
+        # What the versions of the samples name, by their projects and their locks: fetched again only once one changes, or
+        # once GitHub has let the entry go, as it does with one no run read for a week.
+        id: kept
+        if: steps.samples.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/samples
+          key: samples-${{ matrix.os }}-${{ hashFiles('tests/side-by-side/**/*.csproj', 'tests/side-by-side/**/package-lock.json') }}
+
+      - name: The samples' packages
+        # Where nothing was kept they are fetched, no script of one run; and either way they are put where NuGet and npm look
+        # first, so the tests that restore the samples fetch none.
+        if: steps.samples.outputs.run == 'true'
+        shell: bash
+        env:
+          KEPT: ${{ steps.kept.outputs.cache-hit }}
+        run: |
+          set -eo pipefail
+          samples="$RUNNER_TEMP/samples"
+
+          if [ "$KEPT" != true ]; then
+            for project in tests/side-by-side/*/*.csproj; do
+              dotnet restore "$project" --packages "$samples/nuget" --artifacts-path "$RUNNER_TEMP/samples-restored"
+            done
+
+            for lock in tests/side-by-side/*/package-lock.json; do
+              at="$RUNNER_TEMP/samples-installed/$(basename "$(dirname "$lock")")"
+              mkdir -p "$at"
+              cp "$lock" "$(dirname "$lock")/package.json" "$at"
+              npm ci --prefix "$at" --cache "$samples/npm" --ignore-scripts --no-audit --no-fund --no-update-notifier
+            done
+
+            # The archives the packages were unpacked from nothing reads again.
+            find "$samples/nuget" -name '*.nupkg' -delete
+            rm -rf "$RUNNER_TEMP/samples-restored" "$RUNNER_TEMP/samples-installed" "$samples/npm/_logs"
+          fi
+
+          du -sm "$samples"/*
+          npm=$(npm config get cache)
+          mkdir -p "$HOME/.nuget/packages" "$npm"
+          cp -R "$samples/nuget/." "$HOME/.nuget/packages"
+          cp -R "$samples/npm/." "$npm"
 
       - name: Test
         # The suite's own executable, which exits non-zero when any test fails: never through
@@ -718,6 +851,66 @@ jobs:
           path: ${{ runner.temp }}/test-report/${{ matrix.os }}-${{ matrix.shard }}.xml
           if-no-files-found: ignore
 
+  test-linux-arm64:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [deal, build-linux-arm64]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['ubuntu-24.04-arm'] }}
+
+    steps: *test-steps
+
+  test-windows-x64:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [deal, build-windows-x64]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['windows-latest'] }}
+
+    steps: *test-steps
+
+  test-windows-arm64:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [deal, build-windows-arm64]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['windows-11-vs2026-arm'] }}
+
+    steps: *test-steps
+
+  test-macos-x64:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [deal, build-macos-x64]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['macos-15-intel'] }}
+
+    steps: *test-steps
+
+  test-macos-arm64:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: [deal, build-macos-arm64]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.deal.outputs.matrices)['macos-latest'] }}
+
+    steps: *test-steps
+
   times:
     # What each class took, and each method of one heavy enough to be cut, kept for the next run's deal once the shards have run, failed or not: one
     # file a runner, written over the times this run was dealt by - each class a shard of this run
@@ -729,7 +922,7 @@ jobs:
     # yet its own: the next run, which has them, makes it so. A file that is there and cannot be read fails the job. And what no shard can
     # say of itself: that together they ran every test the suite lists, once, but for the explicit.
     name: test times
-    needs: [deal, test]
+    needs: [deal, test-linux-x64, test-linux-arm64, test-windows-x64, test-windows-arm64, test-macos-x64, test-macos-arm64]
     if: always() && needs.deal.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10

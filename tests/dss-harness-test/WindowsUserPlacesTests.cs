@@ -108,6 +108,8 @@ public sealed class WindowsUserPlacesTests
                 ["/mnt/c/Users/u/src/empty/.harness-config/sshItems/.gitkeep"] = "",
                 ["/mnt/d/work/other/.harness-config/runner/.secrets/t.env"] = "made up",
                 ["/mnt/d/a/b/c/d/far/.harness-config/workflows/.env/k.env"] = "made up",
+                ["/mnt/d/logins/one/.credentials.json"] = "made up",
+                ["/mnt/c/Users/u/AppData/Local/dssharness/logins-m.json"] = """[{"path":"D:\\logins\\one","checkout":"D:\\work\\other"}]""",
                 ["/mnt/c/Users/u/AppData/Local/dssharness/repositories-m.json"] = """[{"root":"D:\\a\\b\\c\\d\\far"}]""",
             });
         var platform = new HomedPlatform("/home/me", current: PlatformId.Linux);
@@ -125,6 +127,32 @@ public sealed class WindowsUserPlacesTests
             ],
             places.Where(place => place.Contains("/.harness-config/", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
         Assert.Contains("/mnt/c/Users/u/AppData/Local/dssharness/hosts", places);
+        Assert.Contains("/mnt/d/logins/one", places);
+    }
+
+    /// <summary>The Windows machine's folders are asked once for the starts of some seconds, and a checkout that came beside the others is found by a start after them.</summary>
+    [Fact]
+    public async Task TheWindowsMachinesFolders_AreAskedOnceForTheStartsOfSomeSeconds()
+    {
+        var held = new Dictionary<string, string> { ["/mnt/c/Users/u/src/near/.harness-config/sshItems/x/.env"] = "made up" };
+        var files = new Made(Root + DriveC, held);
+        var platform = new HomedPlatform("/home/me", current: PlatformId.Linux);
+        var windows = new SyncKit.WindowsHostSaying(new WindowsHostTold("windows", null, null) { Profile = @"C:\Users\u" });
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(1));
+        var user = new WindowsUserPlaces(files, platform, windows, new KeptSignIns(files, platform, static _ => null, clock));
+
+        Assert.Equal(1, await SlotsAsync());
+        var asked = files.Asked;
+        held["/mnt/c/Users/u/src/came/.harness-config/sshItems/x/.env"] = "made up";
+        files.Written = DateTime.UnixEpoch.AddDays(1);
+        Assert.Equal(1, await SlotsAsync());
+        Assert.Equal(asked, files.Asked);
+
+        clock.Advance(TimeSpan.FromSeconds(6));
+        Assert.Equal(2, await SlotsAsync());
+
+        async Task<int> SlotsAsync()
+            => (await user.OfAsync(new HarnessConfig(), Token)).Places.Select(place => place.Path.Replace('\\', '/')).Distinct().Count(place => place.EndsWith("/.harness-config/sshItems", StringComparison.Ordinal));
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -165,7 +193,19 @@ public sealed class WindowsUserPlacesTests
 
         public override bool DirectoryExists(string path) => path == WslKernel.StateDirectory || files.Keys.Any(file => file.StartsWith(Of(path) + "/", StringComparison.Ordinal));
 
-        public override DateTime DirectoryLastWriteTimeUtc(string path) => DirectoryExists(path) ? DateTime.UnixEpoch : throw new DirectoryNotFoundException(path);
+        private int _asked;
+
+        /// <summary>How often a folder's date was asked.</summary>
+        public int Asked => _asked;
+
+        /// <summary>The date of every folder.</summary>
+        public DateTime Written { get; set; } = DateTime.UnixEpoch;
+
+        public override DateTime DirectoryLastWriteTimeUtc(string path)
+        {
+            Interlocked.Increment(ref _asked);
+            return DirectoryExists(path) ? Written : throw new DirectoryNotFoundException(path);
+        }
 
         public override string ResolveLinks(string path) => path;
 

@@ -247,6 +247,12 @@ public sealed record ReachedVerdict(LegVerdict Verdict, string Detail)
     /// <summary>What an <see cref="LegVerdict.Unwitnessed"/> build lacks, where that is the configuration's to say or a file the build owed; null for every other verdict.</summary>
     public BuildLacks? Lacks { get; init; }
 
+    /// <summary>Who can mend it, where the verdict does not tell, or tells it otherwise (<see cref="EndMends"/>); null where the verdict does.</summary>
+    public EndMend? Mend { get; init; }
+
+    /// <summary>Whether nothing of it ran for a copy a path in which would be too long for its machine, which no time and no other run frees: a sweep none of whose workers can be made.</summary>
+    public bool PathTooLong { get; init; }
+
     /// <summary>The first of <paramref name="reached"/> whose verdict is the worst of them (<see cref="Verdicts.Worst"/>): the one its whole is named by.</summary>
     /// <param name="reached">What was reached, at least one, in the order a tie is settled by.</param>
     /// <exception cref="ArgumentException"><paramref name="reached"/> is empty.</exception>
@@ -575,7 +581,9 @@ public static class Verdicts
     {
         ArgumentNullException.ThrowIfNull(exception);
 
-        return KnownCauses.KeptBeside(exception) is not null && KnownCauses.MeaningAmong(exception).Defect ? null : Named(exception);
+        return KnownCauses.KeptBeside(exception) is not null && KnownCauses.MeaningAmong(exception).Defect ? null
+            : Named(exception) is { } named ? named with { Mend = EndMends.Of(exception) }
+            : null;
     }
 
     /// <summary>

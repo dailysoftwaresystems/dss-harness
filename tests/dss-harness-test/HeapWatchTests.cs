@@ -20,7 +20,7 @@ public sealed class HeapWatchTests
     [Fact]
     public void WhatWasDropped_IsNoGrowth_AndWhatIsHeld_IsAllOfIt()
     {
-        using (var watch = new HeapWatch())
+        using (var watch = new HeapWatch(Much / 4))
         {
             // The collector's own budget, made larger than what is dropped: a machine whose caches, or whose settings, let
             // that much gather before a collection of its own.
@@ -65,13 +65,43 @@ public sealed class HeapWatchTests
     }
 
     /// <summary>
+    /// The heap is collected only where the bound could be passed: never while all that was allocated is less than it, and once
+    /// it is more, so that nothing held past the bound goes unseen and a heap grown by the tests before is not walked for nothing.
+    /// </summary>
+    [Fact]
+    public void ALookCollects_OnlyOnceMoreWasAllocatedThanTheBound()
+    {
+        using var watch = new HeapWatch(Much);
+
+        Drop(Much / 4);
+        AwaitAReading(watch);
+
+        Assert.Equal(0, watch.Collections);
+        Assert.InRange(watch.Growth, Much / 4, Much);
+
+        Drop(Much);
+        AwaitAReading(watch);
+
+        Assert.True(watch.Collections > 0, "more was allocated than the bound, and no look collected");
+        Assert.True(watch.Growth <= Much, $"what was dropped grew the heap by {watch.Growth:N0} bytes: {watch.Where}");
+
+        static void Drop(int bytes)
+        {
+            for (var dropped = 0; dropped < bytes; dropped += 64 * 1024)
+            {
+                GC.KeepAlive(new byte[64 * 1024]);
+            }
+        }
+    }
+
+    /// <summary>
     /// Holds as much as is measured and reads the heap with it, the watch asked for its growth too. A method of its own,
     /// so that nothing of its caller's still leads to what was held.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (long Held, string Parts) Holding()
     {
-        using var holding = new HeapWatch();
+        using var holding = new HeapWatch(Much / 4);
         var held = new byte[Much];
 
         AwaitAReading(holding);

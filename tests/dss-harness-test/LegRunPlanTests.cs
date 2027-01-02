@@ -344,7 +344,7 @@ public sealed class LegRunPlanTests
 
         var refusal = Assert.Throws<HarnessException>(() => Place(layout, HostId.Local, here: null, namedWorktree: null, key: true, budget: budget));
 
-        Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
+        Assert.Equal((HarnessExit.Refused, true), (refusal.ExitCode, refusal.PathTooLong));
         Assert.StartsWith(
             $"Leg 'remote' is to work in a copy of '{temp.Path}', kept at '",
             refusal.Message,
@@ -373,21 +373,21 @@ public sealed class LegRunPlanTests
         var budget = new PathBudget(new HostPlatform());
         HarnessConfig Limited(int limit, int? reserve = null) => new()
         {
-            Worktrees = new WorktreeSettings { PathLimit = limit, PathBudgetReserve = reserve ?? new WorktreeSettings().PathBudgetReserve },
+            Worktrees = new WorktreeSettings { PathLimit = limit, PathBudgetReserve = reserve ?? TestReserves.Longest },
         };
 
         IReadOnlyList<PlacedLeg> Placed(HarnessConfig config) => Place(layout, HostId.Local, here: null, namedWorktree: null, key: true, config: config, budget: budget);
 
         var roomy = Limited(2000);
         var leg = Assert.Single(Placed(roomy));
-        var needed = CopyPathBudget.Check(budget, roomy.Worktrees, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), roomy.Worktrees.PathBudgetReserve).RequiredLength;
+        var needed = CopyPathBudget.Check(budget, roomy.Worktrees, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), TestReserves.Longest).RequiredLength;
         var limit = needed - 9;
-        var fits = roomy.Worktrees.PathBudgetReserve - 10;
+        var fits = TestReserves.Longest - 10;
 
         var refusal = Assert.Throws<HarnessException>(() => Placed(Limited(limit)));
 
         Assert.EndsWith(
-            $"or run it with --in-place. {roomy.Worktrees.PathBudgetReserve} of those characters are worktrees.pathBudgetReserve, the longest path a build "
+            $"or run it with --in-place. {TestReserves.Longest} of those characters are worktrees.pathBudgetReserve, the longest path a build "
             + $"makes below its build directory: where no build of yours makes one longer than {fits}, set it to {fits} in config.json, and this fits. "
             + "Nothing was run.",
             refusal.Message,
@@ -426,7 +426,7 @@ public sealed class LegRunPlanTests
         LocalTrees option = LocalTrees.AsConfigured,
         IPathBudget? budget = null)
     {
-        var selected = new SelectedLeg("remote", new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Worktree = namedWorktree, LocalCopy = key });
+        var selected = new SelectedLeg("remote", new LegConfig { Os = "linux", Processor = "x86_64", Toolchain = "gcc", Config = "debug", Worktree = namedWorktree, LocalCopy = key });
         var report = new HostReport { Host = host, Os = "linux", Processor = "x86_64" };
 
         return LegRunPlan.From(
@@ -434,6 +434,7 @@ public sealed class LegRunPlanTests
             new LegsReport([new LegPlacement(selected, report, null)], [report], Named: false) { Here = here, LocalTrees = option },
             HostDoubles.Platform(PlatformId.Linux),
             budget,
+            TestReserves.Of((config ?? Config).Worktrees),
             out _);
     }
 }

@@ -329,7 +329,9 @@ public sealed partial class HelpTests
                 + "writes nothing, says none of what it would have (`MachineWideList.Update`). A change made inside another's - the repository's "
                 + "lock file inside this machine's record of holds on hosts' copies - hands what it says to the outermost change, said once every "
                 + "file and claim is let go, never while one is held; where the outermost change fails, what the changes inside it said is said "
-                + "still, theirs standing. Where a line cannot be told, the output failing, what the change took "
+                + "still, theirs standing. So is what a sweep of the child sessions, or of a run's graph, warns of while it holds the run's "
+                + "record (`MachineWideFile.Afterwards`): a reader that stopped reading what the tool prints would else hold that record from "
+                + "every other process. Where a line cannot be told, the output failing, what the change took "
                 + "is given back and the line's failure raised after it (`MachineWideFile.Update`): a hold, a place in line, a lock or a "
                 + "directory never stays with a run that was never told it has it.",
             "A line a phase says beside its log - one of its child's echoed, a warning, what giving its process slot back says - that cannot "

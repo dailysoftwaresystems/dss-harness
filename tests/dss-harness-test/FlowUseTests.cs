@@ -93,6 +93,56 @@ public sealed class FlowUseTests
     }
 
     /// <summary>
+    /// A block gathers what a use run once for each work item gives for every one of them, in the items' order; the same output read of the use itself, from outside it, is refused with that
+    /// said. Red where the block gathers nothing of it, or the read passes the check and tells nothing in the run.
+    /// </summary>
+    [Fact]
+    public async Task WhatAUseGivesForEachItem_IsGathered_AndReadFromOutsideIsRefused()
+    {
+        const string Caller = """
+            name: flow
+            steps:
+              - name: all
+                gather: [changed]
+                steps:
+                  - name: list
+                    type: orient
+                  - name: make
+                    dependsOn: [list]
+                    forEach: 'list.items'
+                    use: ./pipeline/pipeline.yml
+                    with:
+                      item: 'item'
+                      title: 'one'
+                      prompt: prompts/implement.md
+              - name: after
+                type: orient
+                dependsOn: [all]
+                when: '!empty(all.changed)'
+            """;
+        var definition = Resolved(Caller);
+        var made = 0;
+        var runner = new FakeRunner()
+            .On("list", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray(new JsonObject { ["name"] = "a" }, new JsonObject { ["name"] = "b" }) }))
+            .On("implement", () => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["changed"] = new JsonArray(Interlocked.Increment(ref made) == 1 ? "src/a.cs" : "src/b.cs") }));
+
+        var coordinator = TestAdvice.Coordinator(definition, runner, Facts(), new JumpingClock());
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        // Which of the two is asked first is the machine's; the list is in the items' order whichever it was.
+        string Of(int item) => coordinator.Instances[$"all.make[{item}].implement"].Output!["changed"]![0]!.GetValue<string>();
+
+        Assert.NotEqual(Of(0), Of(1));
+        Assert.Equal($$"""{"changed":["{{Of(0)}}","{{Of(1)}}"]}""", coordinator.Instances["all"].Output!.ToJsonString());
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["after"].State);
+
+        var tree = FlowScope.Of(definition);
+
+        Assert.Null(tree.Read(["all", "make", "changed"], null, out var why));
+        Assert.Equal("'all.make' runs a forEach: read from outside it, its output 'changed' is one of many, and nothing says which - have the group around it gather 'changed', which joins the lists of every item, and read that", why);
+    }
+
+    /// <summary>
     /// WF1: a step that says <c>use:</c> runs the called workflow inside the run - its steps under the step's own name,
     /// in declaration order, as a group's members are - and the caller goes on from them.
     /// </summary>
@@ -1726,6 +1776,8 @@ public sealed class FlowUseTests
         var pipeline = Swap(Pipeline, "steps:\n  - name: implement\n", "steps:\n  - name: spin\n    repeat:\n      until: 'false'\n      maxIterations: 2\n    steps:\n      - name: once\n        type: orient\n  - name: implement\n");
         pipeline = Swap(pipeline, "name: pipeline\n", """
             name: pipeline
+            maxRetries: 1
+            backoffSeconds: 7
             advisor:
               agent: consul
               prompt: prompts/advise.md
@@ -1737,6 +1789,7 @@ public sealed class FlowUseTests
         string Caller(bool governs)
             => $$"""
                 name: flow
+                maxRetries: 4
                 advisor:
                   agent: helper
                   prompt: prompts/advise.md
@@ -1751,6 +1804,7 @@ public sealed class FlowUseTests
                       prompt: prompts/implement.md
                 """;
 
+        // Neither advisor says how often it is tried again: each is as the workflow that declares it says of its steps.
         var governed = new FakeAdvisor(answer: "accept");
         var governedRun = TestAdvice.Coordinator(
             Resolved(Caller(governs: true), pipeline),
@@ -1764,6 +1818,7 @@ public sealed class FlowUseTests
 
         Assert.Equal(("consul", "flow/pipeline"), governed.Called.Single());
         var call = governed.Calls.Single();
+        Assert.Equal((1, 7), (call.Advisor.Retries, call.Advisor.BackoffSeconds));
         Assert.Equal("flow/pipeline: texts/bar.md", call.Bar);
         Assert.Equal("flow/pipeline: prompts/advise.md for {input.title}", call.Prompt.Text);
         Assert.Equal("t", call.Inputs["title"]?.GetValue<string>());
@@ -1782,10 +1837,36 @@ public sealed class FlowUseTests
         _ = await plainRun.RunAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(("helper", "flow"), plain.Called.Single());
+        Assert.Equal((4, null), (plain.Calls.Single().Advisor.Retries, plain.Calls.Single().Advisor.BackoffSeconds));
         Assert.Equal("the bar", plain.Calls.Single().Bar);
         Assert.Equal("the run: prompts/advise.md for {input.title}", plain.Calls.Single().Prompt.Text);
         Assert.Equal("the run's own", plain.Calls.Single().Inputs["title"]?.GetValue<string>());
         Assert.Equal(("given", "helper"), (plainRun.Questions.Single().Recommendation?.State, plainRun.Questions.Single().Recommendation?.Agent));
+    }
+
+    /// <summary>
+    /// An advisor that says not how often it is tried again is tried as the workflow that declares it says of its steps, whichever use within that one asked
+    /// the question and whatever it says of its own. Red where the use nearest the asking step gives its number.
+    /// </summary>
+    [Fact]
+    public async Task AnAdvisorAUseWithinItsOwnAsks_IsTriedAsTheWorkflowThatDeclaresItSays()
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["flow/outer/outer.yml"] = "name: outer\nmaxRetries: 4\nbackoffSeconds: 7\nadvisor:\n  agent: consul\n  prompt: prompts/advise.md\nsteps:\n  - name: inner\n    use: ../inner/inner.yml\n    useParentLimits: false\n",
+            ["flow/inner/inner.yml"] = "name: inner\nmaxRetries: 1\nbackoffSeconds: 2\nsteps:\n  - name: spin\n    repeat:\n      until: 'false'\n      maxIterations: 2\n    steps:\n      - name: once\n        type: orient\n",
+        };
+        var definition = WorkflowResolver.Resolve(
+            Parse("name: flow\nmaxRetries: 9\nadvisor:\n  agent: helper\n  prompt: prompts/advise.md\nsteps:\n  - name: outer\n    use: ./outer/outer.yml\n    useParentLimits: false\n"),
+            "flow",
+            path => files.GetValueOrDefault(path)).Definition;
+        var advisor = new FakeAdvisor(answer: "accept");
+        var run = TestAdvice.Coordinator(definition, new FakeRunner(), Facts(), new JumpingClock(), workflowFile: (_, file) => file, advisor: advisor, workflowFileIfThere: _ => "the bar");
+
+        _ = await run.RunAsync(TestContext.Current.CancellationToken);
+
+        var asked = Assert.Single(advisor.Calls).Advisor;
+        Assert.Equal(("consul", 4, 7), (asked.Agent, asked.Retries, asked.BackoffSeconds));
     }
 
     /// <summary>
@@ -2024,7 +2105,8 @@ public sealed class FlowUseTests
 
     /// <summary>
     /// A use's own cap holds at each step of it, not at a loop alone: the second step of a use whose maxInstances is 1 is
-    /// refused naming the workflow, while the use itself is the one instance the run's own cap of 1 counts.
+    /// refused naming the workflow, while the use itself is the one instance the run's own cap of 1 counts. No change of the
+    /// code raises a cap, so the person is asked of that step itself, and no visit of the recovery is made for the cap to refuse as well.
     /// </summary>
     [Fact]
     public async Task AUsesOwnInstanceCap_IsAskedOfEachStepOfIt_AndTheRunsOfTheUseAlone()
@@ -2047,8 +2129,10 @@ public sealed class FlowUseTests
         Assert.Equal(["items.implement"], runner.Started);
         var verify = run.Instances["items.verify"];
         Assert.Equal(
-            (FlowInstanceState.Failed, HarnessExit.Refused, "step 'items.verify' would bring the workflow 'flow/pipeline' to 2 step instances, and at most 1 are allowed (its maxInstances, counted across every instance of the use in the place of the run's own cap). Raise the workflow's maxInstances, or lower a loop's bounds"),
+            (FlowInstanceState.Paused, HarnessExit.Refused, "step 'items.verify' would bring the workflow 'flow/pipeline' to 2 step instances, and at most 1 are allowed (its maxInstances, counted across every instance of the use in the place of the run's own cap). Raise the workflow's maxInstances, or lower a loop's bounds"),
             (verify.State, verify.Exit, verify.Error));
+        Assert.Equal(("failure", verify.Id), (Assert.Single(run.OpenQuestions).Kind, Assert.Single(run.OpenQuestions).Instance));
+        Assert.DoesNotContain(run.Instances.Keys, name => name.Contains("recover", StringComparison.Ordinal));
     }
 
     /// <summary>

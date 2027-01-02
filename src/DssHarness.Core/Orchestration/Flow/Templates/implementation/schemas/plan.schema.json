@@ -178,7 +178,8 @@
           "where",
           "evidence",
           "blocks",
-          "reaches"
+          "reaches",
+          "belongsTo"
         ],
         "properties": {
           "title": {
@@ -223,6 +224,10 @@
               "more"
             ],
             "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
           }
         }
       }
@@ -324,7 +329,10 @@
                 "type": "array",
                 "minItems": 1,
                 "description": "The number of each search that found nothing to extend, before it was decided that this has to be new, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps what each asked and found. A search of the files or the graph alone is one: a listing of the tests is not, and is said in why.",
-                "items": { "type": "integer", "cites": "search" }
+                "items": {
+                  "type": "integer",
+                  "cites": "search"
+                }
               }
             }
           }
@@ -361,6 +369,13 @@
         "newTests": {
           "type": "array",
           "description": "Those of tests this item has still to write, where nothing in the tree answers to the unit yet, each exactly as tests writes it. Once the plan is approved and before any of its items is built, the baseline runs every other unit those items name on the code as it is; items given after that - a plan update's, a later round's, a remedy's - are in no baseline, and may leave it out. A test class that is there and gets new tests is not among them. Empty or absent where every unit is there already.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mends": {
+          "type": "array",
+          "description": "A diagnosis's items alone: what of the failure this item turns green, each a red test exactly as the failure names it, or a leg's name for a build that failed there, a run that failed there and named no test, or for all that was red there. Of several items, each red test and each leg whose build or whole run failed is named by the one whose work turns it green: that item's tests run it, whatever its changes affect, and it counts as gone only once it ran and passed. Another item of the same diagnosis is not held to it. May be empty where the diagnosis has one item, which is held to all of it. Empty or absent in every other list of items.",
           "items": {
             "type": "string"
           }
@@ -473,7 +488,10 @@
         "searches": {
           "type": "array",
           "description": "The number of each search made to find the sites, by the data that decides - a kind, a schema key, a diagnostic, a verb, a literal - as its answer says it, 7 for the answer that begins 'call 7': the graph's sites first, which joins every place that decides the data and says by its coverage lines what it searched by text alone - its find, node and related beside it for the names and for what reads and calls them, its impact for everything a change of a node reaches, its around and its outline to know where a node stands before reading a file whole - and text search for what it does not see. The number alone: the engine keeps what each asked and found.",
-          "items": { "type": "integer", "cites": "search" }
+          "items": {
+            "type": "integer",
+            "cites": "search"
+          }
         },
         "universe": {
           "type": "object",
@@ -556,6 +574,33 @@
             "create-home"
           ],
           "description": "What the item does: fix-at-home - the home decides and the fix is made there; consolidate - more than one site decides, and every other site will read the home; create-home - nothing decides it in one place today, and creating the home is the fix."
+        },
+        "others": {
+          "type": "array",
+          "description": "Each place you looked at for the class and judged not the same: where, and why it is not. Left out where the search met none.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "symbol",
+              "why"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "The file of the place."
+              },
+              "symbol": {
+                "type": "string",
+                "description": "The symbol there, as the source writes it."
+              },
+              "why": {
+                "type": "string",
+                "description": "Why it is not of the kind, by what its code does."
+              }
+            }
+          }
         }
       }
     },

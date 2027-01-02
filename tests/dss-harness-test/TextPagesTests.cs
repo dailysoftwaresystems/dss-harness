@@ -84,7 +84,7 @@ public sealed class TextPagesTests
         PageAnswer<TextEntry> ofRest;
         PageAnswer<TextEntry> ofLast;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             kept = await TextPages.LayAsync(Disk, path, PageKey.OfCall("toolu_big"), "read_result toolu_big", room, numbered: false, Token);
             inMiddle = await TextPages.PageAsync(Disk, kept, middle, numbered: false, note: null, Token);
@@ -531,6 +531,50 @@ public sealed class TextPagesTests
     }
 
     /// <summary>
+    /// A page that begins inside a block that stands inside another gives both heads again, the outer first; one that begins
+    /// at an inner block's head, or at a line of the outer after an inner one, the outer's alone - each head said as going on
+    /// and counted as nothing, every line of the text given once, and no page past its room.
+    /// </summary>
+    [Fact]
+    public async Task APageThatBeginsInsideABlockInsideAnother_GivesBothHeadsAgain()
+    {
+        using var temp = new TempDirectory();
+        const string Outer = "the outer head";
+        List<string> lines = [Outer, " one", .. Enumerable.Range(3, 9).Select(line => Sixty("  in one", line, 'a')), " two", Sixty("  in two", 13, 'b'), .. Enumerable.Range(14, 9).Select(line => Sixty(" out", line, 'c'))];
+        var path = temp.Combine("nested.txt");
+        var starts = new List<long> { 0 };
+        lines.ForEach(line => starts.Add(starts[^1] + line.Length + 1));
+        var bytes = Encoding.UTF8.GetBytes(string.Join('\n', lines));
+        File.WriteAllBytes(path, bytes);
+
+        using (var stream = File.Create(TextBlocks.FileOf(path)))
+        {
+            var writer = new TextBlocks.Writer(stream);
+            writer.Add(new TextBlock(0, starts[1], starts[2]));
+            writer.Add(new TextBlock(starts[1], starts[2], starts[11], Over: 0));
+            writer.Add(new TextBlock(0, starts[11], starts[12]));
+            writer.Add(new TextBlock(starts[11], starts[12], starts[13], Over: 0));
+            writer.Add(new TextBlock(0, starts[13], bytes.Length));
+            writer.End(FileContentHash.Of(bytes));
+        }
+
+        var (kept, problem) = await LayBlocked(path, PageRoom.Least, numbered: false);
+        var pages = await AllPages(kept, numbered: false);
+
+        Assert.Null(problem);
+        Assert.Null(kept.Problem());
+        Assert.Equal(lines, pages.SelectMany(page => page.Entries).Where(entry => entry.Counts > 0).Select(entry => entry.Text));
+        Assert.All(pages, page => Assert.InRange(page.Entries.Sum(entry => entry.Text.Length + 1), 1, PageRoom.Least));
+
+        var again = $"{Outer} … goes on";
+        var begun = pages.Skip(1).Select(page => (Heads: page.Entries.TakeWhile(entry => entry.Counts == 0).Select(entry => entry.Text).ToList(), First: page.Entries.First(entry => entry.Counts > 0).Text)).ToList();
+
+        Assert.All(begun, page => Assert.Equal(page.First.StartsWith("  in one", StringComparison.Ordinal) ? [again, " one … goes on"] : page.First.StartsWith("  in two", StringComparison.Ordinal) ? [again, " two … goes on"] : [again], page.Heads));
+        Assert.Contains(begun, page => page.Heads.Count == 2);
+        Assert.Contains(begun, page => page.Heads.Count == 1);
+    }
+
+    /// <summary>
     /// A head is given again only where the page's room holds it beside the least piece of the line it goes on with: a head
     /// whose saying again leaves that much is given, the line after it beside it; one that leaves less is not, and the page
     /// begins with the line - so the head given again never takes a page past its room.
@@ -584,17 +628,18 @@ public sealed class TextPagesTests
 
         // The two blocks as the writer wrote them: the first's head at the text's first byte, the second's ending with it.
         Assert.Equal(
-            ["{\"schema\":1}", "{\"head\":0,\"body\":41,\"next\":529}", $"{{\"head\":590,\"body\":631,\"next\":{length}}}", $"{{\"digest\":\"{FileContentHash.Of(File.ReadAllBytes(path))}\"}}"],
+            ["{\"schema\":2}", "{\"head\":0,\"body\":41,\"next\":529}", $"{{\"head\":590,\"body\":631,\"next\":{length}}}", $"{{\"digest\":\"{FileContentHash.Of(File.ReadAllBytes(path))}\"}}"],
             written);
 
         foreach (var (name, blocks, why) in new (string, string, string?)[]
         {
             ("changed", string.Join('\n', written) + "\n", null),
             ("past the end", string.Join('\n', [written[0], written[1], $"{{\"head\":590,\"body\":631,\"next\":{length + 1}}}", written[3]]) + "\n", "a block goes on past the text's end"),
-            ("another schema", string.Join('\n', ["{\"schema\":2}", .. written[1..]]) + "\n", "their schema is 2, and this build reads 1"),
+            ("another schema", string.Join('\n', ["{\"schema\":3}", .. written[1..]]) + "\n", "their schema is 3, and this build reads 2"),
             ("no digest", string.Join('\n', written[..3]) + "\n", "they end before the digest of the text they are of"),
             ("cut short", string.Join('\n', written), "their last line is cut short"),
             ("out of order", string.Join('\n', [written[0], written[1], "{\"head\":500,\"body\":631,\"next\":700}", written[3]]) + "\n", "their blocks follow one another in the text, each its head and then the lines of it"),
+            ("a head over itself", string.Join('\n', [written[0], "{\"head\":0,\"body\":41,\"next\":529,\"over\":0}", .. written[2..]]) + "\n", "their blocks follow one another in the text, each its head and then the lines of it"),
             ("no one line", string.Join('\n', [written[0], "{\"head\":0,\"body\":20,\"next\":529}", .. written[2..]]) + "\n", "a block's head is no one line of the text"),
             ("after the digest", string.Join('\n', [.. written, written[1]]) + "\n", "a line follows the digest they end with"),
             ("no block", string.Join('\n', [written[0], "{\"head\":0}", .. written[2..]]) + "\n", "a line between their schema and their digest is a block"),

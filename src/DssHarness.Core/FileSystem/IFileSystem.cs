@@ -1,3 +1,5 @@
+using DssHarness.Core.Git;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -344,6 +346,18 @@ public interface IFileSystem
     bool IsHidden(string path);
 
     /// <summary>
+    /// What <see cref="IsHidden"/> says of the entries below <paramref name="directory"/>, for a walk of it by held directories
+    /// (<see cref="Hold"/>), which is the machine's own whoever asks: by an entry's path relative to it, in this system's
+    /// separators, no link on its way, whether it is kept from the work the tool acts for, and so is not there - neither met
+    /// nor entered. Null where nothing below it is kept, as of the machine's own file system. Asked once for a walk, and each
+    /// entry then in steps linear in its path.
+    /// </summary>
+    /// <param name="directory">The directory walked, whole.</param>
+    /// <exception cref="DirectoryNotFoundException">It is kept itself, or no directory is there.</exception>
+    /// <exception cref="IOException">Where it leads cannot be told.</exception>
+    Func<string, bool>? HiddenBelow(string directory);
+
+    /// <summary>
     /// Where the symbolic link at <paramref name="path"/> itself leads, never followed, as git stores it: as the link names
     /// it, on Windows with forward slashes, whichever it names it with. Null where <paramref name="path"/> is no symbolic
     /// link - where nothing is there, and where what is there is a file, a directory or a junction, which is a link no
@@ -440,6 +454,15 @@ public interface IFileSystem
     IEnumerable<WrittenFile> EnumerateWrittenFiles(string path);
 
     /// <summary>
+    /// What stands directly in <paramref name="path"/>, by one listing of it: each file as <see cref="EnumerateWrittenFiles"/> gives it, and
+    /// each directory that is no link - one level of that walk, for a walk that parts its work or passes by what it walked already.
+    /// </summary>
+    /// <param name="path">The directory to list.</param>
+    /// <exception cref="IOException">It, or the date of a file still in it, could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it, or a file's date.</exception>
+    (IReadOnlyList<WrittenFile> Files, IReadOnlyList<string> Directories) ListWritten(string path);
+
+    /// <summary>
     /// The directory links and junctions anywhere under <paramref name="path"/>: exactly the
     /// directories a recursive <see cref="EnumerateFiles(string, bool)"/> does not walk.
     /// </summary>
@@ -475,6 +498,26 @@ public interface IFileSystem
     /// <exception cref="IOException">A directory under it could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read a directory under it.</exception>
     IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Every link in <paramref name="path"/>, to a file or a directory, and every directory that is no link, each whole and with whether it is a link,
+    /// told by the listing alone. None where the directory is gone; one this process may not list is raised, never passed over, for a file in it can still be opened by its name.
+    /// </summary>
+    /// <param name="path">The directory, whole.</param>
+    /// <exception cref="IOException">It could not be listed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list it.</exception>
+    IReadOnlyList<(string Entry, bool Link)> LinksAndDirectories(string path)
+        => [.. EnumerateNames(path).Select(name => Path.Combine(path, name)).Select(entry => (Entry: entry, Kind: KindOf(entry)))
+            .Where(entry => entry.Kind is PathKind.Link or PathKind.Directory).Select(entry => (entry.Entry, entry.Kind == PathKind.Link))];
+
+    /// <summary>
+    /// What a walk after repositories meets in <paramref name="path"/>, each whole and told by the listing alone: every entry named
+    /// <c>.git</c> - a file, a directory or a link - and every directory that is no link. None where it is gone, or this process may
+    /// not list it.
+    /// </summary>
+    /// <param name="path">The directory, whole.</param>
+    IReadOnlyList<string> GitEntriesAndDirectories(string path)
+        => [.. EnumerateNames(path).Select(name => Path.Combine(path, name)).Where(entry => GitFile.Names(entry) || KindOf(entry) == PathKind.Directory)];
 
     /// <summary>Enumerates immediate subdirectories of <paramref name="path"/>.</summary>
     IEnumerable<string> EnumerateDirectories(string path);

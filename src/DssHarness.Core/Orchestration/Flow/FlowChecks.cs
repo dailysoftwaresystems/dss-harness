@@ -235,6 +235,7 @@ public static class FlowChecks
                     + (Text((entry as JsonObject)?["failedUnits"], "said") is { } units ? $" - {units}" : string.Empty)
                     + ((firsts.GetValueOrDefault(at) ?? Text((entry as JsonObject)?["digest"]?["first"], "said")) is { } first ? $" - {first}" : string.Empty)
                     + (Text(entry, "beyond") is { } beyond ? $" - {beyond}" : string.Empty)
+                    + (Number(entry, "olderTests") is > 0 and var older ? $" - {ReportText.Counted(older, "test")} red without the item's changes too{(Text((check.Output as JsonObject)?["proof"], "record") is { } record ? $", each named in {record}" : string.Empty)}" : string.Empty)
                     + (reads && Text(entry, "read") is { } read ? $" - its items, whole: {Agents.Runtime.AgentTools.ReadResult} with id '{read}'" : string.Empty),
                     1)
                 .Concat(Each(entry, "tests").Select(test => $"{Named(ids, check)}: {Text(entry, "leg")} - {Text(test, "test")}: {Text(test, "said")}")));
@@ -261,6 +262,10 @@ public static class FlowChecks
     /// <summary>The truth <paramref name="output"/> holds under <paramref name="name"/>; null where it holds none.</summary>
     private static bool? Flag(JsonNode? output, string name)
         => output is JsonObject found && found[name] is JsonValue value && value.GetValueKind() is JsonValueKind.True or JsonValueKind.False ? value.GetValue<bool>() : null;
+
+    /// <summary>The whole number <paramref name="entry"/> holds under <paramref name="name"/>; null where it holds none.</summary>
+    private static int? Number(JsonNode? entry, string name)
+        => (entry as JsonObject)?[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
     /// <summary>The text <paramref name="entry"/> holds under <paramref name="name"/>; null where it holds none.</summary>
     private static string? Text(JsonNode? entry, string name)

@@ -1,10 +1,12 @@
-# The Python checkers and test runner the suite's real rows run, for the Test runners step of .github/workflows/test.yml, which
-# installs them on ubuntu-latest under Python 3.14: every package at one version, held to the checksum PyPI gives of its
-# wheel there. A version is changed with its checksum: https://pypi.org/pypi/<package>/<version>/json names both.
-ast_serialize==0.13.1 --hash=sha256:9f99786e0d62082a5b121b3437f3167562133711df22128de1e9886f57f0b226
+# The Python checkers and test runner the suite's real rows run, for the "Python's checkers" step of .github/workflows/test.yml, which
+# installs them on ubuntu-latest and windows-latest under Python 3.14: every package at one version, held to the checksum PyPI gives
+# of its wheel there - two of one that is compiled, Linux' and then Windows'. What pytest needs on Windows alone says so. A version is
+# changed with its checksums: https://pypi.org/pypi/<package>/<version>/json names them all.
+ast_serialize==0.13.1 --hash=sha256:9f99786e0d62082a5b121b3437f3167562133711df22128de1e9886f57f0b226 --hash=sha256:ddf7cbc9c8abf70102c4a088efe154bb86bfb825b0a10e556d2b15972cf99bd7
+colorama==0.4.6 ; sys_platform == "win32" --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
 iniconfig==2.3.0 --hash=sha256:f631c04d2c48c52b84d0d0549c99ff3859c98df65b3101406327ecc7d53fbf12
-librt==0.17.0 --hash=sha256:de7dd4d3ec15cf15299cd30839773f58d6dc109a057cb2c797bb11fba478721b
-mypy==2.5.0 --hash=sha256:605d38296399a280a6cd59a9adcaa5d07559895b165b097ba38a5aa2dc9ea1ca
+librt==0.17.0 --hash=sha256:de7dd4d3ec15cf15299cd30839773f58d6dc109a057cb2c797bb11fba478721b --hash=sha256:b88cc48007dae6f2efff4636cbf4cc59eca733aa39472d757f95c694a3a7bfcb
+mypy==2.5.0 --hash=sha256:605d38296399a280a6cd59a9adcaa5d07559895b165b097ba38a5aa2dc9ea1ca --hash=sha256:e4e8123e76ac3a6ff0ecf15d2194080a338a24f2edb1cb8d4eee8a89d4b68db9
 mypy_extensions==1.2.0 --hash=sha256:993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768
 packaging==26.0 --hash=sha256:b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529
 pathspec==1.1.1 --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189

@@ -82,6 +82,75 @@ public static class PlatformRegistry
     }
 
     /// <summary>
+    /// All a key of the registry holds, down to its last key below, of the machine's hive and the user's in both views: each value by its
+    /// place, its name and its text, in order. <see langword="null"/> where any of it cannot be read; nothing where there is no registry.
+    /// </summary>
+    /// <param name="key">The key below each hive.</param>
+    public static IReadOnlyList<(string Place, string Name, string Text)>? Below(string key)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+
+        var held = new List<(string Place, string Name, string Text)>();
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return held;
+        }
+
+        foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
+        {
+            foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
+            {
+                var keys = new Stack<string>([key]);
+
+                while (keys.TryPop(out var at))
+                {
+                    var (read, why) = RegistryKeys.Read(hive, view, at, Holding);
+
+                    if (why is not null)
+                    {
+                        return null;
+                    }
+
+                    if (read is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var (name, text) in read.Values)
+                    {
+                        held.Add(($"{hive}\\{view}\\{at}", name, text));
+                    }
+
+                    foreach (var below in read.Below)
+                    {
+                        keys.Push($"{at}\\{below}");
+                    }
+                }
+            }
+        }
+
+        held.Sort((one, other) => (one.Place, one.Name).CompareTo((other.Place, other.Name)));
+        return held;
+    }
+
+    /// <summary>What one key holds: the names of the keys below it, and each value's name and text.</summary>
+    private sealed record KeyHolds(IReadOnlyList<string> Below, IReadOnlyList<(string Name, string Text)> Values);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static KeyHolds Holding(RegistryKey opened)
+    {
+        var values = new List<(string Name, string Text)>();
+
+        foreach (var name in opened.GetValueNames())
+        {
+            values.Add((name, opened.GetValue(name) is { } value ? Text(value) : string.Empty));
+        }
+
+        return new(opened.GetSubKeyNames(), values);
+    }
+
+    /// <summary>
     /// The value <paramref name="name"/> of <paramref name="key"/> below <paramref name="hive"/> in <paramref name="view"/>,
     /// as text (<see cref="Text"/>) - null where it is not there - or why it cannot be read (<see cref="RegistryKeys"/>).
     /// </summary>

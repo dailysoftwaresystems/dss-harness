@@ -282,7 +282,7 @@ internal sealed class RecordMutex : IDisposable
         var end = Waits.ForAsync(
                 // The file every run decides by: its mutex the system will not open stops every run alike, said once.
                 token => MachineWideMutex.HoldAsync(name, $"'{path}'", left, opener, token, everyRunDecidesBy: true),
-                new WaitWatch($"another process's change of '{path}'", tell, Bound: null, clock),
+                new WaitWatch($"another process's change of '{path}'", tell, Bound: null, clock) { Held = true },
                 cancellationToken)
             .GetAwaiter()
             .GetResult();

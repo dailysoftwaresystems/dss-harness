@@ -139,12 +139,30 @@ public static partial class HelpTopics
         builder.AppendLine("under hosts.ssh. Before anything runs, hosts are measured, never assumed: their");
         builder.AppendLine("operating system, their processor, and whether each emulator the legs use works");
         builder.AppendLine("there. This machine is measured first, and other hosts only for the legs it cannot");
-        builder.AppendLine("take. A leg runs on the first host that can take it - its operating system, its");
+        builder.AppendLine("take or would keep waiting. The first host that can take a leg is - its operating system, its");
         builder.AppendLine("processor, and its emulator where it names one: this machine, then the WSL");
         builder.AppendLine("distributions, for a Linux leg only, then the ssh hosts, each in the order the");
         builder.AppendLine("configuration declares them - and is turned away there when that host lacks a");
         builder.AppendLine("program its command starts. A leg that sets \"wsl\" or \"ssh\" runs on that host and");
         builder.AppendLine("nowhere else.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg that names no host and builds or tests goes where it ends first. Where the first host that can take it would "
+            + "keep it waiting for a slot ('help admission'), the others that can take it are measured too, and each is weighed: the heavy "
+            + "legs that hold and wait for its slots, by what each is expected to take, and how long this leg took there before, a build "
+            + "from nothing apart from one over a build that is there. It leaves the first host only for one that ends it sooner, and "
+            + "its line says so with every host's estimate (placed in --json). They are estimates: a time from another host is said "
+            + "as a guess, and the leg's next run there corrects it; where nothing says how long it takes it stays; a wait for memory is not counted, "
+            + "since nothing says how long one lasts. --in-place and --local-copy keep it on this machine, and so does a sweep, which admits each arm by itself.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A command that uses what an earlier one left goes to the host that holds it, and to no other: test --no-build and clean to the "
+            + "newest build of the leg, --use-staged and sync --pull to the copy last made of its tree. Where that host does not answer or cannot take "
+            + "the leg, the leg is refused, naming it, why, and the command that builds or copies it elsewhere: an older build is never "
+            + "tested in its place. A clean is refused until that host takes the leg, and passes over one declared no more. A plain sync refreshes that host's copy where it can. This machine remembers it, for every "
+            + "command it runs, in small files beside its dispatch queue's records.");
         builder.AppendLine();
         builder.AppendLine("Where a leg works");
         builder.AppendLine();
@@ -184,11 +202,14 @@ public static partial class HelpTopics
         builder.AppendLine("build line's inputs, and what built them recorded, as a unit built from a");
         builder.AppendLine("precompiled header is through the object compiling it. Another object's record");
         builder.AppendLine("never excuses it: an older build, or a compiler cache, may have written that one.");
-        builder.AppendLine("gcc records none for an assembler's .s, which it does not preprocess: such a zero");
-        builder.AppendLine("is excused where nothing in the source can take another file in, by .include,");
-        builder.AppendLine(".incbin or a macro, for nothing records that one. Apple's clang records the");
-        builder.AppendLine("source, but not what those take in, which is not told: name it .S and use");
-        builder.AppendLine("#include, and either compiler records it.");
+        builder.AppendLine("No compiler records what an assembler's source, a .s or a .S, takes in by .include,");
+        builder.AppendLine(".incbin or a macro. Where one may, its assembler, gcc's or clang's, is asked which");
+        builder.AppendLine("files it reads; once one of them holds something else, the next build removes the");
+        builder.AppendLine("object, so that ninja makes it and all that is made of it again, and says so with the");
+        builder.AppendLine("line that has ninja see to it by itself:");
+        builder.AppendLine("  set_source_files_properties(a.s PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/a.inc)");
+        builder.AppendLine("The affected tests know those files too. The leg fails only where the assembler does");
+        builder.AppendLine("not say what it reads, or the build writes such a file after the object, each time.");
         builder.AppendLine("How each object is built is read as ninja reads it, across the files build.ninja");
         builder.AppendLine("includes - CMake keeps its rules in CMakeFiles/rules.ninja - with its escapes");
         builder.AppendLine("undone and its variables evaluated, so its command is the one cl was given.");
@@ -260,6 +281,24 @@ public static partial class HelpTopics
         builder.AppendLine("A host where DssHarness is at work is not updated, each one named by its process and");
         builder.AppendLine("command; one that only keeps the host awake between commands (holdAwakeSeconds) is");
         builder.AppendLine("ended first, whatever version left it, and waited for.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"A build of {ToolPackage.Id} that is not from nuget.org - one you packed, a beta, or one of another feed, told by its package "
+            + "holding no signature of nuget.org's - is copied to the host over the connection, checked there by its SHA-256, and "
+            + $"installed from that copy alone in '~/{string.Join('/', OwnBuildPlace.Directories)}/', a folder for each build and each machine that hands it over. The {ToolPackage.Id} installed on the "
+            + "host is neither read nor changed by that, and one newer than this build stops nothing. The host needs no network for it, and the "
+            + $".NET {ToolPackage.MinimumSdkMajor} SDK all the same. The {OwnBuildPlace.Kept} builds a machine handed over last stay there, and any a command of that machine still uses, or a run that may be taken up used last, or a process there runs from; the next one handed over takes that machine's others away. A build "
+            + "installed from no package, as one run from its build directory, is given to no host: pack it, and install it from the "
+            + "folder it was packed to (dotnet tool install --tool-path <directory> --source <folder>).");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"A build handed to a host keeps its records there in '{OwnBuildPlace.RecordsDirectory}/' of its own folder, whatever {UserState.Variable} names, and they go with the "
+            + "folder: the heavy legs let start and what they took, the set-ups held, what its launches write in git directories. So nothing it writes stops the "
+            + $"{ToolPackage.Id} installed there, which refuses a record it cannot read. The cost is that the two do not count each other's heavy legs: while both "
+            + "run on that host, together they can take more slots and more memory than its rule allows, so do not run legs with both at once where that matters. They still "
+            + "share the machine's settings file, the holds on the host's copies, by which one waits for the other's leg in the same copy, and the journal of held runs.");
         builder.AppendLine();
         AppendWrapped(
             builder,

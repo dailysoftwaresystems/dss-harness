@@ -13,6 +13,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 using DssHarness.Core.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -1877,6 +1878,170 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
                 },
                 condition);
     }
+
+    /// <summary>
+    /// What an answer of the machine that <paramref name="moves"/> moves stands on as it is now, for the build tool started in
+    /// <paramref name="folder"/>: the SDK it would be and what stands in that SDK's folder, the <c>dotnet</c> that starts it, the whole environment
+    /// it is given, whether it is held inside the isolation, and what <paramref name="moves"/> names. Never a time: two that are alike are answered
+    /// alike. <see langword="null"/> where any of it cannot be told, and the answer is then asked.
+    /// </summary>
+    /// <param name="folder">Where the build tool is started.</param>
+    /// <param name="moves">What moves the answer.</param>
+    /// <param name="cancellationToken">Stops the ask which SDK it is.</param>
+    internal async Task<string?> StandsOnAsync(string folder, CSharpMovedBy moves, CancellationToken cancellationToken)
+    {
+        if (_through is not { } through || (await through.SdkOf(folder, cancellationToken).ConfigureAwait(false)).Folder is not { } sdk || runner.Locate(Dotnet, folder).Path is not { } dotnet || !Path.IsPathFullyQualified(dotnet))
+        {
+            return null;
+        }
+
+        try
+        {
+            var held = GraphToolchain.Held(new ProcessRequest { FileName = Dotnet, WorkingDirectory = folder, Environment = _environment });
+            var stands = new StringBuilder().Append(sdk).Append('\0').Append(dotnet).Append('\0').Append(held.Isolation is null).Append('\n');
+
+            // The one a link of PATH's leads to too.
+            foreach (var root in new[] { dotnet, fileSystem.ResolveLinks(dotnet) }.Select(program => Path.GetDirectoryName(program)!).Distinct(StringComparer.Ordinal))
+            {
+                Listed(root);
+
+                // What starts an SDK, and the runtimes it may run on: an installed one is a name there, and moves none of the root's.
+                Listed(Path.Combine(root, "host", "fxr"));
+                Listed(Path.Combine(root, "shared", "Microsoft.NETCore.App"));
+            }
+
+            Listed(sdk);
+
+            foreach (var (name, value) in runner.Sees(held.Environment).OrderBy(variable => variable.Key, StringComparer.Ordinal))
+            {
+                Work.Step();
+
+                // The two the platform SDKs are looked for in place of the folders below.
+                if (moves == CSharpMovedBy.PlatformSdks && name.StartsWith("MSBUILD", EnvironmentVariables.ConfiguredComparison) && name.Contains("SDKREFERENCEDIRECTORY", EnvironmentVariables.ConfiguredComparison))
+                {
+                    return null;
+                }
+
+                stands.Append(name).Append('=').Append(value).Append('\0');
+            }
+
+            return moves switch
+            {
+                CSharpMovedBy.Culture => Cultured() ? FileContentHash.OfText(stands.ToString()) : null,
+                CSharpMovedBy.PlatformSdks => PlatformSdks() ? FileContentHash.OfText(stands.ToString()) : null,
+                _ => FileContentHash.OfText(stands.ToString()),
+            };
+
+            void Listed(string directory, int below = 0)
+            {
+                Work.Step();
+                stands.Append('\n').Append(directory).Append('\n');
+
+                if (!fileSystem.IsDirectoryOrUnlooked(directory))
+                {
+                    return;
+                }
+
+                var (files, directories) = fileSystem.ListWritten(directory);
+
+                foreach (var file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
+                {
+                    Work.Step();
+                    stands.Append(Path.GetFileName(file.Path)).Append('\0').Append(file.Length).Append('\0').Append(file.LastWriteTimeUtc.Ticks).Append('\n');
+                }
+
+                foreach (var directoryBelow in directories.Order(StringComparer.Ordinal))
+                {
+                    if (below > 0)
+                    {
+                        Listed(directoryBelow, below - 1);
+                    }
+                    else
+                    {
+                        stands.Append(directoryBelow).Append('\n');
+                    }
+                }
+            }
+
+            // What the system makes a new process's culture of, where no variable does.
+            bool Cultured()
+            {
+                if (OperatingSystem.IsMacOS())
+                {
+                    foreach (var preferences in new[] { "/Library/Preferences", "/Library/Managed Preferences", Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile), "Library", "Preferences") }
+                        .SelectMany(folder => new[] { folder, Path.Combine(folder, "ByHost") }).Where(fileSystem.IsDirectoryOrUnlooked)
+                        .SelectMany(folder => fileSystem.ListWritten(folder).Files.Select(file => file.Path)).Where(file => Path.GetFileName(file).StartsWith(".GlobalPreferences", StringComparison.Ordinal))
+                        .Order(StringComparer.Ordinal))
+                    {
+                        Work.Step();
+                        stands.Append(preferences).Append('\0').Append(FileContentHash.Of(fileSystem.ReadAllBytes(preferences))).Append('\n');
+                    }
+                }
+
+                return UserLanguage.All(key => Kept(key)) && Kept(@"Control Panel\Desktop", name => name.StartsWith("PreferredUILanguages", StringComparison.OrdinalIgnoreCase));
+            }
+
+            bool Kept(string key, Func<string, bool>? named = null)
+            {
+                if (RegistryBelow(key) is not { } values)
+                {
+                    return false;
+                }
+
+                foreach (var (place, name, text) in values.Where(value => named?.Invoke(value.Name) ?? true))
+                {
+                    Work.Step();
+                    stands.Append(place).Append('\0').Append(name).Append('\0').Append(text).Append('\n');
+                }
+
+                return true;
+            }
+
+            // Where MSBuild finds them: two folders of the machine and the user, and what the registry names, an SDK's own folder among it.
+            bool PlatformSdks()
+            {
+                const string Sdks = @"SOFTWARE\Microsoft\Microsoft SDKs";
+
+                if (!Kept(Sdks))
+                {
+                    return false;
+                }
+
+                foreach (var installed in RegistryBelow(Sdks)!.Select(value => value.Text).Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    Listed(installed);
+                }
+
+                // A link there leads where no listing of the folder tells.
+                foreach (var root in PlatformSdkRoots.Concat(RegistryBelow(Sdks)!.Select(value => value.Text).Where(Path.IsPathFullyQualified).Select(installed => Path.Combine(installed, "Platforms"))).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    if (fileSystem.IsDirectoryOrUnlooked(root) && fileSystem.EnumerateDirectoryLinks(root).Any())
+                    {
+                        return false;
+                    }
+
+                    Listed(root, below: 2);
+                }
+
+                return true;
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The keys Windows keeps the culture of a user's new process and the languages it speaks to them in, a policy's among them; none elsewhere, where the registry holds nothing.</summary>
+    private static readonly string[] UserLanguage =
+        [@"Control Panel\International", @"Control Panel\Desktop\MuiCached", @"Control Panel\Desktop\LanguageConfiguration", @"SOFTWARE\Policies\Microsoft\MUI\Settings", @"SOFTWARE\Policies\Microsoft\Control Panel\Desktop"];
+
+    /// <summary>Where MSBuild looks for platform SDKs beside what the registry names: a folder of the user's and one of the machine's.</summary>
+    internal IReadOnlyList<string> PlatformSdkRoots { get; init; } =
+        [.. new[] { System.Environment.SpecialFolder.LocalApplicationData, System.Environment.SpecialFolder.ProgramFilesX86 }.Select(System.Environment.GetFolderPath).Where(root => root.Length > 0).Select(root => Path.Combine(root, "Microsoft SDKs"))];
+
+    /// <summary>What the registry holds below a key (<see cref="PlatformRegistry.Below"/>).</summary>
+    internal Func<string, IReadOnlyList<(string Place, string Name, string Text)>?> RegistryBelow { get; init; } = PlatformRegistry.Below;
 
     /// <summary>
     /// The build tool's environment as it would be started now (<see cref="Variables(IReadOnlyDictionary{string, string?})"/>

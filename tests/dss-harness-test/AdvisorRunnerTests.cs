@@ -345,6 +345,26 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
+    /// An agent whose step was stopped before its first launch has a record and no tree: its question is advised over the copy of the main tree's HEAD, never lost for a directory that is not there. Red where the advice starts in
+    /// the tree the record names.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentWhoseTreeIsNotMade_IsAdvisedOverTheCopy()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        await kit.CreateReadingAgentAsync("reader");
+        Directory.Delete(kit.Worktree("reader"), recursive: true);
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+
+        var advice = await Runner(kit, agents).AdviseAsync(Call(kit), Token);
+
+        Assert.Equal("more", advice.Answer);
+        Assert.Equal(Path.Combine(kit.Layout.TempDirectory, "advisor"), Assert.Single(agents.Asked).Workspace.WorkingDirectory);
+    }
+
+    /// <summary>
     /// An asking at another commit, while the kept copy is read, is given a copy of its own, taken away as it ends: the copy a
     /// model reads never moves under it. One at the same commit reads the kept one beside it.
     /// </summary>

@@ -14,8 +14,9 @@ namespace DssHarness.Tests;
 public sealed class MirrorLockTests
 {
     /// <summary>
-    /// Shared holds stand together, told no wait, and stamp nothing; an exclusive hold makes a shared one wait, said as it
-    /// begins through the teller given and told through the seam, until it is let go; and the stamp is the last exclusive
+    /// Shared holds stand together, told no wait, and stamp nothing; an exclusive hold makes a shared one wait until it is let
+    /// go, told through the seam, and through the teller given only once it has lasted: a wait of a moment is no line of a
+    /// run's console. Red where the wait is said as it begins. The stamp is the last exclusive
     /// holder's, read by the next holder. The file is the place's in the directory of locks, never in the place.
     /// </summary>
     [Fact]
@@ -46,13 +47,19 @@ public sealed class MirrorLockTests
 
         var writing = await MirrorLock.TakeAsync(native, locks, place, shared: false, told => said.Add(told.Line()), () => waits++, token);
         var stamp = writing.Restamp(writes: true);
-        var next = MirrorLock.TakeAsync(native, locks, place, shared: true, told => said.Add(told.Line()), () => waits++, token);
+        var clock = new TimerClock();
+        var next = MirrorLock.TakeTimedAsync(native, locks, place, shared: true, told => said.Add(told.Line()), () => waits++, clock, token);
 
-        // The blocking take is reached, its wait said and told first: one that did not wait would end instead.
+        // The blocking take is reached, its wait told through the seam first: one that did not wait would end instead.
         Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, next));
         Assert.False(next.IsCompleted);
         Assert.Equal(1, waits);
-        Assert.Equal([$"waits for another git of the tool's to let go of the mirror at '{place}'"], said);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, token);
+        Assert.Empty(said);
+
+        clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, token);
+        Assert.Equal([$"has waited 5m00s for another git of the tool's to let go of the mirror at '{place}'"], said);
 
         writing.Dispose();
         using var after = await next;

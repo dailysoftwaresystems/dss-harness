@@ -62,6 +62,12 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         /// <summary>What the run's agent does while it works, after its first message and before it answers - a call of its graph tool, recorded as the runtime records one; nothing unless a test says.</summary>
         public Func<AgentStepRequest, Task>? Works { get; set; }
 
+        /// <summary>Whether the run's agent asks its graph tool for page 1 of its context pack while it works, after <see cref="Works"/>: kept in <see cref="Pulled"/>.</summary>
+        public bool PullsPack { get; set; }
+
+        /// <summary>What each request's agent was given as page 1 of its pack, where <see cref="PullsPack"/> says it asks.</summary>
+        public Dictionary<AgentStepRequest, GraphToolAnswer> Pulled { get; } = new(ReferenceEqualityComparer.Instance);
+
         /// <summary>
         /// The file system the run keeps the step's stream on, as the runner keeps one (<see cref="StoredStream"/>): opened,
         /// and its start kept, after the continuation the run's first launch sends is read - as the runner reads it before
@@ -100,6 +106,11 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             if (Works is { } works)
             {
                 await works(step);
+            }
+
+            if (PullsPack && step.Graph is { Tool: { } tool, Operations: { } operations } && operations.Contains(GraphOp.Pack))
+            {
+                Pulled[step] = await tool.RunAsync(new JsonObject { ["op"] = "pack", ["page"] = 1 }, operations, cancellationToken);
             }
 
             if (Begins && events is not null && !Says.OfType<SessionStarted>().Any())
@@ -276,6 +287,12 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         /// <summary>Whether the run reached no leg's line.</summary>
         public bool NoLine { get; set; }
 
+        /// <summary>How a run again of the red tests a request names comes out, by the run's number, from 1.</summary>
+        public Func<int, DssHarness.Core.Testing.Affected.LegAgainTest[]>? Again { get; set; }
+
+        /// <summary>The tests the leg's line names red.</summary>
+        public string[] Red { get; set; } = [];
+
         /// <summary>The refusal the run throws, where a test sets one.</summary>
         public HarnessException? Refusal { get; set; }
 
@@ -311,6 +328,8 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
                                 Duration = TimeSpan.Zero,
                                 Detail = Detail,
                                 LogTail = ["last line of the run"],
+                                Again = request.Again is null ? null : Again?.Invoke(Asked.Count),
+                                Red = Red.Length == 0 ? null : new([.. Red.Select(test => new DssHarness.Core.Testing.LegRedTest(test))]),
                                 Asked = passed && request.Tests is DssHarness.Core.Testing.Affected.NamedTestsAsk named
                                     ? [.. named.Tests.Select(test => new DssHarness.Core.Testing.Affected.LegAgainTest(test, null, DssHarness.Core.Testing.Affected.AgainOutcomes.Passed))]
                                     : null,
@@ -1176,7 +1195,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     /// <summary>
     /// A triage's answer that asks a person is judged by the registries' door as it is given, so its agent puts right what could
     /// not be filed before anybody is asked: told what is wrong, in the words of its own answer; an answer that may be filed, and
-    /// one that asks nobody, is told nothing. Red where the refusal first comes at the run's end.
+    /// one that asks nobody, is told nothing. So is it told what the run refuses of its answer, once that reads whole. Red where the refusal first comes at the run's end.
     /// </summary>
     [Fact]
     public async Task ATriagesAnswer_IsJudgedByTheRegistriesDoor_BeforeAPersonIsAsked()
@@ -1190,10 +1209,15 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var run = Run(kit, agent: "reader") with
         {
             MayFile = answer => answer["asks"]?.GetValue<string>() is { } solution ? [(answer["of"]?.GetValue<string>(), new FlowIssueToFile("triage", "Parser drops last line", "It is lost", solution, "P2", ["src/a.cs"]))] : [],
+            AnswerRefused = (answer, _) => Task.FromResult<IReadOnlyList<string>>(answer["refused"] is null ? [] : ["its answer says no course"]),
         };
 
-        _ = await Runner(kit, agents, issues: issues).RunAsync(run, Token);
+        Func<JsonNode, string, bool> judgedAfter = (_, _) => true;
+        _ = await Runner(kit, agents, issues: issues).RunAsync(run with { AnswerJudgedAfter = judgedAfter }, Token);
         var judge = Assert.Single(agents.Asked).Output!.Corrections!;
+
+        // Which of its members a check judges is told to whoever judges the answer before it.
+        Assert.Same(judgedAfter, agents.Asked[0].Output!.JudgedAfter);
 
         Assert.Empty(await judge(new(new JsonObject())));
         Assert.Empty(await judge(new(new JsonObject { ["asks"] = "Read the rest of the buffer" })));
@@ -1201,6 +1225,8 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var told = Assert.Single(await judge(new(new JsonObject { ["asks"] = "Close D-NOT-THERE first" })));
         Assert.StartsWith("the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: ", told, StringComparison.Ordinal);
         Assert.Contains("D-NOT-THERE", told, StringComparison.Ordinal);
+        Assert.Equal(["its answer says no course"], await judge(new(new JsonObject { ["refused"] = true })));
+        Assert.Empty(await judge(new(new JsonObject { ["refused"] = true }) { Unread = new HashSet<string> { "of" } }));
         Assert.StartsWith("$.output.issue-2: the issue could not be filed", Assert.Single(await judge(new(new JsonObject { ["asks"] = "Close D-NOT-THERE first", ["of"] = "issue-2" }))), StringComparison.Ordinal);
     }
 
@@ -3380,6 +3406,51 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// Whatever is raised before a launch of an attempt that goes on with an answer, the answer is kept, each said as it is without one:
+    /// a path that cannot be told, a file's failure, a defect of this tool's with its record, a wait of the runtime's own that ran out. A stop
+    /// someone gave is no failure, and passes as it came. Red
+    /// where only this tool's own refusals keep it, and the conversation is paid for again after a disk's failure.
+    /// </summary>
+    /// <param name="how">What is raised.</param>
+    /// <param name="exit">What the step ends with; null where it is raised on.</param>
+    [Theory]
+    [InlineData("untold", HarnessExit.Refused)]
+    [InlineData("file", HarnessExit.FileFailed)]
+    [InlineData("defect", HarnessExit.InternalError)]
+    [InlineData("timeout", HarnessExit.FileFailed)]
+    [InlineData("stop", null)]
+    public async Task WhateverIsRaisedBeforeALaunch_KeepsTheAnswerTheAttemptGoesOnWith(string how, int? exit)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        Exception raised = how switch
+        {
+            "untold" => new DssHarness.Core.FileSystem.UntoldPathException("a/b", "a", "could not be read"),
+            "file" => new IOException("the disk did not answer"),
+            "defect" => new InvalidOperationException("a fault of the tool's"),
+            "timeout" => new OperationCanceledException("a wait ran out"),
+            _ => new OperationCanceledException(new CancellationToken(canceled: true)),
+        };
+        var loader = Substitute.For<DssHarness.Core.Repository.IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<DssHarness.Core.Repository.HarnessContext>(raised));
+        var run = Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)]);
+
+        if (exit is null)
+        {
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Runner(kit, agents, loader: loader).RunAsync(run, Token));
+        }
+        else
+        {
+            var ended = await Runner(kit, agents, loader: loader).RunAsync(run, Token);
+
+            Assert.Equal((false, exit, true), (ended.Passed, ended.Exit, ended.KeepsItsAnswer));
+        }
+
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
     /// The paid answer of a launch stands where the agent's record cannot be read once it was given, and what comes of it is
     /// said: the next answer in the attempt brings the tree again. Red where the record's refusal takes the answer's place.
     /// </summary>
@@ -4772,6 +4843,32 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A step whose git another process's launch keeps from running began nothing, so it waits for that launch, and where it goes on with an answer
+    /// the attempt after that wait has it: the conversation is paid for. Red where the wait begins it anew.
+    /// </summary>
+    /// <param name="answered">Whether the attempt goes on with an answer.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepThatWaitsForAnothersLaunch_KeepsTheAnswerItGoesOnWith(bool answered)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var hold = new DssHarness.Core.Git.LaunchHold("run r2 (pid 7)", () => true, _ => null);
+        var loader = Substitute.For<DssHarness.Core.Repository.IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Repository.HarnessContext>(new HarnessException(HarnessExit.Refused, "git was not run") { GitHeldBy = hold }));
+        FlowAnswerGiven[] answers = answered ? [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)] : [];
+
+        var held = await Runner(kit, agents, loader: loader).RunAsync(Run(kit, agent: "reader", answers: answers), Token);
+
+        Assert.Same(hold, held.HeldBy);
+        Assert.Equal((false, true, answered), (held.Passed, held.NothingBegan, held.KeepsItsAnswer));
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
     /// An attempt that took over the answer of the one before it asks for exactly what that one would have: the same stored
     /// conversation by its id, the same message, no prompt of the step again, and - answered <c>compact</c> - the same record
     /// of the whole conversation: nothing the model was paid for is asked again. Red where it begins as a new attempt does.
@@ -5838,6 +5935,30 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// What keeps a reason step's agent from beginning is told the run while it lasts: its codebase graph taken up to the tree, then
+    /// what its launch waits for at its client's gate, each over as it is said to be. Red where a step stands with nothing said.
+    /// </summary>
+    [Fact]
+    public async Task WhatKeepsAnAgentFromBeginning_IsToldTheRun_WhileItLasts()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit);
+        var agents = new Agents();
+        agents.Answer = asked =>
+        {
+            asked.WaitsFor!("a place");
+            asked.WaitsFor(null);
+            return new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+        };
+        var events = new CountingEvents();
+
+        _ = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed()) with { Events = events }, Token);
+
+        Assert.Equal([[FlowWaits.CodebaseGraph], [], [FlowWaits.Launch("a place")], []], events.Holds);
+    }
+
+    /// <summary>
     /// A defect met as the step's graph's records are written ends the step as the defect does, its record kept, whatever its
     /// agent's run came to - what the run said first, and what its stop left carried on. Red where a defect is said beside an
     /// ending as a place is, or hides it (ReasonStepRunner.MetAfter).
@@ -6648,12 +6769,13 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
-    /// An attempt's launch is held to what is left of the run's dollars before its reserve where that is less than its
-    /// agent's own bound, and a launch that bound ended reaches the run's reserve - the run pauses for its budget - never
-    /// the step's own budget; where its own bound is the less, it ends at the step's own budget, which asks.
+    /// An attempt's launch is bounded in dollars by its agent's own definition alone, whatever its run may still spend: in a
+    /// run that budgets dollars it is told so, and starts on no model without its prices. Red where the run's budget bounds it.
     /// </summary>
-    [Fact]
-    public async Task ALaunchHeldToTheRunsShare_EndsAtTheRunsReserve_NotAtItsOwnBudget()
+    [Theory]
+    [InlineData("budget:\n  usd: 1\n", true)]
+    [InlineData("", false)]
+    public async Task ALaunch_IsBoundedByItsAgentsOwnBudgetAlone_WhateverItsRunBudgets(string budget, bool dollars)
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
@@ -6661,15 +6783,14 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         await kit.CreateReadingAgentAsync("reader");
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "planner.md"), "---\nname: planner\ndescription: plans\nmaxBudgetUsd: 2\n---\nYou plan.\n");
         var step = new WorkflowStep { Name = "think", Type = "reason", Agent = "planner", Prompt = "prompts/plan.md", Outputs = "schemas/plan.schema.json" };
-        var runner = Runner(kit, agents);
-        agents.Answer = _ => new AgentRunResult(AgentRunStatus.BudgetSpent, Error: "spent 0.75 USD");
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.BudgetSpent, Error: "spent 2 USD");
+        var run = Run(kit, agent: "reader");
+        var place = run.Place! with { Definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", $"name: flow\n{budget}steps:\n  - name: think\n    type: reason\n    prompt: prompts/plan.md\n    outputs: schemas/plan.schema.json\n") };
 
-        var share = await runner.RunAsync(Run(kit, agent: "reader") with { Step = step, BudgetLeftUsd = 0.75 }, Token);
-        var own = await runner.RunAsync(Run(kit, agent: "reader") with { Step = step, BudgetLeftUsd = 30.0 }, Token);
+        var ended = await Runner(kit, agents).RunAsync(run with { Step = step, Place = place }, Token);
 
-        Assert.Equal([0.75m, 2m], agents.Asked.Select(asked => asked.Limits.MaxBudgetUsd));
-        Assert.Equal(("'think' spent what was left of the run's budget before its reserve (spent 0.75 USD)", "budget", null), (share.Pauses, share.PauseCause, share.Limit));
-        Assert.Equal((null, "budget"), (own.Pauses, own.Limit));
+        Assert.Equal([(2m, dollars)], agents.Asked.Select(asked => (asked.Limits.MaxBudgetUsd!.Value, asked.Limits.RunsDollars)));
+        Assert.Equal((null, "budget"), (ended.Pauses, ended.Limit));
     }
 
     /// <summary>
@@ -6840,7 +6961,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         public void Used(FlowTurnSpend turn) { }
 
-        public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) { }
+        /// <summary>What the step waited for, each time it said so; empty where it waited for nothing any more.</summary>
+        public List<IReadOnlyList<string>> Holds { get; } = [];
+
+        public void Held(IReadOnlyList<string> on, IReadOnlyList<DssHarness.Core.Execution.QueueAhead> ahead) => Holds.Add(on);
 
         public void HandoffTaken() => Taken++;
 
@@ -6931,11 +7055,13 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit) with { Worktree = new DssHarness.Core.Codebase.CodebaseGraphWorktree(agent, kit.Worktree(agent)) }, Token);
 
+        agents.PullsPack = true;
+
         var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
             .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{item}.think", agent: agent, made: false, prompt: "Go on."), Token);
 
         Assert.True(result.Passed, result.Error);
-        return await PulledPackAsync(agents.Asked[^1]);
+        return PulledPack(agents, agents.Asked[^1]);
     }
 
     /// <summary>The lines under <c>changed:</c> in <paramref name="pack"/>; none where it lists no change.</summary>
@@ -6948,12 +7074,12 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
-    /// Page 1 of the context pack the step's graph tool serves - what a step with the tool, pushed none, asks for.
+    /// Page 1 of the context pack the step's graph tool gave its agent as it worked (<see cref="Agents.PullsPack"/>) - what a
+    /// step with the tool, pushed none, asks for.
     /// </summary>
-    private static async Task<string> PulledPackAsync(AgentStepRequest asked)
+    private static string PulledPack(Agents agents, AgentStepRequest asked)
     {
-        var support = asked.Graph!;
-        var answer = await support.Tool!.RunAsync(new JsonObject { ["op"] = "pack", ["page"] = 1 }, support.Operations!, Token);
+        var answer = agents.Pulled[asked];
 
         Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
         return answer.Text;
@@ -6980,7 +7106,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             held = Directory.EnumerateFiles(kit.Layout.GraphSyncsDirectory).Count();
             var written = Path.Combine(kit.Main, "src", "Added.cs");
             File.WriteAllText(written, "public class Added\n{\n}\n");
-            unsynced = await step.Graph!.AfterWriteAsync!(AgentGraphWrite.Of("create_file", written), Token);
+            var behind = step.Graph!.Behind!;
+            behind.Wrote(AgentGraphWrite.Of("create_file", written));
+            await behind.UpToDateAsync(Token);
+            unsynced = behind.TakeSaid().SingleOrDefault();
         };
 
         var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(Graphing(kit, Graphed(), prompt: "Plan the work on the Planner."), Token);
@@ -6995,8 +7124,8 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     /// its graphPromptTokens unsaid - is pushed no repository map and no context pack, its first message its task alone,
     /// and is given the one tool <c>graph</c> under <c>read</c>, with the operations its agent's capabilities give, the
     /// narrowing of its reads, and <c>map</c> and <c>pack</c> from page 1 - a map and a pack of one page each here, which a
-    /// first message no longer holds. Its agent asks both: the map's page 1 is the run's kept map, the pack's the pack made
-    /// at its start; the launch's line says why it was given no pack, and its figures count nothing pushed and the two
+    /// first message no longer holds. Its agent asks both: the map's page 1 is the run's map, made and kept as it is asked, the pack's
+    /// the pack made so; the launch's line says why it was given no pack, and its figures count nothing pushed and the two
     /// pages pulled, apart. Red with the map or the pack pushed, or either operation offered only past page 1.
     /// </summary>
     [Fact]
@@ -7011,6 +7140,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         agents.Works = async step =>
         {
             var support = step.Graph!;
+            Assert.False(File.Exists(kit.Layout.GraphMapFile), "the map was made before a page of it was asked for");
             map = await support.Tool!.RunAsync(new JsonObject { ["op"] = "map", ["page"] = 1 }, support.Operations!, Token);
             pack = await support.Tool.RunAsync(new JsonObject { ["op"] = "pack", ["page"] = 1 }, support.Operations!, Token);
             support.Recorded!(GraphCallLine.Of("map", map));
@@ -7033,7 +7163,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.NotNull(support);
         Assert.NotNull(support.Tool);
         Assert.True(support.Narrow);
-        Assert.Equal([GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites, GraphOp.Edit, GraphOp.WholeFile, GraphOp.Pack, GraphOp.Map], support.Operations!.Order());
+        Assert.Equal([GraphOp.Uses, GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites, GraphOp.Edit, GraphOp.WholeFile, GraphOp.Pack, GraphOp.Map], support.Operations!.Order());
 
         // The map and the pack are one page each, so each is offered from page 1, never for pages past a pushed one.
         var kept = File.ReadAllText(kit.Layout.GraphMapFile);
@@ -7116,6 +7246,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit, (Path.Combine("src", "Hub.cs"), CodebaseGraphToolTests.HubFile(65)));
 
         // The task names the hub, so its pack - seeded from what the run handed the prompt - holds the hub's methods.
@@ -7133,10 +7264,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Equal(1, first.Split("<codebase>").Length - 1);
         Assert.Equal(asked.Codebase, AgentPromptParts.PartOf(first, AgentPromptParts.CodebaseTag));
         Assert.Null(AgentPromptParts.PartOf(first, AgentPromptParts.MapTag));
-        Assert.Equal(asked.Codebase, await PulledPackAsync(asked));
+        Assert.Equal(asked.Codebase, PulledPack(agents, asked));
 
         var support = asked.Graph!;
-        Assert.Equal([GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites, GraphOp.Edit, GraphOp.WholeFile, GraphOp.Pack, GraphOp.Map], support.Operations!.Order());
+        Assert.Equal([GraphOp.Uses, GraphOp.Find, GraphOp.Node, GraphOp.Related, GraphOp.Outline, GraphOp.Around, GraphOp.Impact, GraphOp.Body, GraphOp.Sites, GraphOp.Edit, GraphOp.WholeFile, GraphOp.Pack, GraphOp.Map], support.Operations!.Order());
 
         var promptLine = Assert.IsType<GraphPromptLine>(Assert.Single(LinesOf(kit, "think")));
         Assert.Null(promptLine.Why);
@@ -7289,6 +7420,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit);
         var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
 
@@ -7308,7 +7440,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         // Its pack - pulled through its tool, for a step with the tool is pushed none - is of its own tree's view.
         var asked = agents.Asked.Single();
         Assert.Equal(start, await kit.Harness.GitClient.ResolveCommitAsync(asked.Workspace.WorkingDirectory, "HEAD", Token));
-        var pack = await PulledPackAsync(asked);
+        var pack = PulledPack(agents, asked);
         Assert.Contains("src/Planner.cs", pack, StringComparison.Ordinal);
         Assert.DoesNotContain("Scheduler", pack, StringComparison.Ordinal);
     }
@@ -7374,6 +7506,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit, (Path.Combine("docs", "ledger.md"), "# Ledger\n\nWhat was spent.\n"));
         const string Template = "Before anything, read how the Planner plans; then do this: {task}";
         var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["task"] = JsonValue.Create("add a line to `docs/ledger.md`") };
@@ -7387,7 +7520,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.True(result.Passed, result.Error);
         var asked = agents.Asked.Single();
-        var pack = await PulledPackAsync(asked);
+        var pack = PulledPack(agents, asked);
         Assert.Contains("Before anything, read how the Planner plans", asked.Prompt, StringComparison.Ordinal);
         Assert.Contains("docs/ledger.md", pack, StringComparison.Ordinal);
         Assert.DoesNotContain("Planner", pack, StringComparison.Ordinal);
@@ -7404,6 +7537,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit, (Path.Combine("src", "Keys.cs"), "namespace Demo;\n\npublic static class Keys\n{\n    public static string TokenOf(string key) => key;\n}\n"));
 
         var classes = JsonNode.Parse(
@@ -7422,7 +7556,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.True(result.Passed, result.Error);
 
-        var pack = await PulledPackAsync(agents.Asked.Single());
+        var pack = PulledPack(agents, agents.Asked.Single());
 
         Assert.Contains("member public int Plan() | src/Planner.cs", pack, StringComparison.Ordinal);
         Assert.Contains("member public static string TokenOf(string key) | src/Keys.cs", pack, StringComparison.Ordinal);
@@ -7509,6 +7643,91 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Equal("no leg 'linux' is declared: the run's legs are windows", noLeg.Reason);
         Assert.Single(tests.Asked);
         Assert.False(Directory.Exists(AgentMeasureSupport.RecordsOf(step, "toolu_2")));
+    }
+
+    /// <summary>
+    /// An older issue an agent reports is asked of no model before the engine has run the red tests its evidence cites on the run's base
+    /// commit, twice, the second time on the build that is there: none red there, and the triage ends unproven by an answer its own schema takes,
+    /// no agent asked; else its agent is asked, told how each came out; a further attempt runs nothing again. One that cites no red test is asked at once. Red where the agent is asked first.
+    /// </summary>
+    [Theory]
+    [InlineData("passed", "passed", true)]
+    [InlineData("absent", "absent", true)]
+    [InlineData("red", "red", false)]
+    [InlineData("passed", "red", false)]
+    [InlineData("unreported", "unreported", false)]
+    public async Task AnIssueThatCitesARedTest_IsAskedOfNoModel_WhereTheBaseCommitDoesNotShowItRed(string first, string again, bool fallsAway)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        WithLegs(kit);
+        await kit.CreateReadingAgentAsync("reader");
+        var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var issue = new FlowPreExistingReport("The shape is lost", "It is not kept.", "src/Shape.cs", "call 3: measure", Blocks: false, "more") { Cited = [new FlowCitedRed("windows", new DssHarness.Core.Testing.LegRedTest("TheShape"))] };
+        var run = Run(kit, agent: "reader");
+        run = run with { Step = run.Step with { Commit = start }, Place = run.Place! with { StartCommit = start }, Issue = issue };
+        var tests = new MeasuredTests
+        {
+            Verdict = first == "red" || again == "red" ? DssHarness.Core.Execution.LegVerdict.Failed : DssHarness.Core.Execution.LegVerdict.Passed,
+            Again = which => [new("TheShape", null, which % 2 == 1 ? first : again)],
+        };
+
+        var result = await Runner(kit, agents, tests: tests).RunAsync(run, Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal([false, true], tests.Asked.Select(asked => asked.SkipBuild));
+        Assert.All(tests.Asked, asked => Assert.Equal((kit.Worktree("reader"), "TheShape"), (asked.Directory, Assert.Single(asked.Again!("windows")!.Tests).Name)));
+
+        if (fallsAway)
+        {
+            Assert.Empty(agents.Asked);
+            Assert.Equal("unproven", result.Output!["course"]!.GetValue<string>());
+            Assert.Empty(DssHarness.Core.Schemas.JsonSchemaSubset.Problems(JsonNode.Parse(WorkflowTemplates.TextOf("schemas/pre-existing.schema.json")!)!, result.Output));
+        }
+        else
+        {
+            Assert.Contains("'TheShape' on leg 'windows': " + (first == again ? $"{first} both times." : $"{first}, then {again}."), Assert.Single(agents.Asked).Prompt, StringComparison.Ordinal);
+        }
+
+        _ = await Runner(kit, agents, tests: tests).RunAsync(run with { Attempt = 2 }, Token);
+        Assert.Equal(2, tests.Asked.Count);
+
+        var before = agents.Asked.Count;
+        _ = await Runner(kit, agents, tests: tests).RunAsync(run with { Instance = "other", Issue = issue with { Cited = null } }, Token);
+        Assert.Equal((2, before + 1), (tests.Asked.Count, agents.Asked.Count));
+    }
+
+    /// <summary>
+    /// The red tests of an issue are read of the ledger of each measurement its evidence cites, each once, never of its words: a call of
+    /// another tool, a measurement that left no ledger and a citation of no call name none. Red where a report must name its tests itself.
+    /// </summary>
+    [Fact]
+    public async Task TheRedTestsOfAnIssue_AreReadOfTheMeasurementsItCites()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        WithLegs(kit);
+        var tests = new MeasuredTests { Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Red = ["TheShape", "TheEdge"] };
+        Assert.True((await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token)).Passed);
+        var step = kit.Layout.InstanceDirectory("think", "a9");
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", ["TheShape"], "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+
+        AgentCitedCall? Call(int number) => number switch
+        {
+            1 or 2 => new(number, "toolu_1", Path.GetFileName(step), AgentMeasureSupport.ToolName, "{}", "failed"),
+            3 => new(3, "toolu_3", Path.GetFileName(step), AgentMeasureSupport.ToolName, "{}", "failed"),
+            4 => new(4, "toolu_1", Path.GetFileName(step), "view_file", "{}", "3 lines"),
+            _ => null,
+        };
+
+        IReadOnlyList<(string, string)> Cited(string evidence)
+            => [.. ReportedReds.CitedIn(kit.Harness.FileSystem, JsonNode.Parse(evidence), Call, Path.GetDirectoryName(step)!).Select(red => (red.Leg, red.Test.Name))];
+
+        Assert.Equal([("windows", "TheShape"), ("windows", "TheEdge")], Cited("""[{"call":1},{"call":2},"TheOther is red"]"""));
+        Assert.Empty(Cited("""[{"call":3},{"call":4},{"call":9},"TheShape is red"]"""));
+
+        var told = Assert.Single(FlowPreExistingReport.In(JsonNode.Parse("""{"preExisting":[{"title":"The shape","evidence":[{"call":1}],"reaches":"rare"}]}"""), evidence => ReportedReds.CitedIn(kit.Harness.FileSystem, evidence, Call, Path.GetDirectoryName(step)!)));
+        Assert.Equal((2, false), (told.Cited!.Count, told.IsSmall));
     }
 
     /// <summary>
@@ -7764,6 +7983,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit);
         var worktree = await kit.CreateAgentAsync("a1");
 
@@ -7776,7 +7996,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.True(result.Passed, result.Error);
 
-        var pack = await PulledPackAsync(agents.Asked.Single());
+        var pack = PulledPack(agents, agents.Asked.Single());
 
         Assert.Equal("a1", result.Graph!["view"]!.GetValue<string>());
         Assert.True(pack.Contains("1 file(s) differing from its base", StringComparison.Ordinal), $"the pack does not lead with the worktree's change:\n{pack}");
@@ -7869,6 +8089,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
         var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
         var items = new ItemSteps(kit);
@@ -7884,7 +8105,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(run with { Place = run.Place! with { StartCommit = start, StartTree = DssHarness.Core.Repository.TreeDirectories.Of(start, []) } }, Token);
 
             Assert.True(result.Passed, result.Error);
-            return ChangedIn(await PulledPackAsync(agents.Asked[^1]));
+            return ChangedIn(PulledPack(agents, agents.Asked[^1]));
         }
 
         Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.One}.review", "r1")), StringComparison.Ordinal);
@@ -7904,6 +8125,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         const string Ready = "    public int Ready() => 1;\n";
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         var shop = PricerSource.Replace("Pricer", "Shop", StringComparison.Ordinal).Replace("Price", "Open", StringComparison.Ordinal);
         await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource), (Path.Combine("src", "Shop.cs"), shop));
         var items = new ItemSteps(kit);
@@ -7946,7 +8168,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
                 "member public int Ready() | src/Planner.cs:9-9 | added",
                 "member public int Open() | src/Shop.cs:5-8 | changed",
             ],
-            Told(ChangedIn(await PulledPackAsync(agents.Asked[^1]))));
+            Told(ChangedIn(PulledPack(agents, agents.Asked[^1]))));
     }
 
     /// <summary>
@@ -7989,7 +8211,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
     /// <summary>
     /// A reason step whose graph is map is given the run's repository map - made once, from the base as it stands when the
-    /// first graphed reason step is given its prompt, kept in <c>graph/map.md</c> with what it was made from in
+    /// first step of its ground is pushed it, kept in <c>graph/map.md</c> with what it was made from in
     /// <c>graph/map.json</c> - as the <c>&lt;repository-map&gt;</c> part ahead of its pack. The base moves - a fold lands
     /// - and the map does not: a step after it, the run resumed, is given the same bytes, so a client that caches a
     /// prefix reads the map from the cache.
@@ -8066,11 +8288,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         // Every page of the map is kept, page 1 in map.md naming how many there are.
         var kept = File.ReadAllText(kit.Layout.GraphMapFile);
-        var files = Directory.EnumerateFiles(kit.Layout.GraphDirectory, "map*.md").ToList();
-        var pages = files.Count;
+        var pages = DssHarness.Core.Codebase.CodebaseRepositoryMap.PagesOf(kept);
+        var next = kit.Harness.OrchestrationStore.MapPage(kit.Layout, reads: null, pages, 2).Text;
 
         Assert.True(pages > 1, kept);
-        Assert.Equal(Enumerable.Range(1, pages).Select(page => kit.Layout.GraphMapPageFileOf(reads: null, page)).Order(StringComparer.Ordinal), files.Order(StringComparer.Ordinal));
         Assert.EndsWith($"\nmap page 1 of {pages} · the rest is on the pages after it, which a step whose graph is tools asks the graph for", kept, StringComparison.Ordinal);
         Assert.Equal([kept, kept, null], agents.Asked.Select(asked => asked.Map));
         Assert.Equal([false, false, true], agents.Asked.Select(asked => asked.Graph?.Operations?.Contains(GraphOp.Map) ?? false));
@@ -8080,7 +8301,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var answer = await later.Tool.RunAsync(new JsonObject { ["op"] = "map", ["page"] = 2 }, later.Operations!, Token);
 
         Assert.Equal((GraphToolOutcome.Answered, kept), (one.Outcome, one.Text));
-        Assert.Equal((GraphToolOutcome.Answered, File.ReadAllText(kit.Layout.GraphMapPageFileOf(reads: null, 2))), (answer.Outcome, answer.Text));
+        Assert.Equal((GraphToolOutcome.Answered, next), (answer.Outcome, answer.Text));
         Assert.StartsWith("repository map page 2\n", answer.Text, StringComparison.Ordinal);
     }
 
@@ -8110,19 +8331,16 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Contains("class Planner | src/Planner.cs", agents.Asked[1].Map, StringComparison.Ordinal);
 
         // Each kept on its own, every page of it: the run's for the steps no rule narrows, the narrowed steps' named by
-        // their rules - a first page's file named with no page, each page after it beside it - and no page of the
+        // their rules - the pages after the first in one file beside it - and no page of the
         // narrowed one lists the file its steps may not read.
-        var files = Directory.EnumerateFiles(kit.Layout.GraphDirectory, "map*.md").Select(Path.GetFileName).OfType<string>().ToList();
-        var firsts = files.Where(name => name.Count(character => character == '.') == 1).Order(StringComparer.Ordinal).ToList();
+        var firsts = Directory.EnumerateFiles(kit.Layout.GraphDirectory, "map*.md").Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal).ToList();
         Assert.Equal(2, firsts.Count);
         Assert.Equal("map.md", firsts[^1]);
 
-        var narrowedName = Path.GetFileNameWithoutExtension(firsts[0]);
-        var narrowedPages = files.Where(name => name == firsts[0] || name.StartsWith(narrowedName + ".", StringComparison.Ordinal)).Select(name => File.ReadAllText(Path.Combine(kit.Layout.GraphDirectory, name))).ToList();
-        Assert.Equal(agents.Asked[1].Map, File.ReadAllText(Path.Combine(kit.Layout.GraphDirectory, firsts[0])));
-        Assert.Equal(DssHarness.Core.Codebase.CodebaseRepositoryMap.PagesOf(agents.Asked[1].Map!), narrowedPages.Count);
-        Assert.Equal(files.Count, DssHarness.Core.Codebase.CodebaseRepositoryMap.PagesOf(agents.Asked[0].Map!) + narrowedPages.Count);
-        Assert.All(narrowedPages, page => Assert.DoesNotContain("src/Keys.cs", page, StringComparison.Ordinal));
+        var count = DssHarness.Core.Codebase.CodebaseRepositoryMap.PagesOf(agents.Asked[1].Map!);
+        var narrowedPages = Enumerable.Range(1, count).Select(page => kit.Harness.OrchestrationStore.MapPage(kit.Layout, Path.GetFileNameWithoutExtension(firsts[0])["map-".Length..], count, page).Text).ToList();
+        Assert.Equal(agents.Asked[1].Map, narrowedPages[0]);
+        Assert.All(narrowedPages, page => Assert.DoesNotContain("src/Keys.cs", page!, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -8148,7 +8366,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
     /// <summary>
     /// A map that cannot be kept - its file in the way - never fails the step: it is said, and a step whose graph is map
-    /// is pushed its pack without a map, and a step with the tool is offered no <c>map</c>; the next step tries again.
+    /// is pushed its pack without a map, and a step with the tool is told why as it asks for a page; the next to need it tries again.
     /// </summary>
     [Fact]
     public async Task AMapThatCannotBeKept_IsSaid_AndTheStepGoesOnWithoutIt()
@@ -8170,7 +8388,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.Null(asked.Map);
         Assert.False(string.IsNullOrEmpty(asked.Codebase));
-        Assert.DoesNotContain(GraphOp.Map, agents.Asked[1].Graph!.Operations!);
+
+        var refused = await agents.Asked[1].Graph!.Tool!.RunAsync(new JsonObject { ["op"] = "map", ["page"] = 1 }, agents.Asked[1].Graph!.Operations!, Token);
+        Assert.NotEqual(GraphToolOutcome.Answered, refused.Outcome);
+        Assert.Contains(kit.Layout.GraphMapFile, refused.Text, StringComparison.Ordinal);
         Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': ", kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
         Assert.Equal(0, result.Graph!["mapTokens"]!.GetValue<int>());
     }
@@ -8244,7 +8465,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var unread = $"'{kit.Layout.GraphManifestFile}', {OrchestrationStore.GraphManifestKind}, could not be read: the disk is unreadable.";
         Assert.Null(agents.Asked.Single().Map);
         Assert.False(string.IsNullOrEmpty(agents.Asked.Single().Codebase));
-        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {unread} The step goes on without it; the next step tries again.", told, StringComparison.Ordinal);
+        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {unread} The step goes on without it; it is made where it is next pushed or asked for.", told, StringComparison.Ordinal);
         Assert.Contains($"the view of the codebase graph of 'think' was not read at its end: {unread} Its working set is made of no view: every node it holds is gone.", told, StringComparison.Ordinal);
     }
 
@@ -8501,7 +8722,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var told = kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput.ToString();
         Assert.Null(agents.Asked.Single().Map);
         Assert.False(string.IsNullOrEmpty(agents.Asked.Single().Codebase));
-        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {locked.Message} The step goes on without it; the next step tries again.", told, StringComparison.Ordinal);
+        Assert.Contains($"the repository map of run 'o1' was not made or read for 'think': {locked.Message} The step goes on without it; it is made where it is next pushed or asked for.", told, StringComparison.Ordinal);
         Assert.Contains($"the view of the codebase graph of 'think' was not read at its end: {locked.Message} Its working set is made of no view: every node it holds is gone.", told, StringComparison.Ordinal);
     }
 
@@ -8592,6 +8813,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit);
         var definition = Graphed(head: "codebaseGraph:\n  mapTokens: 0\n", think: "    graph: map\n    graphPromptTokens: 0\n", after: "  - name: look\n    type: reason\n    dependsOn: [codebase]\n    graphPromptTokens: 0\n    prompt: prompts/plan.md\n    outputs: schemas/plan.schema.json\n");
         var runner = Runner(kit, agents, graphService: kit.Harness.CodebaseGraph);
@@ -8608,7 +8830,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.Contains(GraphOp.Pack, agents.Asked[1].Graph!.Operations!);
         Assert.DoesNotContain(GraphOp.Map, agents.Asked[1].Graph!.Operations!);
-        Assert.Contains("member public int Plan() | src/Planner.cs", await PulledPackAsync(agents.Asked[1]), StringComparison.Ordinal);
+        Assert.Contains("member public int Plan() | src/Planner.cs", PulledPack(agents, agents.Asked[1]), StringComparison.Ordinal);
         Assert.Equal(new GraphPromptLine(0, 0, 0, 0, 0, FlowStepGraph.NoPackPushed), Assert.Single(LinesOf(kit, "look")));
     }
 
@@ -9265,6 +9487,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
         await GraphedTreeAsync(kit, (Path.Combine("src", "Alpha.cs"), "namespace Demo;\n\npublic sealed class Alpha\n{\n}\n"), (Path.Combine("src", "Beta.cs"), "namespace Demo;\n\npublic sealed class Beta\n{\n}\n"));
         var definition = Graphed(after:
             "  - name: items\n    dependsOn: [think]\n    forEach: think.items\n    steps:\n"
@@ -9294,7 +9517,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.True(result.Passed, result.Error);
 
-        var pack = await PulledPackAsync(agents.Asked.Single());
+        var pack = PulledPack(agents, agents.Asked.Single());
         Assert.True(pack.Contains("class Alpha | src/Alpha.cs:3-5", StringComparison.Ordinal), $"the pack is not seeded from its own item's work:\n{pack}");
         Assert.DoesNotContain("src/Beta.cs", pack, StringComparison.Ordinal);
     }
@@ -9314,6 +9537,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
+        agents.PullsPack = true;
 
         // The used workflow's own files, beside the definition that names them.
         OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "pipeline", "schemas", "plan.schema.json"), "{\"type\":\"object\"}\n");
@@ -9386,7 +9610,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         Assert.True(result.Passed, result.Error);
 
-        var pack = await PulledPackAsync(agents.Asked.Single());
+        var pack = PulledPack(agents, agents.Asked.Single());
         Assert.True(pack.Contains("class Alpha | src/Alpha.cs:3-5", StringComparison.Ordinal), $"the pack is not seeded from the step its recovery names:\n{pack}");
 
         FlowStepRecord Of(string instance, string path)

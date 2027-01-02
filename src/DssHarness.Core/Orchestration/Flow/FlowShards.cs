@@ -37,9 +37,9 @@ public static class FlowShards
 
         return FlowScope.Of(definition)
             .OfType("test")
-            .Select(declared => declared.Step)
-            .Where(step => step.Shards > ShardDealer.Fewest)
-            .SelectMany(step => LegsOf(step, config).Select(leg => new LegAsked(leg, step.Shards!.Value)));
+            .Select(declared => (declared.Step, Shards: FlowUse.ShardsOf(definition, declared, declared.Step)))
+            .Where(asked => asked.Shards > ShardDealer.Fewest)
+            .SelectMany(asked => LegsOf(asked.Step, config).Select(leg => new LegAsked(leg, asked.Shards!.Value)));
     }
 
     /// <summary>

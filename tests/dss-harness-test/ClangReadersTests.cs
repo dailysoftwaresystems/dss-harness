@@ -174,7 +174,7 @@ public sealed class ClangReadersTests
         Assert.Null(answer.Problem);
         var unit = answer.Unit!;
 
-        Assert.Equal(["3 Override shape.h:2 area", "3 Base shape.h:2 Shape", "7 Call shape.h:5 helper"], Links(unit, "shape.h"));
+        Assert.Equal(["3 Override shape.h:2 area", "3 Base shape.h:2 Shape", "3 Layout shape.h:2 Shape", "7 Call shape.h:5 helper"], Links(unit, "shape.h"));
         Assert.Equal([7], unit.Unbound.Select(place => place.Line).Distinct());
     }
 

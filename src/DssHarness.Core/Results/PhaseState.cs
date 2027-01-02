@@ -37,7 +37,7 @@ public sealed record CurrentTest(string Test, long Line, PhaseSpan For, string P
 /// <param name="Skipped">How many were skipped.</param>
 /// <param name="Total">How many there are, where that is told.</param>
 /// <param name="TotalSaid">The words it was told in; <see langword="null"/> where it was counted.</param>
-/// <param name="Current">Each test that runs now; <see langword="null"/> where the runner prints no line as one starts.</param>
+/// <param name="Current">Each test that runs now, or that ran as the phase was stopped; <see langword="null"/> where the runner prints no line as one starts.</param>
 /// <param name="Untold">Why each count, or <c>current</c>, that is null is not told, by its name.</param>
 public sealed record TestCounts(
     long? Passed,
@@ -46,7 +46,11 @@ public sealed record TestCounts(
     long? Total,
     string? TotalSaid,
     IReadOnlyList<CurrentTest>? Current,
-    IReadOnlyDictionary<string, string> Untold);
+    IReadOnlyDictionary<string, string> Untold)
+{
+    /// <summary>How many had ended, whatever each came to, where the runner said that and the counts do not (<see cref="TalliedTests.EndedSoFar"/>).</summary>
+    public long? EndedSoFar { get; init; }
+}
 
 /// <summary>What one phase of a leg's work is doing, or what it came to, read from its log and the stamps beside it.</summary>
 public sealed record PhaseState
@@ -81,6 +85,15 @@ public sealed record PhaseState
 
     /// <summary>Its tests; <see langword="null"/> where it runs none as its leg's and its log tells of none.</summary>
     public TestCounts? Tests { get; init; }
+
+    /// <summary>
+    /// Whether it was ended from outside as it ran - by a stop of its run, or with what ran it - so nothing of it is a verdict:
+    /// its tests are as they stood by then, and one that was running came to nothing.
+    /// </summary>
+    public bool Stopped => Stop == RunLogStop.Cut || State == PhaseStanding.Unfinished;
+
+    /// <summary>The tests its log names as failed by then, of a phase that was <see cref="Stopped"/>, each once in the order they failed; none of any other, whose leg's line names them.</summary>
+    public IReadOnlyList<string> Red { get; init; } = [];
 
     /// <summary>Which of its leg's tests it runs; <see langword="null"/> where it runs none as the leg's.</summary>
     public LegTestsRun? Runs { get; init; }

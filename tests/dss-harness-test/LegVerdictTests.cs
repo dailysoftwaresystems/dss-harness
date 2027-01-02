@@ -262,12 +262,15 @@ public sealed class LegVerdictTests
         Assert.Null(Verdicts.ForFailure(new InvalidOperationException("the build directory vanished")));
 
         // What the harness asked the machine for itself and was not given is no finding about the code, whatever code a
-        // command it ends exits with: git's answer, and the start of a program there was no room for.
+        // command it ends exits with: git's answer, and the start of a program there was no room for. Both go by themselves, and a git not run for nobody was there is a person's.
         var roomless = new DssHarness.Core.Processes.ProgramStartException("git", "'git' could not be started: Resource temporarily unavailable", new System.ComponentModel.Win32Exception(OperatingSystem.IsWindows() ? 1455 : OperatingSystem.IsMacOS() ? 35 : 11));
 
         Assert.True(roomless.NoRoom);
-        Assert.Equal(ReachedVerdict.Of(LegVerdict.Unmeasured, "Could not list the tree: fatal: index.lock"), Verdicts.ForFailure(DssHarness.Core.Git.GitFailure.Of("Could not list the tree: fatal: index.lock")));
-        Assert.Equal(ReachedVerdict.Of(LegVerdict.Unmeasured, roomless.Message), Verdicts.ForFailure(roomless));
+        Assert.Equal(ReachedVerdict.Of(LegVerdict.Unmeasured, "Could not list the tree: fatal: index.lock") with { Mend = new EndMend(EndMendedBy.ItsOwnTime) }, Verdicts.ForFailure(DssHarness.Core.Git.GitFailure.Of("Could not list the tree: fatal: index.lock")));
+        Assert.Equal(
+            ReachedVerdict.Of(LegVerdict.FileFailed, "Could not list the tree: refused in '/w'") with { Mend = new EndMend(EndMendedBy.Person) },
+            Verdicts.ForFailure(DssHarness.Core.Git.GitFailure.Of("Could not list the tree: refused in '/w'", met: new DssHarness.Core.Git.GitCommandResult(128, string.Empty, "refused in '/w'", TimedOut: false) { NotAsked = true })));
+        Assert.Equal(ReachedVerdict.Of(LegVerdict.Unmeasured, roomless.Message) with { Mend = new EndMend(EndMendedBy.ItsOwnTime) }, Verdicts.ForFailure(roomless));
         Assert.Equal((HarnessExit.FileFailed, HarnessExit.ToolMissing), (KnownCauses.Meaning(DssHarness.Core.Git.GitFailure.Of("no answer")).ExitCode, KnownCauses.Meaning(roomless).ExitCode));
 
         // A program not for this machine starts no better later: the leg that started it failed.

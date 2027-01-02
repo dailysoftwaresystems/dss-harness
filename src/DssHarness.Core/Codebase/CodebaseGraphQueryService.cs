@@ -20,6 +20,12 @@ namespace DssHarness.Core.Codebase;
 /// <param name="Agent">The agent of the run whose view to read; <see langword="null"/> for the base.</param>
 public sealed record CodebaseGraphQuery(string? Run, string? Agent)
 {
+    /// <summary>A <c>uses</c>: the names whose uses to give.</summary>
+    public IReadOnlyList<string>? Uses { get; init; }
+
+    /// <summary>A <c>uses</c>'s names each of which a member must use too, handed on with whichever operation was asked, as <see cref="Relation"/> is.</summary>
+    public IReadOnlyList<string>? Also { get; init; }
+
     /// <summary>A <c>find</c>: the words to match.</summary>
     public string? Find { get; init; }
 
@@ -144,7 +150,7 @@ public sealed class CodebaseGraphQueryService(
         if (Input(query) is not { } chosen)
         {
             return CodebaseGraphQueryReports.Render(
-                CommandOutcome.Usage("give exactly one of --find, --node, --related, --outline, --around, --impact, --body or --sites"),
+                CommandOutcome.Usage("give exactly one of --uses, --find, --node, --related, --outline, --around, --impact, --body or --sites"),
                 query.Run,
                 view: null,
                 head: null,
@@ -154,12 +160,17 @@ public sealed class CodebaseGraphQueryService(
 
         var (op, input) = chosen;
 
-        // --path, --relation, --depth and --page go on with whichever operation was asked: the tool's usage check is the one owner of
+        // --path, --also, --relation, --depth and --page go on with whichever operation was asked: the tool's usage check is the one owner of
         // which operation reads each and which needs it, so a --related with no --relation, or a --relation or --depth beside
         // another operation, is told in the words an agent's call meets.
         if (query.Path is { } path)
         {
             input["path"] = path;
+        }
+
+        if (query.Also is { } also)
+        {
+            input["also"] = new JsonArray([.. also.Select(symbol => (JsonNode)symbol)]);
         }
 
         if (query.Relation is { } relation)
@@ -354,6 +365,11 @@ public sealed class CodebaseGraphQueryService(
     private static (GraphOp Op, JsonObject Input)? Input(CodebaseGraphQuery query)
     {
         var chosen = new List<(GraphOp Op, JsonObject Input)>();
+
+        if (query.Uses is { } uses)
+        {
+            chosen.Add((GraphOp.Uses, new JsonObject { ["op"] = Name(GraphOp.Uses), ["symbols"] = new JsonArray([.. uses.Select(symbol => (JsonNode)symbol)]) }));
+        }
 
         if (query.Find is { } find)
         {

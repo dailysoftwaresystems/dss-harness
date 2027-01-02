@@ -18,8 +18,8 @@ public sealed partial class CodebaseGraphToolTests
     {
         /// <summary>
         /// A whole read the narrowing takes is answered with its line and then the file's outline as <c>outline</c> gives it -
-        /// every declaration with its span and its hash - as the file stands now: an edit the view was never synced by is read
-        /// again, so the spans are the moved ones and the hash of a changed body is the one its lines give, and the tool answers
+        /// every declaration with its span - as the file stands now: an edit the view was never synced by is read
+        /// again, so the spans are the moved ones, and the tool answers
         /// from that view from then on.
         /// </summary>
         [Fact]
@@ -43,9 +43,9 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal((true, "src/Big.cs", (string?)null), (whole.Narrowed, whole.Path, whole.Escape));
             Assert.Equal(
                 string.Join('\n', [
-                    "'src/Big.cs' is 224 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
+                    "'src/Big.cs' is 224 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its name, or, if you need the file whole, say why with graph's wholeFile",
                     $"outline of src/Big.cs ({ReportText.Counted(outline.Count, "declaration")}):",
-                    .. outline.Select(GraphLines.Of)]),
+                    " Demo 2-224", "  Big 4-224", "   One 6-9", "   Two 220-223"]),
                 whole.Text);
 
             // A read the narrowing does not take is answered as WholeRead decides it, its text untouched.
@@ -86,7 +86,7 @@ public sealed partial class CodebaseGraphToolTests
                 string.Join('\n', [
                     tool.WholeRead("src/Big.cs", 223).Text,
                     "outline of src/Big.cs (1 declaration(s)):",
-                    GraphLines.Of(one),
+                    " One 5-8",
                     $"{ReportText.Counted(outline.Count - 1, "declaration")} left out: their lines changed since the graph read the file, and it could not read it again"]),
                 whole.Text);
         }

@@ -642,6 +642,11 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 {
                     await events.EmitAsync(new Notice(hidden)).ConfigureAwait(false);
                 }
+
+                foreach (var unlaid in isolation?.UnlaidPackages ?? [])
+                {
+                    await events.EmitAsync(new Notice(unlaid)).ConfigureAwait(false);
+                }
             }
 
             return true;
@@ -773,6 +778,17 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         var refused = new HashSet<string>(StringComparer.Ordinal);
         var limits = new List<(AgentAccountLimit Limit, string Client)>();
         var retried = new Dictionary<(string Model, string Provider, string Client), int>();
+        var tried = new Dictionary<(string Model, string Provider, string Client), AgentTries>();
+
+        // One count for a model, held by every launch of it: what its answers sent back spent is spent for a launch begun anew. Where the run says
+        // no retries, its answers are sent back as often as its output says, and no launch is begun anew.
+        AgentTries TriesOf(AgentRunEntry of)
+        {
+            var model = (of.Model, of.Provider, of.Client);
+
+            return tried.TryGetValue(model, out var tries) ? tries : tried[model] = new(step.Retries ?? step.Output?.MaxRepairs ?? 0);
+        }
+
         var watching = new Watching(pump);
         var messages = step.Messages ?? new AgentMessages();
         var session = step.SessionId;
@@ -854,7 +870,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     {
                         var now = _clock.GetUtcNow();
                         var resolved = Resolved(
-                            step,
+                            step.Output is { } output ? step with { Output = output with { Tries = TriesOf(entry) } } : step,
                             directory,
                             mask,
                             messages,
@@ -1005,7 +1021,9 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     var model = (order[where].Model, order[where].Provider, order[where].Client);
                     var spent = retried.GetValueOrDefault(model);
 
-                    if (spent < (step.Retries ?? 0))
+                    var left = TriesOf(order[where]);
+
+                    if (step.Retries is not null && left.Take())
                     {
                         retried[model] = spent + 1;
 
@@ -1017,8 +1035,8 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                         await watching.EmitAsync(new LaunchLeft()).ConfigureAwait(false);
                         await watching.EmitAsync(new WaitingToRetry(
                             $"the agent failed: {result.Error ?? "it ended failed"}",
-                            spent + 1,
-                            step.Retries ?? 0,
+                            left.Spent,
+                            left.Allowed,
                             wait,
                             _clock.GetUtcNow() + wait)).ConfigureAwait(false);
                         totals.WentOnPast();
@@ -1288,13 +1306,13 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// one place the rule is applied for every client, before any client is taken - a budget is charged with the cost
     /// counted at the configuration's prices, so a model without a price of each kind its client is billed by
     /// (<see cref="IAgentClient.BilledBy"/>) could never be charged, and its cost is unknown, never zero, in the words of
-    /// <see cref="AgentPrices.BudgetRefusal"/>. Null where the step has no dollar budget, or the prices are there.
+    /// <see cref="AgentPrices.BudgetRefusal"/>. Null where neither the step nor its run budgets dollars, or the prices are there.
     /// </summary>
     /// <param name="step">The step, whose limits say its budget.</param>
     /// <param name="client">The client that would work the entry; null where none is registered.</param>
     /// <param name="entries">The entry's provider and model; null where it has none.</param>
     private static string? Priceless(AgentStepRequest step, IAgentClient? client, AgentEntries? entries)
-        => step.Limits.MaxBudgetUsd is not null && client is not null && entries is not null
+        => (step.Limits.MaxBudgetUsd is not null || step.Limits.RunsDollars) && client is not null && entries is not null
             ? AgentPrices.BudgetRefusal(entries.Provider, entries.Model, client.BilledBy(entries))
             : null;
 
@@ -1358,12 +1376,22 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 run.Mask);
         }
 
-        using (var paused = CancellationTokenSource.CreateLinkedTokenSource(pump.Stopping))
+        // Whether the launch was told to wait: whoever listens is told as it waits no more, however the wait ended.
+        var held = false;
+
+        try
         {
+            using var paused = CancellationTokenSource.CreateLinkedTokenSource(pump.Stopping);
             var entering = lane.EnterAsync(
                 0,
                 run.Model,
-                (wait, why) => events.EmitAsync(new WaitingToRetry($"the run waits for {why}", 1, 1, wait, _clock.GetUtcNow() + wait)),
+                (wait, why) =>
+                {
+                    held = true;
+                    run.WaitsFor?.Invoke(why);
+
+                    return events.EmitAsync(wait is { } time ? new WaitingToRetry($"the run waits for {why}", 1, 1, time, _clock.GetUtcNow() + time) : new Notice($"the launch waits for {why}"));
+                },
                 paused.Token);
 
             // The run's pause ends the wait - a run that never began has nothing to hand off, and says why - and so does
@@ -1385,6 +1413,13 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             }
 
             slot = await entering.ConfigureAwait(false);
+        }
+        finally
+        {
+            if (held)
+            {
+                run.WaitsFor?.Invoke(null);
+            }
         }
 
         AgentRunResult result;
@@ -1934,6 +1969,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Entries = step.Entries,
             Chat = step.Chat,
             Interrupt = step.Interrupt,
+            WaitsFor = step.WaitsFor,
         };
 
     /// <summary>
@@ -2003,6 +2039,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Entries = entry.Entries,
             Chat = step.Chat,
             Interrupt = step.Interrupt,
+            WaitsFor = step.WaitsFor,
         };
 
     /// <summary>

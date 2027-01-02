@@ -1965,7 +1965,7 @@ public sealed class AgentIsolationTests
                 "Tree: $\"'{target}', a configuration git reads or one",
                 "Tree: $\"'{pointer}' is there, and the repository kee",
                 "Machine: $\"'{pointer}' cannot be held, for the reposito",
-                "Machine: $\"'{credential.Path}' is hidden as a place the",
+                "Machine: $\"'{credential.Path}' is hidden as {credential",
                 "Tree: $\"git's configuration includes '{target}', whi",
                 "Tree: $\"'{link}' is a link inside a place the agent",
                 "Machine: $\"{(link is null ? $\"'{path}'\" : $\"'{link}' le",
@@ -3305,7 +3305,7 @@ public sealed class AgentIsolationTests
         if (submodule)
         {
             await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
-            await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+            await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Path, "lib", Token);
             await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
         }
 

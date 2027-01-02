@@ -48,7 +48,7 @@ public sealed class ClassClosureMemoryTests
         var runner = CheckStepRunnerTests.Closure(kit, CheckStepRunnerTests.Weighing("db/huge.sql"));
         DssHarness.Core.Orchestration.Flow.FlowStepResult result;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(FileBytes / 8))
         {
             result = await runner.RunAsync(run, Token);
 
@@ -89,7 +89,7 @@ public sealed class ClassClosureMemoryTests
         var search = CodebaseGraphQueries.DeclarationSearchWithNoGraph("rates.oldRate").OfFile("src/huge.nim", text);
         string? held;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(FileBytes / 8))
         {
             held = search.HeldIn(text);
 

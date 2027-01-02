@@ -22,7 +22,7 @@ public sealed class AffectedChoicesTests
         var kept = AffectedTests.Kept("native", new AffectedTogether(["ShopTests"], [], null), new JestShards(), listing);
         var unnamed = AffectedTests.Kept("native", new AffectedTogether(["ShopTests"], [], null), new JestShards(), new TestListing([Unit("ShopTests", 3), Unit("RateTests", 0)]));
 
-        Assert.Equal("the run's work items kept 1 of its 2 unit(s), holding 3 of its 7 test(s)", kept.Describe());
+        Assert.Equal("the run's work items kept 1 of its 2 unit(s), running 3 of its 7 test(s)", kept.Describe());
         Assert.Equal((3L, 7L), (kept.ChosenTests, kept.ListedTests));
         Assert.Equal("the run's work items kept 1 of its 2 unit(s)", unnamed.Describe());
         Assert.Equal((null, null), (unnamed.ChosenTests, unnamed.ListedTests));
@@ -44,7 +44,7 @@ public sealed class AffectedChoicesTests
 
         Assert.Equal(
             [
-                "native  its changes chose 2 of its 3 unit(s), 1 of them named for it, holding 3 of its 9 test(s)",
+                "native  its changes chose 2 of its 3 unit(s), 1 of them named for it, running 3 of its 9 test(s)",
                 "native  ShopTests.APrice: Price.Of changed in 'src/Price.cs'; ShopTests.APrice calls Price.Of",
                 "native  ShopTests.ATotal: Rate.Of changed in 'src/Rate.cs'; Cart.Total calls Rate.Of; ShopTests.ATotal calls Cart.Total",
                 "native  PlanTests: it was named",

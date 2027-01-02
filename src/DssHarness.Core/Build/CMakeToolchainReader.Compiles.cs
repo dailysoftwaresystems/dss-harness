@@ -35,7 +35,7 @@ public sealed partial class CMakeToolchainReader
     /// that is not told. A step for each file each target compiles.
     /// </summary>
     /// <param name="buildDirectory">The build directory.</param>
-    /// <param name="configuration">The configuration asked for, where the directory holds several and one is named; <see langword="null"/>, and one it holds none of, for every one's.</param>
+    /// <param name="configuration">The configuration asked for, where the directory holds several; <see langword="null"/> for the one built there (<see cref="BuiltOf"/>). Every one's where nothing says that, or it holds none of the name.</param>
     public (IReadOnlyList<CMakeCompile> Compiles, string? Untold) Compiles(string buildDirectory, string? configuration)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
@@ -56,11 +56,10 @@ public sealed partial class CMakeToolchainReader
                 .Select(one => (Language: Text(one, "language")!, Compiler: CompilerOf(one)))
                 .Where(one => one.Compiler is not null)
                 .ToDictionary(one => one.Language, one => one.Compiler!, StringComparer.Ordinal);
-            var held = In(model.RootElement, "configurations").ToList();
-            var asked = held.Where(one => string.Equals(Text(one, "name"), configuration, StringComparison.OrdinalIgnoreCase)).ToList();
+            var asked = model.RootElement.TryGetProperty("configurations", out var configurations) ? BuiltOf(buildDirectory, configurations, configuration) : [];
             var compiles = new List<CMakeCompile>();
 
-            foreach (var one in asked.Count > 0 ? asked : held)
+            foreach (var one in asked)
             {
                 foreach (var file in In(one, "targets").Select(target => Text(target, "jsonFile")).OfType<string>())
                 {

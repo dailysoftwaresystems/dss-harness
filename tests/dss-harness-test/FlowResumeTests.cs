@@ -10475,18 +10475,14 @@ public sealed class FlowResumeTests
     }
 
     /// <summary>
-    /// The reserve a run budgeted in dollars met whatever its count says - by a part whose cost could not be counted, or
-    /// by a launch the run's share ended - is kept in <c>flow.json</c> with what was spent, never in the engine's memory
-    /// alone: a crash at any write from the first that holds it - the part on disk, or the launch's end - with the
+    /// The reserve a run budgeted in dollars met whatever its count says - by a part whose cost could not be counted - is kept in <c>flow.json</c> with what was spent, never in the engine's memory
+    /// alone: a crash at any write from the first that holds it with the
     /// budget's check not yet made, or made and its question not yet written, is gone on from by a resume that asks once,
     /// as the run uncut asked, before anything starts again - never by running the step past the reserve to meet it a
     /// second time; and once a grant of more is recorded the run goes on to its end and asks nothing more.
     /// </summary>
-    /// <param name="by">What meets the reserve: <c>uncounted</c>, a part whose cost could not be counted; <c>share</c>, a launch the run's share ended.</param>
-    [Theory]
-    [InlineData("uncounted")]
-    [InlineData("share")]
-    public async Task AReserveMetWhateverTheCountSays_IsAskedOnceAtTheResumeAfterACrash_AndAGrantGoesOn(string by)
+    [Fact]
+    public async Task AReserveMetWhateverTheCountSays_IsAskedOnceAtTheResumeAfterACrash_AndAGrantGoesOn()
     {
         const string Why = "no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)";
         const string Asked = "Paused | started none | q1 runBudget open ";
@@ -10518,20 +10514,13 @@ public sealed class FlowResumeTests
 
                 first = false;
 
-                if (by == "share")
-                {
-                    run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 44.0));
-                    return FlowStepResult.AtTheRunsReserve("'think' spent what was left of the run's budget before its reserve");
-                }
-
                 run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0));
                 run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
 
-        // Where the write the reserve is first met in is: the part on disk, or the write that records the launch's end.
-        bool Meets(FlowChangeKind kind, FlowSnapshot snapshot)
-            => by == "share" ? kind == FlowChangeKind.Handoff : snapshot.Spent.Uncounted is not null;
+        // Where the write the reserve is first met in is: the part on disk.
+        static bool Meets(FlowChangeKind kind, FlowSnapshot snapshot) => snapshot.Spent.Uncounted is not null;
 
         static string Standing(FlowSessionEnd end, IReadOnlyList<string> started, IReadOnlyList<FlowQuestionEntry> questions)
             => $"{end.Status} | started {(started.Count == 0 ? "none" : string.Join(", ", started))} | "
@@ -10585,7 +10574,7 @@ public sealed class FlowResumeTests
         }
 
         // The reserve met on disk and nothing after it, the resume asking; then a yes answered and recorded: the run goes on
-        // to its end and asks nothing more.
+        // to its end and asks nothing more. The step that met the reserve is not cut for it: it ended, and is not paid again.
         using var crashed = new TempDirectory();
 
         Assert.Equal(Asked, (await RunCutAsync(crashed, uncut.Met)).Standing);
@@ -10602,7 +10591,7 @@ public sealed class FlowResumeTests
             end = await coordinator.EndsAsync(Token);
         }
 
-        Assert.Equal("Done | started think, after | q1 runBudget answered yes", Standing(end, granted.Started, harness.OrchestrationStore.ReadSpeltQuestions(layout)!.Questions));
+        Assert.Equal("Done | started after | q1 runBudget answered yes", Standing(end, granted.Started, harness.OrchestrationStore.ReadSpeltQuestions(layout)!.Questions));
     }
 
     /// <summary>The loop of the deciding-step resume tests: review, revise and commit, its until read on what revise did, deciding at review.</summary>

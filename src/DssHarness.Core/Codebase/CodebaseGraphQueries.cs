@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 using DssHarness.Core.Walks;
@@ -57,6 +58,9 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
     /// <summary>Lets go of the read's hold of the graph, once however often either is disposed.</summary>
     public void Dispose() => _read.Dispose();
+
+    /// <inheritdoc cref="CodebaseGraphRead.Hold"/>
+    internal IDisposable? Hold() => _read.Hold();
 
     /// <summary>Answers from <paramref name="read"/>, by its lookups on the disk where it has them (<see cref="CodebaseGraphRead.Kept"/>), else by those this process makes of it.</summary>
     /// <param name="read">The view to answer from, as a sync or a check or the read-only open left it.</param>
@@ -162,7 +166,11 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// view holds as generated, nor of one that declares a test.
     /// </summary>
     /// <param name="task">The task the centrality is raised for - a run's inputs, a side-task's message - or empty for none.</param>
-    public IReadOnlyList<GraphCard> Central(string task)
+    public IReadOnlyList<GraphCard> Central(string task) => [.. CentralIds(task).Select(Card)];
+
+    /// <summary>The declarations <see cref="Central"/> gives, by id, no card of any made: a card counts a node's callers and callees, and what ranks one needs neither.</summary>
+    /// <param name="task">The task the centrality is raised for, or empty for none.</param>
+    internal IReadOnlyList<string> CentralIds(string task)
     {
         ArgumentNullException.ThrowIfNull(task);
 
@@ -170,13 +178,12 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
         return [.. _held.Ids
             .Where(id => !_held.Symbol(id)!.Paths.Any(path => _held.IsTestFile(path)))
-            .Select(Card)
-            .Where(card => CodeNodeKinds.Extracted.Contains(card.Kind, StringComparer.Ordinal))
-            .Where(card => !Generated(card.Path))
-            .Select(card => (Card: card, Centrality: CentralityOf(card, terms)))
+            .Where(id => CodeNodeKinds.Extracted.Contains(_held.Symbol(id)!.Kind, StringComparer.Ordinal))
+            .Where(id => !Generated(CardPathOf(id)))
+            .Select(id => (Id: id, Centrality: CentralityOf(id, terms)))
             .OrderByDescending(scored => scored.Centrality.Files + (scored.Centrality.Named * TaskRaise))
-            .ThenBy(scored => scored.Card.Id, StringComparer.Ordinal)
-            .Select(scored => scored.Card)];
+            .ThenBy(scored => scored.Id, StringComparer.Ordinal)
+            .Select(scored => scored.Id)];
     }
 
     /// <summary>
@@ -186,27 +193,29 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// </summary>
     /// <param name="id">A node's id, the view's.</param>
     /// <param name="task">The task the centrality is raised for, or empty for none.</param>
-    internal (int Files, double Named) CentralityOf(string id, string task) => CentralityOf(Card(id), new Terms(Split(task), _held.WeightOf));
+    internal (int Files, double Named) CentralityOf(string id, string task) => CentralityOf(id, new Terms(Split(task), _held.WeightOf));
 
     /// <inheritdoc cref="CentralityOf(string, string)"/>
-    private (int Files, double Named) CentralityOf(GraphCard card, Terms terms)
+    private (int Files, double Named) CentralityOf(string id, Terms terms)
     {
-        IReadOnlyList<(GraphSide Side, string Kind)> binding =
-        [
-            (GraphSide.In, CodeEdgeKinds.Calls),
-            (GraphSide.In, CodeEdgeKinds.References),
-            (GraphSide.In, CodeEdgeKinds.Instantiates),
-            (GraphSide.In, CodeEdgeKinds.Inherits),
-            (GraphSide.In, CodeEdgeKinds.Implements),
-            (GraphSide.In, CodeEdgeKinds.Dispatches),
-        ];
-        IReadOnlyList<string> own = _held.Symbol(card.Id) is { } symbol ? symbol.Paths : [];
+        IReadOnlyList<string> own = _held.Symbol(id) is { } symbol ? symbol.Paths : [];
 
         // A test's reference is the test's, not the code's use of it: no test file counts.
         return (
-            Steps(card.Id, binding).Select(step => Card(step.To).Path).Where(path => !own.Contains(path, StringComparer.Ordinal) && !_held.IsTestFile(path)).Distinct(StringComparer.Ordinal).Count(),
-            terms.Whole > 0 ? NameWeight(_held.Words(card.Id), terms) / terms.Whole : 0);
+            Steps(id, Binding).Select(step => CardPathOf(step.To)).Where(path => !own.Contains(path, StringComparer.Ordinal) && !_held.IsTestFile(path)).Distinct(StringComparer.Ordinal).Count(),
+            terms.Whole > 0 ? NameWeight(_held.Words(id), terms) / terms.Whole : 0);
     }
+
+    /// <summary>The edges a declaration's centrality counts: what binds to it, from the side of what it binds from.</summary>
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Binding =
+    [
+        (GraphSide.In, CodeEdgeKinds.Calls),
+        (GraphSide.In, CodeEdgeKinds.References),
+        (GraphSide.In, CodeEdgeKinds.Instantiates),
+        (GraphSide.In, CodeEdgeKinds.Inherits),
+        (GraphSide.In, CodeEdgeKinds.Implements),
+        (GraphSide.In, CodeEdgeKinds.Dispatches),
+    ];
 
     /// <summary>
     /// How far a name that holds every word of the task is raised among the view's most central declarations
@@ -312,7 +321,14 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         }
 
         // The first rule a name is read by that names any node decides: a qualified name before a simple one, and so on.
-        var ids = named.Select(rule => rule.Ids).FirstOrDefault(found => found.Count > 0) ?? [];
+        IReadOnlyList<string> ids = named.Select(rule => rule.Ids).FirstOrDefault(found => found.Count > 0) ?? [];
+
+        // A constructor its language names as its type is the type's: who names the type means the type.
+        if (ids.Count > 1)
+        {
+            var all = ids.ToHashSet(StringComparer.Ordinal);
+            ids = [.. ids.Where(id => !(PartsOf(id) is [var at, ..] && at.Node.SubKind == CodeSubKinds.Constructor && at.Node.Parent?.Whole() is { } type && all.Contains(type)))];
+        }
 
         return ids.Count switch
         {
@@ -1182,14 +1198,20 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// names no one node - every match, weighed by its score, in the order <see cref="Find"/> gives nodes.
     /// </summary>
     /// <param name="query">The words to match, split and folded as a name is.</param>
-    public IReadOnlyList<(GraphCard Card, double Score)> Scored(string query)
+    /// <returns>Each by what it is found by, no card of it made: a word of a prompt matches most of a large tree.</returns>
+    internal IReadOnlyList<(GraphNamed Named, double Score)> Scored(string query)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
 
         var terms = new Terms(Split(query), _held.WeightOf);
 
-        return [.. Ranked(_held.Named.Select(one => (one, Score(one, query, terms))), near: null).Select(scored => (Card(scored.Named.Id), scored.Score))];
+        return Ranked(_held.Named.Select(one => (one, Score(one, query, terms))), near: null);
     }
+
+    /// <summary>The path the card of the node <paramref name="id"/> says (<see cref="Card(string)"/>), no card made; empty for one that stands in no file.</summary>
+    /// <param name="id">A node's id, the view's.</param>
+    internal string CardPathOf(string id)
+        => _held.SetOf(id) is null && _held.CandidatesOf(id) is null && _held.GeneratedOf(id) is null ? _held.Speaking(id)!.Path : string.Empty;
 
     /// <summary>What the node <paramref name="id"/> is found by as the file at <paramref name="path"/> declares it.</summary>
     private GraphNamed NamedIn(string id, string path)
@@ -1200,12 +1222,36 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
     /// <summary>Those of <paramref name="scored"/> that score, in the one order nodes a query finds are given in: generated code last, then by score, by <paramref name="near"/>, by id.</summary>
     private List<(GraphNamed Named, double Score)> Ranked(IEnumerable<(GraphNamed Named, double Score)> scored, GraphNearness? near)
-        => [.. scored
+    {
+        var ranked = scored
             .Where(scored => scored.Score > 0)
-            .OrderByDescending(scored => Generated(scored.Named.Path) ? 0 : 1)
+            .Select(scored => (scored.Named, scored.Score, Generated: Generated(scored.Named.Path)))
+            .OrderBy(scored => scored.Generated)
             .ThenByDescending(scored => scored.Score)
-            .ThenBy(scored => near?.Of(scored.Named.Id, scored.Named.Path, scored.Named.Name) ?? GraphNearness.Far)
-            .ThenBy(scored => scored.Named.Id, StringComparer.Ordinal)];
+            .ThenBy(scored => scored.Named.Id, StringComparer.Ordinal)
+            .ToList();
+
+        // How near a node is takes a walk to know, so only those that tie are asked of.
+        for (int from = 0, to; near is not null && from < ranked.Count; from = to)
+        {
+            for (to = from + 1; to < ranked.Count && ranked[to].Generated == ranked[from].Generated && ranked[to].Score.Equals(ranked[from].Score);)
+            {
+                to++;
+            }
+
+            if (to - from > 1)
+            {
+                var tied = ranked.GetRange(from, to - from).OrderBy(scored => near.Of(scored.Named.Id, scored.Named.Path, scored.Named.Name)).ToList();
+
+                for (var at = 0; at < tied.Count; at++)
+                {
+                    ranked[from + at] = tied[at];
+                }
+            }
+        }
+
+        return [.. ranked.Select(scored => (scored.Named, scored.Score))];
+    }
 
     /// <summary>The files the view holds, by path.</summary>
     public IEnumerable<string> Paths => _read.Files.Keys;
@@ -1536,6 +1582,60 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     {
         Interlocked.Increment(ref _declarationsRead);
         return _held.DeclaredIn(id, path);
+    }
+
+    /// <summary>
+    /// The declarations <paramref name="extract"/>, what the file at <paramref name="path"/> was read alone to declare since this view was made
+    /// (<see cref="ICodebaseGraphService.ReadAloneAsync"/>), gives an outline of it: each with the lines and the hash the file has now, in its order.
+    /// What reaches one the view holds, and what it reaches, is counted as this view holds it, for a file read alone is bound to nothing; one it
+    /// does not hold yet has no count, and the handle the graph gives a node by itself (<see cref="CodeGraphIds.Handles"/>), longer where the view gives that to another.
+    /// </summary>
+    /// <param name="path">The file, relative to the tree with forward separators.</param>
+    /// <param name="extract">What it declares now.</param>
+    internal IReadOnlyList<GraphCard> Laid(string path, FileExtract extract)
+        => [.. extract.Nodes
+            .Where(node => CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
+            .GroupBy(node => node.Id.Whole(), StringComparer.Ordinal)
+            .Select(parts => LaidCard(parts.Key, path, parts.MinBy(part => part.Start)!))
+            .OrderBy(card => card.Start)
+            .ThenBy(card => card.Id, StringComparer.Ordinal)];
+
+    private GraphCard LaidCard(string id, string path, ExtractNode node)
+    {
+        var known = _held.Symbol(id);
+
+        return new GraphCard(
+            id,
+            known?.Handle ?? HandleAlone(id),
+            node.Kind,
+            node.SubKind,
+            node.Signature,
+            node.Name,
+            node.Qualified.Whole(),
+            path,
+            node.Start,
+            node.End,
+            node.BodyStart,
+            node.Digest is { } digest ? CodeGraphIds.HashOf(digest) : null,
+            node.Summary,
+            Generated(path),
+            Dynamic: false,
+            known is null ? 0 : Counted(id, CallersOnly, HeldBy(id)),
+            known is null ? 0 : Counted(id, CalleesOnly, []));
+    }
+
+    /// <summary>The handle of a node this view does not hold: as the graph gives one, no shorter than it takes to be no other's here.</summary>
+    private string HandleAlone(string id)
+    {
+        var hash = FileContentHash.OfText(id);
+        var length = CodeGraphIds.HandleLength;
+
+        while (length < hash.Length && _held.Handled(hash[..length]) is not null)
+        {
+            length++;
+        }
+
+        return hash[..length];
     }
 
     /// <summary>The first declaration of the node <paramref name="id"/> names in the file at <paramref name="path"/>; null where that file declares none of it: one looked at, however many files do.</summary>
@@ -2199,13 +2299,20 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             return null;
         }
 
-        return [.. InFile(path)
-            .Select(id => Card(id, path))
-            .Where(card => card.Path == path)
-            .Where(card => CodeNodeKinds.Extracted.Contains(card.Kind, StringComparer.Ordinal))
-            .OrderBy(card => card.Start)
-            .ThenBy(card => card.Id, StringComparer.Ordinal)];
+        return [.. OutlinedIn(path, CodeNodeKinds.Extracted).Select(id => Card(id, path))];
     }
+
+    /// <summary>The nodes of <paramref name="kinds"/> the file at <paramref name="path"/> declares, by id, in the order an outline of it gives them, no card made; none where the view holds no such file.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    /// <param name="kinds">The kinds (<see cref="CodeNodeKinds"/>).</param>
+    internal IEnumerable<string> OutlinedIn(string path, IReadOnlyList<string> kinds)
+        => InFile(path)
+            .Where(id => _held.Symbol(id) is { } symbol && kinds.Contains(symbol.Kind, StringComparer.Ordinal))
+            .Select(id => (Id: id, At: DeclaredIn(id, path) ?? _held.Speaking(id)!))
+            .Where(one => one.At.Path == path)
+            .OrderBy(one => one.At.Node.Start)
+            .ThenBy(one => one.Id, StringComparer.Ordinal)
+            .Select(one => one.Id);
 
     /// <summary>
     /// What the file the view holds at <paramref name="path"/> declares - its types, members and sections, in their order - to be
@@ -2464,7 +2571,8 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             .Where(Holds)
             .Distinct(StringComparer.Ordinal)
             .Select(Card)
-            .OrderBy(card => card.Start)
+            .OrderBy(card => card.Path, StringComparer.Ordinal)
+            .ThenBy(card => card.Start)
             .ThenBy(card => card.Id, StringComparer.Ordinal)];
 
     /// <summary>
@@ -2473,13 +2581,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// </summary>
     public GraphOverview Overview()
     {
-        var projects = _held.OfKind(CodeNodeKinds.Project).Select(Card)
-            .OrderBy(card => card.Path, StringComparer.Ordinal).ThenBy(card => card.Id, StringComparer.Ordinal).ToList();
-        var directories = _read.Files.Keys
-            .GroupBy(TopDirectory, StringComparer.Ordinal)
-            .Select(group => (Directory: group.Key, Files: (IReadOnlyList<string>)[.. group.Order(StringComparer.Ordinal)]))
-            .OrderBy(directory => directory.Directory, StringComparer.Ordinal)
-            .ToList();
+        var (projects, directories) = Tops();
         var namespaces = _held.OfKind(CodeNodeKinds.Namespace).Select(Card)
             .Select(card => (Card: card, Declarations: OutlineType(card.Id), Files: (IReadOnlyList<string>)[.. Parts(card.Id).Select(part => part.Path)]))
             .OrderBy(one => one.Card.Qualified, StringComparer.Ordinal).ThenBy(one => one.Card.Id, StringComparer.Ordinal)
@@ -2487,6 +2589,14 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
         return new GraphOverview(projects, directories, namespaces);
     }
+
+    /// <summary>The projects and top directories of an <see cref="Overview"/>, for what tells no namespace: finding those goes through every declaration.</summary>
+    internal (IReadOnlyList<GraphCard> Projects, IReadOnlyList<(string Directory, IReadOnlyList<string> Files)> Directories) Tops()
+        => ([.. _held.OfKind(CodeNodeKinds.Project).Select(Card).OrderBy(card => card.Path, StringComparer.Ordinal).ThenBy(card => card.Id, StringComparer.Ordinal)],
+            [.. _read.Files.Keys
+                .GroupBy(TopDirectory, StringComparer.Ordinal)
+                .Select(group => (Directory: group.Key, Files: (IReadOnlyList<string>)[.. group.Order(StringComparer.Ordinal)]))
+                .OrderBy(directory => directory.Directory, StringComparer.Ordinal)]);
 
     /// <summary>
     /// The files the view holds under the directory <paramref name="directory"/> names - its subdirectories' among them - by
@@ -2697,9 +2807,14 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>The name of <paramref name="card"/>'s node, after that of the type it is declared in where it is in one.</summary>
     /// <param name="card">A node's card.</param>
     public string NameInType(GraphCard card)
+        => TypeAndName(card) is var (type, name) && type is not null ? $"{type}.{name}" : name;
+
+    /// <summary>The name of <paramref name="card"/>'s node, and that of the type it is declared in; null where it is in none.</summary>
+    /// <param name="card">A node's card.</param>
+    internal (string? Type, string Name) TypeAndName(GraphCard card)
     {
         ArgumentNullException.ThrowIfNull(card);
-        return ParentIn(card.Id, card.Path) is { } parent && _held.Speaking(parent) is { } at && at.Node.Kind == CodeNodeKinds.Type ? $"{at.Node.Name}.{card.Name}" : card.Name;
+        return (ParentIn(card.Id, card.Path) is { } parent && _held.Speaking(parent) is { } at && at.Node.Kind == CodeNodeKinds.Type ? at.Node.Name : null, card.Name);
     }
 
     /// <summary>The node <paramref name="id"/>'s declaration in the file at <paramref name="path"/> is declared inside, by id; null at the file's top, or where the file declares none of it.</summary>
@@ -2899,19 +3014,6 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
     /// <summary>The signs each file gives, by the path the view holds it at, as <see cref="SignsOf"/> first read them.</summary>
     private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _signs = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// The kind of the file at <paramref name="path"/>, as a <c>sites</c> answer groups its places by: the language of the
-    /// implementation that read it, where one of a language did (<see cref="ReadByALanguage"/>); its kind by its name else
-    /// (<see cref="FileKind"/>).
-    /// </summary>
-    /// <param name="path">A file's path, relative to the tree, as the reader spells it.</param>
-    public string KindOf(string path)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-
-        return ReadByALanguage(path) && _read.Files[HeldPath(path)!].Language is { } language ? language : FileKind(path);
-    }
 
     /// <summary>The kind a file's name gives it: its extension with its dot, or its name where it has none (Makefile, Dockerfile).</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>

@@ -343,6 +343,43 @@ public sealed class InputFingerprintTests
     }
 
     /// <summary>
+    /// The inputs are read beside each other, and told in the order of their names whichever was read first: the first of them
+    /// here is given only once the other was asked for too. Red where one is read after another: the first waits for ever.
+    /// </summary>
+    [Fact]
+    public async Task InputsAreReadBesideEachOther_AndToldInTheirOrder()
+    {
+        Assert.SkipWhen(Environment.ProcessorCount == 1, "One processor reads one file at a time.");
+
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        Seed(temp);
+        using var other = new ManualResetEventSlim();
+        var read = await new InputFingerprint(new FirstWaits(factory.FileSystem, other), factory.Platform, factory.Output).TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+
+        Assert.Empty(read.Unreadable);
+        Assert.Equal(Inputs, read.Files.Select(file => file.Path));
+    }
+
+    /// <summary>The real file system, but that the opening of the first input ends only once the other was opened.</summary>
+    private sealed class FirstWaits(IFileSystem inner, ManualResetEventSlim other) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+        {
+            if (Path.GetFileName(path) != "c.lang.json")
+            {
+                other.Set();
+            }
+            else if (!other.Wait(TestBound.Hang.Span))
+            {
+                throw new TimeoutException("The other input was never opened while the first was being read.");
+            }
+
+            return base.OpenRead(path);
+        }
+    }
+
+    /// <summary>
     /// A watch that cannot start is refused, and holds nothing: a tree that is not there, or a machine that will not
     /// watch, is known before the work begins, and the work is not to run under a watch that never was.
     /// </summary>

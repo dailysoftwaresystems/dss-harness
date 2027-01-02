@@ -104,8 +104,8 @@ public sealed class HarnessReadVerbsTests
                 "init", "create-worktree", "delete-worktree", "create-orchestrator", "delete-orchestrator", "list-agent-providers",
                 "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "note-agent", "pause-orchestrator",
                 "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
-                "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
-                "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
+                "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "prebuild", "update-tool", "sync", "build", "test",
+                "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "free-disk", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
                 "host-keeper", "contain-exec", "isolate-exec", "graph-read", "workflow-cache",
             ],
             HarnessReadVerbs.SlotOrStateVerbs);
@@ -113,7 +113,7 @@ public sealed class HarnessReadVerbsTests
     /// <summary>The tool's commands that read only, by name, each built as the tool builds it: its assembly's own <c>Create</c>.</summary>
     private static Dictionary<string, object> Commands()
     {
-        var cli = Assembly.LoadFrom(CliRunner.CliAssemblyPath);
+        var cli = Assembly.LoadFrom(CliRunner.BuiltAssemblyPath);
         var wanted = HarnessReadVerbs.Served.Select(verb => verb.Name).ToHashSet(StringComparer.Ordinal);
         var commands = new Dictionary<string, object>(StringComparer.Ordinal);
 

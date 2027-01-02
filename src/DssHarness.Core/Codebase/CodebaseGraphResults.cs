@@ -513,37 +513,49 @@ public sealed record GraphTopDeclaration(GraphCard Card, IReadOnlyList<GraphCard
 /// How near a node is to a step's own work, which breaks a tie between nodes <c>find</c> scores alike: a node of
 /// its context pack or of a working set it was given, then one in a file its <c>writes</c> covers, then one in a file its
 /// agent changed, then one in a path or with a name its prompt holds - each nearer than the next, and every other node
-/// <see cref="Far"/>.
+/// <see cref="Far"/>. Which nodes its pack holds is found as the first tie asks (<see cref="CodebaseContextPack.NearOf"/>).
 /// </summary>
 public sealed class GraphNearness
 {
     /// <summary>How near a node with nothing to do with the step's work is: after every other.</summary>
     public const int Far = 4;
 
-    private readonly IReadOnlySet<string> _ids;
+    private readonly Lock _asking = new();
+    private readonly Func<(IEnumerable<string> Ids, IEnumerable<string> Paths)> _reach;
+    private (IReadOnlySet<string> Ids, IReadOnlySet<string> Paths)? _reached;
     private readonly Func<string, bool> _written;
     private readonly IReadOnlySet<string> _changed;
-    private readonly IReadOnlySet<string> _paths;
     private readonly IReadOnlySet<string> _names;
 
-    /// <summary>The nearness of a step's work.</summary>
+    /// <summary>The nearness of a step's work, known whole.</summary>
     /// <param name="ids">The nodes of its pack and of the working sets it was given.</param>
     /// <param name="written">Whether its <c>writes</c> covers a file, by its path relative to the tree.</param>
     /// <param name="changed">The files its agent changed against its base.</param>
     /// <param name="paths">The files its prompt names.</param>
     /// <param name="names">The words its prompt holds, each a name a node may carry.</param>
     public GraphNearness(IEnumerable<string> ids, Func<string, bool> written, IEnumerable<string> changed, IEnumerable<string> paths, IEnumerable<string> names)
+        : this(() => (ids, paths), written, changed, names)
     {
-        ArgumentNullException.ThrowIfNull(ids);
+    }
+
+    /// <summary>The nearness of a step's work, what it reaches found as the first node is asked of.</summary>
+    /// <param name="reach">
+    /// Finds the nodes of its pack and of the working sets it was given, and the files its prompt names: asked once, and again
+    /// only where the call that asked was stopped or it failed, which is that call's alone.
+    /// </param>
+    /// <param name="written">Whether its <c>writes</c> covers a file, by its path relative to the tree.</param>
+    /// <param name="changed">The files its agent changed against its base.</param>
+    /// <param name="names">The words its prompt holds, each a name a node may carry.</param>
+    internal GraphNearness(Func<(IEnumerable<string> Ids, IEnumerable<string> Paths)> reach, Func<string, bool> written, IEnumerable<string> changed, IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(written);
         ArgumentNullException.ThrowIfNull(changed);
-        ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(names);
 
-        _ids = ids.ToHashSet(StringComparer.Ordinal);
+        _reach = reach;
         _written = written;
         _changed = changed.ToHashSet(StringComparer.Ordinal);
-        _paths = paths.ToHashSet(StringComparer.Ordinal);
         _names = names.ToHashSet(StringComparer.Ordinal);
     }
 
@@ -557,11 +569,31 @@ public sealed class GraphNearness
 
     /// <summary>How near the node <paramref name="id"/> is, named <paramref name="name"/> in the file at <paramref name="path"/>.</summary>
     internal int Of(string id, string path, string name)
-        => _ids.Contains(id) ? 0
+    {
+        var (ids, paths) = Reached();
+
+        return ids.Contains(id) ? 0
             : _written(path) ? 1
             : _changed.Contains(path) ? 2
-            : _paths.Contains(path) || _names.Contains(name) ? 3
+            : paths.Contains(path) || _names.Contains(name) ? 3
             : Far;
+    }
+
+    private (IReadOnlySet<string> Ids, IReadOnlySet<string> Paths) Reached()
+    {
+        lock (_asking)
+        {
+            if (_reached is { } known)
+            {
+                return known;
+            }
+
+            var (ids, paths) = _reach();
+            var found = (ids.ToHashSet(StringComparer.Ordinal), paths.ToHashSet(StringComparer.Ordinal));
+            _reached = found;
+            return found;
+        }
+    }
 }
 
 /// <summary>How a node is written in the lines the <c>graph</c> tool and the context pack give, and read back.</summary>
@@ -622,6 +654,20 @@ public static partial class GraphLines
         }
 
         return marks.Count > 0 ? $"{line} | {string.Join(", ", marks)}" : line;
+    }
+
+    /// <summary>
+    /// The declaration <paramref name="card"/> is of as an answer names it where its file is known, in the fewest words that say
+    /// which it is and where: <paramref name="name"/>, printable, and its lines - <c>Cart.Add 12-20</c>, or <c>Cart.Total 9</c>
+    /// of one line. Its signature, its summary and its hash are the graph's to give, asked of its name or of its file and line.
+    /// </summary>
+    /// <param name="name">Its name, after its type's where it is in one.</param>
+    /// <param name="card">Its card.</param>
+    public static string NameAndLines(string name, GraphCard card)
+    {
+        ArgumentNullException.ThrowIfNull(card);
+
+        return string.Create(CultureInfo.InvariantCulture, $"{ReportText.Printable(name)} {card.Start}{(card.End > card.Start ? $"-{card.End}" : string.Empty)}");
     }
 
     /// <summary>The separator between the parts of a node's line (<see cref="Of"/>).</summary>

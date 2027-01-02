@@ -217,6 +217,8 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Json\JsonDepth.Nodes.cs|Shallow: = 64",
                 // A JSON path's \uXXXX escapes.
                 @"DssHarness.Core\Json\JsonPathParser.cs|ReadHex: NumberStyles.AllowHexSpecifier",
+                // A long hexadecimal name in a test's failure text, any that differs from run to run, taken as one mark.
+                @"DssHarness.Core\Orchestration\Flow\OlderReds.cs|Word: char.IsAsciiHexDigit",
                 // A GUID's digits in a record's mark.
                 @"DssHarness.Core\Orchestration\JournaledRecord.cs|MarkProblem: char.IsAsciiHexDigitLower",
                 // A quoted text's \uXXXX escapes, as the one printer of a text writes them.

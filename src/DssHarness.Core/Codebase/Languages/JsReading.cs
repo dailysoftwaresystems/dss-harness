@@ -407,7 +407,7 @@ internal sealed class JsReading
         {
             Words = _words,
             Candidates = _candidates,
-            Made = _extract.MadeAt([.. asked.Select(site => site.Site.At).Distinct().Order()]),
+            Ways = asked.Select(site => site.Site.At).Distinct().Select(at => (At: at, Way: _extract.WayAt(at))).Where(site => site.Way is not null).ToDictionary(site => site.At, site => site.Way!.Value),
             Given = _extract.GivenAt,
         };
     }
@@ -4322,6 +4322,20 @@ internal sealed class JsReading
         return function.Last + 1;
     }
 
+    /// <summary>What JavaScript calls of any value it has to turn into a text, a number or JSON, of one it awaits, and of one it goes over, by its iterator.</summary>
+    private static readonly HashSet<string> CalledByJavaScript = new(StringComparer.Ordinal) { "toString", "valueOf", "toJSON", "then", "next", "return", "throw" };
+
+    /// <summary>
+    /// Whether code may run <paramref name="node"/> and write no name of it: a constructor, which <c>new</c> runs by its type's name, and what JavaScript calls itself
+    /// (<see cref="CalledByJavaScript"/>). A member whose name is a symbol's is no node.
+    /// </summary>
+    internal static bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.SubKind == "constructor"
+            || (node.SubKind == "method" && node.Parent is not null && CalledByJavaScript.Contains(node.Name) && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal));
+    }
+
     /// <summary>The member node <see cref="Bound"/> makes, a member extending the type <paramref name="extends"/> where one is given; answers its key.</summary>
     private QualifiedName Callable(int start, int head, int nameAt, string name, FunctionShape function, ScanFrame frame, List<string> marks, List<(int Start, int End)> decorators, List<string> modifiers, string subKind, QualifiedName? seenIn, IReadOnlyList<string>? exports, string? extends = null)
     {
@@ -7107,6 +7121,7 @@ internal sealed class JsReading
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
             Only = JsTests.IsOnly(test.Made, test.Written),
+            Skips = ScanCalls.MaySkip(scan, at, test.Close, marks: group),
             SeenIn = _module ? QualifiedName.Of(_path) : null,
 
             // Declared by a function, it runs where that function is called: each test whose code calls shared() runs the
@@ -7669,8 +7684,8 @@ internal sealed record JsAsked(FileExtract Extract, IReadOnlyList<(JsSite Site, 
     /// <summary>The calls that make a test where what they call makes one, which only the compiler's links say: read again with what it said (<see cref="JsReading.Making"/>).</summary>
     public IReadOnlyList<JsCandidate> Candidates { get; init; } = [];
 
-    /// <summary>The variables of the file a name has a say in the value of as it is loaded, by where that name stands (<see cref="ScanExtract.MadeAt"/>).</summary>
-    public IReadOnlyDictionary<long, IReadOnlyList<QualifiedName>> Made { get; init; } = new Dictionary<long, IReadOnlyList<QualifiedName>>();
+    /// <summary>The way each name that has a say in the value of a variable of the file as it is loaded has it by, by where that name stands (<see cref="ScanExtract.WayAt"/>).</summary>
+    public IReadOnlyDictionary<long, int> Ways { get; init; } = new Dictionary<long, int>();
 
     /// <summary>Where the names stand that are given a value there, whatever they had (<see cref="ExtractReference.Gives"/>).</summary>
     public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();

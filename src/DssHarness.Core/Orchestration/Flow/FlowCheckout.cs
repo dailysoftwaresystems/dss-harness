@@ -120,15 +120,37 @@ public sealed record FlowCheckout(
     /// </summary>
     /// <param name="pullRequestBase">The pull-request step's base, filled; null where none is named.</param>
     private (string Said, bool OverStaged)? Start(string? pullRequestBase)
-        => Branch is null
-            ? ("the main checkout's HEAD is detached, and a run commits its work on a branch: check out a branch of its own for it", false)
-            : BaseBranch(pullRequestBase) is { } baseBranch && string.Equals(Branch, baseBranch, StringComparison.Ordinal)
-                ? ($"the main checkout is on '{Branch}', the branch the run's pull request is opened against, and a run commits its work on a branch of its own: create one for it and check it out", false)
-                : MergeInProgress
-                    ? ("a merge is under way in the main checkout, and a run folds its work into the tree the merge is writing: finish the merge, or abort it", false)
-                    : Staged.Count > 0
-                        ? ($"the main checkout has staged changes ({ReportText.Counted(Staged.Count, "path")}: {Names.Line(Staged, FlowRunResult.WholeIn(StagedList))}), and a run's commit stages what it folded alone: commit them, or unstage them", true)
-                        : null;
+        => Starts(pullRequestBase).Select(why => ((string Said, bool OverStaged)?)why).FirstOrDefault();
+
+    /// <summary>
+    /// Everything that keeps a run from starting from this checkout, each as <see cref="StartRefusal"/> would say it alone, in
+    /// the order its refusals are weighed: what a look before the start names all at once (<see cref="RunReadiness"/>).
+    /// </summary>
+    /// <param name="pullRequestBase">The pull-request step's base, filled; null where none is named.</param>
+    public IReadOnlyList<string> StartRefusals(string? pullRequestBase) => [.. Starts(pullRequestBase).Select(why => why.Said)];
+
+    /// <summary>Each reason a run cannot start from this checkout, in the order they are weighed.</summary>
+    private IEnumerable<(string Said, bool OverStaged)> Starts(string? pullRequestBase)
+    {
+        if (Branch is null)
+        {
+            yield return ("the main checkout's HEAD is detached, and a run commits its work on a branch: check out a branch of its own for it", false);
+        }
+        else if (BaseBranch(pullRequestBase) is { } baseBranch && string.Equals(Branch, baseBranch, StringComparison.Ordinal))
+        {
+            yield return ($"the main checkout is on '{Branch}', the branch the run's pull request is opened against, and a run commits its work on a branch of its own: create one for it and check it out", false);
+        }
+
+        if (MergeInProgress)
+        {
+            yield return ("a merge is under way in the main checkout, and a run folds its work into the tree the merge is writing: finish the merge, or abort it", false);
+        }
+
+        if (Staged.Count > 0)
+        {
+            yield return ($"the main checkout has staged changes ({ReportText.Counted(Staged.Count, "path")}: {Names.Line(Staged, FlowRunResult.WholeIn(StagedList))}), and a run's commit stages what it folded alone: commit them, or unstage them", true);
+        }
+    }
 
     /// <summary>
     /// What a run's start says where the branch its pull request is opened against (<see cref="BaseBranch"/>) cannot be
@@ -172,12 +194,11 @@ public sealed record FlowCheckout(
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
 
-        var branch = await gitClient.GetBranchAsync(root, cancellationToken).ConfigureAwait(false);
-        var merging = (await gitClient.ListMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false)).Count > 0;
+        var (branch, merging) = await gitClient.GetBranchAndMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false);
         var (status, head) = await gitClient.ReadStatusAtHeadAsync(root, cancellationToken).ConfigureAwait(false);
-        var remotes = await gitClient.ListRemotesAsync(root, cancellationToken).ConfigureAwait(false);
+        var (remotes, tracks) = await gitClient.RemotesAsync(root, cancellationToken).ConfigureAwait(false);
 
-        var tracked = branch is null ? null : await gitClient.TrackedRemoteAsync(root, branch, cancellationToken).ConfigureAwait(false);
+        var tracked = branch is null ? null : tracks.GetValueOrDefault(branch);
         // A branch may track a branch of this repository itself ('.'), which is no remote a pull request is opened on.
         var remote = named
             ?? (tracked is not null && remotes.Contains(tracked, StringComparer.Ordinal) ? tracked : null)
@@ -199,7 +220,7 @@ public sealed record FlowCheckout(
         return new FlowCheckout(
             branch,
             head,
-            merging,
+            merging.Count > 0,
             [.. status.Where(entry => entry.IsStaged).Select(entry => entry.Path.Text).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             [.. status.SelectMany(entry => entry.Paths).Select(path => path.Text).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             remotes,

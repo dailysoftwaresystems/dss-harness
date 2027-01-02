@@ -29,14 +29,22 @@ public sealed class SaidKeysTests
             }
         });
 
-        string read;
-
-        do
+        try
         {
-            read = said.ToString();
-            Assert.True(read.Length == 0 || read.EndsWith(said.NewLine, StringComparison.Ordinal), "a read ended within a line");
+            string read;
+
+            do
+            {
+                read = said.ToString();
+                Assert.True(read.Length == 0 || read.EndsWith(said.NewLine, StringComparison.Ordinal), "a read ended within a line");
+            }
+            while (!writing.Join(TimeSpan.Zero));
         }
-        while (!writing.Join(TimeSpan.Zero));
+        finally
+        {
+            // It writes a count of lines, so it ends by itself, and before the writer is let go of.
+            writing.Join();
+        }
 
         Assert.Equal(Lines, said.ToString().Split(said.NewLine, StringSplitOptions.RemoveEmptyEntries).Length);
     }

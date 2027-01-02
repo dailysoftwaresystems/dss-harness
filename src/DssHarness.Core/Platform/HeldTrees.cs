@@ -29,6 +29,26 @@ public static class HeldTrees
     /// <param name="marks">The marks of the trees a launch pins.</param>
     public static string Said(IEnumerable<string> marks) => string.Join(Between, marks);
 
+    /// <summary>Whether this process runs inside an isolation none of this tool's launches is known to have made: the system says it is isolated, and no mark came to it.</summary>
+    internal static bool InAnothers() => OfThisProcess.Count == 0 && Isolated();
+
+    /// <summary>
+    /// <paramref name="said"/>, the refusal of a record in the account's folder, with what to do where an isolation that is not this tool's closed that folder: only for a look that was
+    /// denied, for a record that is there and does not read is damaged wherever this runs.
+    /// </summary>
+    /// <param name="said">The refusal.</param>
+    /// <param name="met">What the look met.</param>
+    /// <param name="inAnothers">Whether this process runs in such an isolation (<see cref="InAnothers"/>).</param>
+    internal static string Closed(string said, Exception met, Func<bool> inAnothers)
+        => ClosedBy(met, inAnothers)
+            ? $"{said} This process runs inside an isolation that is not this tool's, which closes the account's folder to it: run it outside that isolation."
+            : said;
+
+    /// <summary>Whether <paramref name="met"/> is the denial of an isolation that is not this tool's (<see cref="Closed"/>).</summary>
+    /// <param name="met">What a look in the account's folder met.</param>
+    /// <param name="inAnothers">Whether this process runs in such an isolation (<see cref="InAnothers"/>).</param>
+    internal static bool ClosedBy(Exception met, Func<bool> inAnothers) => met is UnauthorizedAccessException && inAnothers();
+
     /// <summary>The marks <paramref name="said"/> holds, where this process is <paramref name="isolated"/>.</summary>
     /// <param name="said">What <see cref="Variable"/> holds; <see langword="null"/> where it is not set.</param>
     /// <param name="isolated">Whether the system says this process runs inside an isolation.</param>

@@ -1,6 +1,7 @@
 using System.Text;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -100,6 +101,17 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Whether the directory at <paramref name="path"/> is what is left of the repository at <paramref name="address"/>, whose deletion began and is not finished (<see cref="IGitClient.DeletionBegan"/>): by the tool's
+    /// own note alone, never by anything in the directory.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, as git spells its root.</param>
+    /// <param name="address">Where the directory sits under the worktrees root.</param>
+    /// <param name="path">The directory.</param>
+    /// <exception cref="HarnessException">It could not be told.</exception>
+    public bool DeletionBegan(string mainCheckoutRoot, WorktreeAddress address, string path)
+        => address.IsNested && _gitClient.DeletionBegan(path, mainCheckoutRoot, address.Name);
 
     /// <summary>
     /// The copy of a commit the engine keeps at <paramref name="path"/> - a repository of its own, made as an agent's is
@@ -204,7 +216,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         foreach (var candidate in candidates)
         {
-            if (await IsOneAsync(mainCheckoutRoot, candidate.Address, candidate.Path, () => Task.FromResult(objects), cancellationToken).ConfigureAwait(false))
+            // One being deleted is passed over: what is left of it is nobody's to work in or read.
+            if (!DeletionBegan(mainCheckoutRoot, candidate.Address, candidate.Path) && await IsOneAsync(mainCheckoutRoot, candidate.Address, candidate.Path, () => Task.FromResult(objects), cancellationToken).ConfigureAwait(false))
             {
                 found.Add(candidate);
             }
@@ -248,24 +261,29 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         var stamp = known is null ? null : SessionTrees.StampOf(path, _fileSystem);
 
-        // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark. An agent's tree is
-        // the work's, so a .git that is a link there is refused, never followed.
-        if (AgentRepositoryMark.Read(_fileSystem, path, workWrites: _ => true) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+        return await UnlessTakenAwayAsync(mainCheckoutRoot, address, path, AskedAsync).ConfigureAwait(false);
+
+        async Task<bool> AskedAsync()
         {
-            return false;
+            // Read by the tool itself through the directory's .git held: one taken away meanwhile holds no mark. An agent's tree is
+            // the work's, so a .git that is a link there is refused, never followed.
+            if (AgentRepositoryMark.Read(_fileSystem, path, workWrites: _ => true) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+            {
+                return false;
+            }
+
+            // The main checkout's own answer is asked outside the directory: one it cannot give fails the asking, whatever
+            // became of the directory.
+            var borrowed = await objects().ConfigureAwait(false);
+
+            if (!await AgentRepositoryMark.BorrowsAsync(_gitClient, path, borrowed, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            known?.KeepLentMark(path, mark, borrowed, stamp);
+            return true;
         }
-
-        // The main checkout's own answer is asked outside the directory: one it cannot give fails the asking, whatever
-        // became of the directory.
-        var borrowed = await objects().ConfigureAwait(false);
-
-        if (!await UnlessTakenAwayAsync(path, () => AgentRepositoryMark.BorrowsAsync(_gitClient, path, borrowed, cancellationToken)).ConfigureAwait(false))
-        {
-            return false;
-        }
-
-        known?.KeepLentMark(path, mark, borrowed, stamp);
-        return true;
     }
 
     /// <summary>
@@ -274,19 +292,22 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// engine's own of an agent that only read once its work is over, which runs beside the run's next steps - can take the
     /// directory from under git, which then cannot be started in it or cannot read it, and the failure that brings is the
     /// deletion's, never the asking's. Told as a directory holding no <c>.git</c> of its own once git failed, which is none
-    /// as one that held none before git was asked is: a failure in a directory that still holds its <c>.git</c> is git's,
+    /// as one that held none before git was asked is, or as one whose deletion is noted to have begun (<see cref="DeletionBegan"/>), which has part of it still: a failure in any other directory that still holds its <c>.git</c> is git's,
     /// raised, never read as no. Linux and macOS take a directory a process works in from under it; Windows refuses that
     /// deletion, and takes it only before git starts.
     /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
+    /// <param name="address">The directory's address there.</param>
     /// <param name="path">The directory git is asked in.</param>
     /// <param name="ask">The question.</param>
-    private async Task<bool> UnlessTakenAwayAsync(string path, Func<Task<bool>> ask)
+    private async Task<bool> UnlessTakenAwayAsync(string mainCheckoutRoot, WorktreeAddress address, string path, Func<Task<bool>> ask)
     {
         try
         {
             return await ask().ConfigureAwait(false);
         }
-        catch (Exception ex) when ((KnownCauses.Answerable(ex) || ex is ProgramStartException) && !WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, path))
+        catch (Exception ex) when ((KnownCauses.Answerable(ex) || KnownCauses.FileFailure(ex) || ex is ProgramStartException)
+            && (!WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, path) || DeletionBegan(mainCheckoutRoot, address, path)))
         {
             return false;
         }
@@ -355,7 +376,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
             if (!asked.Succeeded || asked.OutputLines is not [var directory, var ids, var cut])
             {
-                return Failed(address, path, $"where the main checkout keeps its objects, and in what format, could not be read: {asked.FailureSentence} Nothing was created.");
+                return Failed(address, path, $"where the main checkout keeps its objects, and in what format, could not be read: {asked.FailureSentence} Nothing was created.", git: !asked.NotAsked, held: asked.HeldBy);
             }
 
             source = new AgentRepositorySource(alone, directory, ids, cut == "true", stamp);
@@ -435,6 +456,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         IReadOnlyList<string>? submodules = null;
         var failed = GitFailure.Exit;
         var git = true;
+        LaunchHold? held = null;
 
         try
         {
@@ -447,11 +469,12 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             failure = ex.Message;
             failed = KnownCauses.CodeOfWhatStopped(ex);
             git = Unanswered.Is(ex);
+            held = LaunchHold.Of(ex);
         }
 
         return failure is null
             ? new AgentRepositoryMade(head, null, proved, submodules)
-            : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed, git);
+            : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed, git, held);
     }
 
     /// <summary>
@@ -510,7 +533,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         if (!checkedOut.Succeeded)
         {
-            return ($"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", null, null);
+            return (GitFailure.Said($"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", checkedOut), null, null);
         }
 
         // git's exit codes are not taken as proof: a hook, a filter or a scanner can take the tree away between git's
@@ -628,7 +651,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             made = await _gitClient.MakeRepositoryAsync(path, arguments, cancellationToken).ConfigureAwait(false);
         }
 
-        return made.Succeeded ? null : $"git could not make it: {made.FailureMessage}";
+        return made.Succeeded ? null : GitFailure.Said($"git could not make it: {made.FailureMessage}", made);
     }
 
     /// <summary>
@@ -750,7 +773,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             .ConfigureAwait(false);
 
         // git answers 1 where no key matches.
-        return !settings.Succeeded && (settings.ExitCode != 1 || settings.TimedOut) ? (null, $"the main checkout's configuration could not be read: {settings.FailureSentence}")
+        return !settings.Succeeded && (settings.ExitCode != 1 || settings.TimedOut) ? (null, GitFailure.Said($"the main checkout's configuration could not be read: {settings.FailureSentence}", settings))
             : (settings.Succeeded ? Values(settings.StandardOutput) : new Dictionary<string, string>(StringComparer.Ordinal), null);
     }
 
@@ -823,16 +846,17 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     }
 
     /// <summary>
-    /// Takes back a repository that could not be made whole: its directory, and the keepalive written for it. Never
+    /// Takes back a repository that could not be made whole: its directory, as a deletion takes one, that it began noted (<see cref="TreeGoneAsync"/>), and the keepalive written for it. Never
     /// interrupted. What it says follows the failure: that nothing was created, or what is left and how to remove it.
     /// </summary>
     private async Task<string> TakeBackAsync(string mainCheckoutRoot, WorktreeAddress address, string path)
     {
         var left = new List<string>();
+        var finish = false;
 
         try
         {
-            DeleteDirectory(mainCheckoutRoot, path);
+            await TreeGoneAsync(mainCheckoutRoot, address, path, noted => finish = noted, TimeProvider.System).ConfigureAwait(false);
         }
         catch (LinkOnTheWayException ex)
         {
@@ -840,7 +864,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            left.Add($"'{ReportText.Printable(path)}' could not be removed: {ex.Message.TrimEnd('.')}; delete it by hand");
+            left.Add($"'{ReportText.Printable(path)}' could not be removed: {ex.Message.TrimEnd('.')}; "
+                + (finish ? $"'{ToolPackage.Command} {WorktreeService.DeleteCommand} {address.Name}' finishes it" : "delete it by hand"));
         }
 
         foreach (var (reference, why) in await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, mainCheckoutRoot, address.Name, CancellationToken.None).ConfigureAwait(false))
@@ -853,14 +878,59 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             : $"What was made of it was taken back, but {ReportText.Clauses(left, "and")}.";
     }
 
+    /// <summary>
+    /// Removes the tree at <paramref name="path"/>, a repository of its own no check of which is to be kept true, inside the main checkout and through no link (<see cref="DeleteDirectory"/>): once every git of the
+    /// tool's in any process has let go of its mirror, none meeting it meanwhile (<see cref="IGitClient.HoldMirrorAsync"/>), and waiting for whatever else holds an entry of it for a moment
+    /// (<see cref="FileHolds.RemoveTreeAsync"/>). Only what ends the command at once ends the wait.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
+    /// <param name="address">Its address, for that it began to be noted (<see cref="IGitClient.DeletionBegins"/>); none noted where null, or of a copy.</param>
+    /// <param name="path">The tree.</param>
+    /// <param name="begins">Told, before anything goes, whether it was noted.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way; nothing is held, noted or removed.</exception>
+    public async Task TreeGoneAsync(string mainCheckoutRoot, WorktreeAddress? address, string path, Action<bool> begins, TimeProvider clock, HeldFreed? freed = null)
+    {
+        // Through a link, what stands there is another's: the removal refuses it, before anything is held or noted of it.
+        if (Inside(mainCheckoutRoot, path) && UnfollowedFiles.LinkOnTheWay(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), itself: true) is not null)
+        {
+            DeleteDirectory(mainCheckoutRoot, path);
+
+            return;
+        }
+
+        var (_, hold) = await _gitClient.HoldMirrorAsync(path, writes: null, FileHolds.StopOf(CancellationToken.None)).ConfigureAwait(false);
+
+        using (hold)
+        {
+            begins(address is { IsNested: true } && Noted(address));
+            await FileHolds.RemoveTreeAsync(path, () => DeleteDirectory(mainCheckoutRoot, path, freed), Waits.Told, clock, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        // One that cannot be noted goes all the same: nothing was to be made here, and what is left of it is said.
+        bool Noted(WorktreeAddress nested)
+        {
+            try
+            {
+                return _gitClient.DeletionBegins(path, mainCheckoutRoot, nested.Name);
+            }
+            catch (Exception unnoted) when (KnownCauses.Unplaced(unnoted))
+            {
+                return false;
+            }
+        }
+    }
+
     /// <summary>Deletes the directory a repository was made in, inside the main checkout by handles held from its root, as it was made: a link on the way is never followed.</summary>
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="path">The directory; nothing where none is there.</param>
-    public void DeleteDirectory(string mainCheckoutRoot, string path)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    public void DeleteDirectory(string mainCheckoutRoot, string path, HeldFreed? freed = null)
     {
         if (Inside(mainCheckoutRoot, path))
         {
-            UnfollowedFiles.DeleteDirectory(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path));
+            UnfollowedFiles.DeleteDirectory(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), freed);
         }
         else
         {
@@ -895,6 +965,6 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// The repository could not be made, in <paramref name="exitCode"/>: git's failing (<see cref="GitFailure.Exit"/>)
     /// where none is given, a file failure of the harness's own in its code (<see cref="KnownCauses.UnplacedCode"/>).
     /// </summary>
-    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = GitFailure.Exit, bool git = true)
-        => new(null, CommandOutcome.Failed(exitCode, $"{(address.IsCopy ? "The copy" : $"The repository '{address.Name}' works in")} could not be made at '{ReportText.Printable(path)}': {message}") with { GitFailed = git });
+    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = GitFailure.Exit, bool git = true, LaunchHold? held = null)
+        => new(null, CommandOutcome.Failed(exitCode, $"{(address.IsCopy ? "The copy" : $"The repository '{address.Name}' works in")} could not be made at '{ReportText.Printable(path)}': {message}") with { GitFailed = git, GitHeldBy = held });
 }

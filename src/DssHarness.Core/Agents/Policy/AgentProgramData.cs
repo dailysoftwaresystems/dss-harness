@@ -68,7 +68,7 @@ internal static class AgentProgramData
     private static readonly IReadOnlyDictionary<string, Reading> Readings = new Dictionary<string, Reading>(StringComparer.Ordinal)
     {
         ["python"] = new("BEIOPRSbdqsuvx"), ["py"] = new("BEIOPRSbdqsuvx"),
-        ["node"] = new(Flags: ["--no-warnings", "--trace-warnings", "--trace-uncaught", "--enable-source-maps", "--experimental-strip-types"], Files: Sources),
+        ["node"] = new(Flags: ["--no-warnings", "--trace-warnings", "--trace-uncaught", "--enable-source-maps", "--strip-types", "--no-strip-types", "--experimental-strip-types", "--no-experimental-strip-types"], Files: Sources),
         ["deno"] = new("Aq", ["--allow-all", "--allow-read", "--allow-write", "--allow-net", "--allow-env", "--quiet", "--no-prompt"], ["run"], Sources), ["bun"] = new(Files: Sources),
         ["ruby"] = new("w"), ["perl"] = new("w"), ["php"] = new(), ["lua"] = new(), ["julia"] = new(), ["java"] = new(First: ["-jar"], Files: [".jar", ".java"]), ["dotnet"] = new(First: ["exec"], Files: [".dll", ".exe"]),
     };

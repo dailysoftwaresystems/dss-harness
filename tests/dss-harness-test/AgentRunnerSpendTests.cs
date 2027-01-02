@@ -604,10 +604,13 @@ public sealed class AgentRunnerSpendTests
     /// <summary>
     /// A step budgeted in dollars is never started on a model without a price of each kind its client is billed by, on
     /// every client and before any is taken: a claude-code launch writes both caches, so a model priced for input and
-    /// output alone is refused, naming the keys to fill - its cost could never be charged to the budget.
+    /// output alone is refused, naming the keys to fill - its cost could never be charged to the budget. So is a step no
+    /// bound of its own holds, in a run that budgets dollars.
     /// </summary>
-    [Fact]
-    public async Task AStepBudgetedInDollars_IsNeverStarted_OnAModelWithoutThePricesItsClientIsBilledBy()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepBudgetedInDollars_IsNeverStarted_OnAModelWithoutThePricesItsClientIsBilledBy(bool byItsRun)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -618,7 +621,7 @@ public sealed class AgentRunnerSpendTests
         var runner = new AgentRunner([code], harness.FileSystem, Elevation.User, TimeProvider.System);
 
         var result = await runner.RunAsync(
-            Step([Entry(client: code.Name)], new Spent(), temp) with { Limits = new AgentLimits(10, 5m, null, null) },
+            Step([Entry(client: code.Name)], new Spent(), temp) with { Limits = new AgentLimits(10, byItsRun ? null : 5m, null, null) { RunsDollars = byItsRun } },
             events: null,
             Token);
 
@@ -736,6 +739,37 @@ public sealed class AgentRunnerSpendTests
 
         Assert.Equal((AgentRunStatus.HandedOff, AgentRunner.PausedAtTheGate, (string?)null), (result.Status, result.Handoff!.WhyNone, result.LastModel));
         Assert.Equal(0, asked);
+    }
+
+    /// <summary>
+    /// A launch every place of whose lane is taken says so before it waits, in its stream and to the run, with the setting that
+    /// gives the lane its places, and says that it is over as it begins. Red where it stands with nothing said.
+    /// </summary>
+    [Fact]
+    public async Task ALaunchWaitingForAPlaceOfItsLane_IsSaid_ToTheRunToo_UntilItBegins()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var gates = new ClientGates(clock, (_, _) => Task.CompletedTask);
+        var place = await LaneOfTheKey(gates, "WORK_KEY").EnterAsync(0, Token);
+        var client = new Scripted("claude-api") { Script = (_, _, _) => Task.FromResult(new AgentRunResult(AgentRunStatus.Completed, FinalText: "done")) };
+        var runner = new AgentRunner([client], harness.FileSystem, Elevation.User, clock, gates);
+        var told = new List<string?>();
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new List<AgentEvent>();
+
+        var run = runner.RunAsync(
+            Step([Entry()], new Spent(), temp) with { WaitsFor = why => { told.Add(why); waits.TrySetResult(); } },
+            new Collecting(seen, new TaskCompletionSource<WaitingToRetry>()),
+            Token);
+        await waits.Task.WaitAsync(TestBound.Hang, Token);
+        Assert.Equal([ClientGate.PlacesTaken(1)], told);
+
+        place.Dispose();
+        Assert.Equal(AgentRunStatus.Completed, (await run.WaitAsync(TestBound.Hang, Token)).Status);
+        Assert.Equal([ClientGate.PlacesTaken(1), null], told);
+        Assert.Contains($"the launch waits for {ClientGate.PlacesTaken(1)}", seen.OfType<Notice>().Select(notice => notice.Text));
     }
 
     /// <summary>

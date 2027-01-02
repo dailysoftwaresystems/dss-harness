@@ -98,16 +98,15 @@ public sealed record ContextPackRequest(string Prompt, Func<string, bool> MayRea
 /// <summary>
 /// A step's context pack: its page 1 - the text pushed at the head of its first message where its step pushes its pack,
 /// and the first page the graph tool's <c>pack</c> serves where it does not - what it was made of, and the pages after
-/// it, laid once whole from the same walk as the pack was (<see cref="Page"/>).
+/// it, each laid as it is first asked for, the walk going on from where the page before it ended (<see cref="Page"/>).
 /// </summary>
 /// <param name="Text">Page 1, line by line: its first line, the nodes, its last line; empty where the pack's page size is 0, or too small to hold its first and last lines.</param>
 /// <param name="Seeds">The nodes it was seeded from, each once, with why: what the step's records say it started from.</param>
 /// <param name="Nodes">The nodes page 1 lists, by id, each once, in the order it lists them.</param>
 /// <param name="Lines">Each line page 1 lists a node or a declaration taken out by, in order, as it writes it: what a delta gives of the pack a conversation was not given.</param>
 /// <param name="Tokens">Page 1's estimated tokens (<see cref="EstimatedTokens"/>).</param>
-/// <param name="Refused">How many nodes the step's read rule left out of the walk the pack was laid from, whole.</param>
-/// <param name="Near">How near each node is to the step's work, which the <c>graph</c> tool's <c>find</c> breaks a tie by.</param>
-public sealed record ContextPack(string Text, IReadOnlyList<ContextPackSeed> Seeds, IReadOnlyList<string> Nodes, IReadOnlyList<ContextPackLine> Lines, int Tokens, int Refused, GraphNearness Near)
+/// <param name="Refused">How many nodes the step's read rule left out of the walk as page 1 was laid.</param>
+public sealed record ContextPack(string Text, IReadOnlyList<ContextPackSeed> Seeds, IReadOnlyList<string> Nodes, IReadOnlyList<ContextPackLine> Lines, int Tokens, int Refused)
 {
     /// <summary>The pack's pages, page 1 among them; null where it has none.</summary>
     internal GraphTextPages? Paged { get; init; }
@@ -116,14 +115,12 @@ public sealed record ContextPack(string Text, IReadOnlyList<ContextPackSeed> See
     public bool More => Paged?.Page(1) is { Last: false };
 
     /// <summary>
-    /// Page <paramref name="page"/> of the pack, from 1: laid with the pack, whole, when it was made - every page's last
-    /// line naming the total - and read from what was laid; null where the pack ends before it, or has no page at all.
+    /// Page <paramref name="page"/> of the pack, from 1: laid the first time it is asked, after those before it, from the view
+    /// the pack was made of - as that stood then, whatever was edited or synced since - and read from what was laid after;
+    /// null where the pack ends before it, or has no page at all.
     /// </summary>
     /// <param name="page">The page asked, from 1.</param>
     public GraphTextPage? Page(int page) => Paged?.Page(page);
-
-    /// <summary>How many pages the pack holds; null where it has none.</summary>
-    public int? Pages => Paged?.Count;
 }
 
 /// <summary>One line of a pack that lists a node, or a declaration taken out.</summary>
@@ -244,8 +241,8 @@ public static partial class CodebaseContextPack
     /// </summary>
     /// <param name="queries">The view walked.</param>
     /// <param name="changed">The declarations changed, each with its weight and its order.</param>
-    /// <param name="goesThrough">Whether a node reached is listed and gone through: one the reader may not read is neither.</param>
-    public static IEnumerable<GraphWalked> Impact(CodebaseGraphQueries queries, IEnumerable<GraphWalked> changed, Func<GraphCard, bool> goesThrough)
+    /// <param name="goesThrough">Whether a node reached, by its id, is listed and gone through: one the reader may not read is neither.</param>
+    public static IEnumerable<GraphWalked> Impact(CodebaseGraphQueries queries, IEnumerable<GraphWalked> changed, Func<string, bool> goesThrough)
     {
         ArgumentNullException.ThrowIfNull(queries);
         ArgumentNullException.ThrowIfNull(changed);
@@ -256,12 +253,12 @@ public static partial class CodebaseContextPack
 
     /// <summary>
     /// The walk over <paramref name="edges"/> of <paramref name="queries"/>' view (<see cref="Walk"/>):
-    /// a node whose card <paramref name="goesThrough"/> refuses is neither settled nor gone through; one no answer lists
+    /// a node <paramref name="goesThrough"/> refuses is neither settled nor gone through; one no answer lists
     /// (<see cref="CodebaseGraphQueries.IsListed"/>), which has nothing to read, is never asked of, and one an answer passes
     /// over (<see cref="CodebaseGraphQueries.IsPassed"/>) is no hop of its own.
     /// </summary>
-    internal static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<GraphCard, bool> goesThrough)
-        => Walk(sources, id => queries.StepsPassing(id, edges), impact, id => !queries.IsListed(id) || goesThrough(queries.Card(id)), queries.IsPassed);
+    internal static IEnumerable<GraphWalked> BestFirst(CodebaseGraphQueries queries, IEnumerable<GraphWalked> sources, IReadOnlyList<(GraphSide Side, string Kind)> edges, bool impact, Func<string, bool> goesThrough, Func<IEnumerable<GraphWalked>>? later = null)
+        => Walk(sources, id => queries.StepsPassing(id, edges), impact, id => !queries.IsListed(id) || goesThrough(id), queries.IsPassed, later);
 
     /// <summary>
     /// The one walk: from <paramref name="sources"/> by the <paramref name="steps"/> of each place reached, best first, as
@@ -287,7 +284,12 @@ public static partial class CodebaseContextPack
     /// <param name="impact">Whether it walks a change's impact, whose tests lead.</param>
     /// <param name="goesThrough">Whether a place reached is settled and gone through, by its id.</param>
     /// <param name="isPassed">Whether a place is passed over, by its id.</param>
-    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough, Func<string, bool> isPassed)
+    /// <param name="later">
+    /// Sources given only where the walk comes to them, each of <see cref="WordWeight"/> at most and of an order after every
+    /// one of <paramref name="sources"/>: asked once, as nothing of that weight is left to settle, so the walk is the one it
+    /// would be with them given at its beginning. Null where there are none.
+    /// </param>
+    internal static IEnumerable<GraphWalked> Walk(IEnumerable<GraphWalked> sources, Func<string, IReadOnlyList<GraphStep>> steps, bool impact, Func<string, bool> goesThrough, Func<string, bool> isPassed, Func<IEnumerable<GraphWalked>>? later = null)
     {
         var queue = new PriorityQueue<GraphWalked, GraphWalked>(ReachOrder.Instance);
         var best = new Dictionary<string, GraphWalked>(StringComparer.Ordinal);
@@ -314,8 +316,23 @@ public static partial class CodebaseContextPack
             Offer(source);
         }
 
-        while (queue.TryDequeue(out var reach, out _))
+        while (true)
         {
+            if (later is not null && !(queue.TryPeek(out var next, out _) && next.Score >= WordWeight))
+            {
+                foreach (var source in later())
+                {
+                    Offer(source);
+                }
+
+                later = null;
+            }
+
+            if (!queue.TryDequeue(out var reach, out _))
+            {
+                yield break;
+            }
+
             // A reach a better one came after is passed over: a place is settled once, at its best.
             if (!settled.Add(PlaceOf(reach.Id, reach.By)))
             {
@@ -350,7 +367,7 @@ public static partial class CodebaseContextPack
         }
     }
 
-    /// <summary>Makes the pack of <paramref name="request"/> from <paramref name="queries"/>' view: its page 1, and the rest laid once whole with it.</summary>
+    /// <summary>Makes the pack of <paramref name="request"/> from <paramref name="queries"/>' view: its page 1, and each later page once it is asked.</summary>
     /// <param name="queries">The step's view, synced at its start.</param>
     /// <param name="request">The step's filled prompt and what it says of its work.</param>
     public static ContextPack Make(CodebaseGraphQueries queries, ContextPackRequest request)
@@ -363,6 +380,26 @@ public static partial class CodebaseContextPack
         ArgumentOutOfRangeException.ThrowIfNegative(request.Tokens);
 
         return new Packing(queries, request with { MayRead = OncePerFile(request.MayRead) }).Make();
+    }
+
+    /// <summary>
+    /// How near each node of <paramref name="queries"/>' view is to the work <paramref name="request"/> says, for the ties of
+    /// <c>find</c>: nothing is read until a tie asks, and then the walk of the request's pack goes only as far as page 1 of it
+    /// would hold - the view's names are weighed against the prompt's words only where what the work names, was given and
+    /// writes does not fill that page - with no page kept.
+    /// </summary>
+    /// <param name="queries">The view, as the pack of the same work is made of.</param>
+    /// <param name="request">The step's filled prompt and what it says of its work.</param>
+    public static GraphNearness NearOf(CodebaseGraphQueries queries, ContextPackRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(queries);
+        ArgumentNullException.ThrowIfNull(request);
+
+        return new GraphNearness(
+            () => new Packing(queries, request with { MayRead = OncePerFile(request.MayRead) }).Reached(),
+            request.Writes,
+            request.Changes?.Files ?? [],
+            Identifier().Matches(request.Prompt).Select(match => match.Value));
     }
 
     /// <summary>
@@ -420,6 +457,7 @@ public static partial class CodebaseContextPack
             (CodeEdgeKinds.Calls, GraphSide.Out) => "called by",
             (CodeEdgeKinds.Instantiates, GraphSide.In) => "makes",
             (CodeEdgeKinds.References, GraphSide.In) => "names",
+            (CodeEdgeKinds.Measures, GraphSide.In) => "goes by the layout of",
             (CodeEdgeKinds.Inherits, GraphSide.Out) => "base of",
             (CodeEdgeKinds.Inherits, GraphSide.In) => "derives from",
             (CodeEdgeKinds.MixesIn, GraphSide.Out) => "mixed into",
@@ -470,42 +508,52 @@ public static partial class CodebaseContextPack
         public ContextPack Make()
         {
             Seeded();
+            Worded();
 
+            List<ContextPackSeed> seeds = [.. _seeded.Values.OrderBy(seed => seed.Order).Select(seed => new ContextPackSeed(seed.Id, seed.Why))];
+            var page = Pages(worded: null);
+
+            if (page?.Page(1) is not { } one)
+            {
+                return new ContextPack(string.Empty, seeds, [], [], 0, _refused.Count);
+            }
+
+            List<ContextPackLine> lines = [.. one.Lines.Where(line => !string.Equals(line.Caption, NotCompared, StringComparison.Ordinal)).Select(line => new ContextPackLine(line.Id, line.Text))];
+            return new ContextPack(one.Text, seeds, one.Nodes, lines, one.Tokens, _refused.Count) { Paged = page };
+        }
+
+        /// <summary>What is nearest the work: the nodes page 1 of its pack lists and those of the working sets it was given - and the files its prompt names.</summary>
+        public (IEnumerable<string> Ids, IEnumerable<string> Paths) Reached()
+        {
+            Seeded();
+
+            var nodes = Pages(worded: Worded)?.Page(1)?.Nodes ?? [];
+
+            return ([.. nodes, .. request.Worked.Select(worked => worked.Id)], _namedPaths);
+        }
+
+        /// <summary>
+        /// The pack's pages, each laid as it is first asked, from this same view: a prompt's words match most of a large tree,
+        /// whose pages hardly a step asks for, so no page says how many there are. Null where the request asks for no pack.
+        /// </summary>
+        /// <param name="worded">Gives the seeds of the prompt's words as the walk comes to them; null where they are seeded already.</param>
+        private GraphTextPages? Pages(Func<IEnumerable<Seed>>? worded)
+        {
             var changed = request.From == ContextPackFrom.Changes && request.Changes is { } read ? Changed(read) : null;
             var uncompared = Uncompared();
             var first = FirstLine(changed?.Lines.Count ?? 0, uncompared.Count);
 
             _taskCaption = changed is { Lines.Count: > 0 } ? "the task:" : null;
 
-            List<ContextPackSeed> seeds = [.. _seeded.Values.OrderBy(seed => seed.Order).Select(seed => new ContextPackSeed(seed.Id, seed.Why))];
-
-            // The pack is laid whole as it is made: every page's last line names the total, exact on every page and not
-            // only the last, and no later ask lays anything again.
-            var page = request.Tokens == 0 ? null : new GraphTextPages(Lines(uncompared, changed), request.Tokens, number => number == 1 ? first : $"codebase graph: context pack page {Number(number)}", Last, ByFile);
-            var one = page?.Page(1);
-            var nodes = one?.Nodes ?? [];
-            var near = new GraphNearness(
-                [.. nodes, .. request.Worked.Select(worked => worked.Id)],
-                request.Writes,
-                request.Changes?.Files ?? [],
-                _namedPaths,
-                Identifier().Matches(request.Prompt).Select(match => match.Value));
-
-            if (one is null)
-            {
-                return new ContextPack(string.Empty, seeds, [], [], 0, _refused.Count, near);
-            }
-
-            List<ContextPackLine> lines = [.. one.Lines.Where(line => !string.Equals(line.Caption, NotCompared, StringComparison.Ordinal)).Select(line => new ContextPackLine(line.Id, line.Text))];
-            return new ContextPack(one.Text, seeds, nodes, lines, one.Tokens, _refused.Count, near) { Paged = page };
+            return request.Tokens == 0 ? null : GraphTextPages.AsAsked(Lines(uncompared, changed, worded), request.Tokens, number => number == 1 ? first : $"codebase graph: context pack page {Number(number)}", Last, ByFile);
         }
 
         /// <summary>
-        /// Every line of the pack, in the order its pages give them, read to the end of the walk: each changed file that
+        /// Every line of the pack, in the order its pages give them, read as far as its pages are asked: each changed file that
         /// could not be compared and each doubt of which changed, then the declarations the work changed, then their impact
         /// set best first, then what the task gives best first - each node listed once, by the first that reaches it.
         /// </summary>
-        private IEnumerable<GraphTextLine> Lines(IReadOnlyList<CodeUncomparedFile> uncompared, (List<Entry> Lines, List<GraphCard> Held)? changed)
+        private IEnumerable<GraphTextLine> Lines(IReadOnlyList<CodeUncomparedFile> uncompared, (List<Entry> Lines, List<GraphCard> Held)? changed, Func<IEnumerable<Seed>>? worded)
         {
             foreach (var file in uncompared)
             {
@@ -539,9 +587,9 @@ public static partial class CodebaseContextPack
                 }
             }
 
-            var seeds = _seeds.Select(seed => new GraphWalked(seed.Id, seed.Weight, seed.Order, 0) { Why = seed.Why });
+            static GraphWalked From(Seed seed) => new(seed.Id, seed.Weight, seed.Order, 0) { Why = seed.Why };
 
-            foreach (var line in Section(_taskCaption, BestFirst(queries, seeds, Walked, impact: false, Reads)))
+            foreach (var line in Section(_taskCaption, BestFirst(queries, _seeds.Select(From), Walked, impact: false, Reads, worded is null ? null : () => worded().Select(From))))
             {
                 yield return line;
             }
@@ -602,21 +650,21 @@ public static partial class CodebaseContextPack
                 : card;
 
         /// <summary>
-        /// Every seed, in the order the walk takes them: what the prompt names, the classes' sites and homes, the working sets,
-        /// the files the step writes, and every node the prompt's words match, each weighed by its score's part of the best's.
+        /// The seeds the walk takes first, in its order: what the prompt names, the classes' sites and homes, the working sets
+        /// and the files the step writes. Those of the prompt's words come after them (<see cref="Worded"/>).
         /// </summary>
         private void Seeded()
         {
             foreach (var (card, weight, why, kind) in Named())
             {
-                Seed(card, weight, why, kind);
+                Seed(card.Id, card.Path, weight, why, kind);
             }
 
             foreach (var closure in request.Closure)
             {
                 foreach (var (card, weight, why) in AtSite(closure))
                 {
-                    Seed(card, weight, why, SeedKind.Closure);
+                    Seed(card.Id, card.Path, weight, why, SeedKind.Closure);
                 }
             }
 
@@ -625,43 +673,54 @@ public static partial class CodebaseContextPack
                 // Weighed by use: each touch past the first adds a part of what is left of one, never a whole one, so an
                 // edited node stays above every node that was not.
                 var weight = (worked.Edited ? EditedWeight : NamedWeight) + 1 - (1.0 / Math.Max(1, worked.Uses));
-                Seed(queries.Card(worked.Id), weight, worked.Edited ? "edited before" : "used before", SeedKind.Worked);
+                Seed(worked.Id, queries.CardPathOf(worked.Id), weight, worked.Edited ? "edited before" : "used before", SeedKind.Worked);
             }
 
             foreach (var path in queries.Paths.Where(request.Writes).Order(StringComparer.Ordinal))
             {
-                foreach (var card in Declarations(path))
+                foreach (var id in queries.OutlinedIn(path, CodeNodeKinds.Declarations))
                 {
-                    Seed(card, WrittenWeight, "in a file the step writes", SeedKind.Written);
+                    Seed(id, path, WrittenWeight, "in a file the step writes", SeedKind.Written);
                 }
             }
+        }
+
+        /// <summary>
+        /// Seeds every node the prompt's words match, after every other seed, each weighed by its score's part of the best's -
+        /// <see cref="WordWeight"/> at most -, and gives those: every name of the view is weighed for it.
+        /// </summary>
+        private IReadOnlyList<Seed> Worded()
+        {
+            var before = _seeds.Count;
 
             if (!string.IsNullOrWhiteSpace(request.Prompt))
             {
-                var matched = queries.Scored(request.Prompt).Where(scored => Declares(scored.Card) && Reads(scored.Card)).ToList();
+                var matched = queries.Scored(request.Prompt).Where(scored => CodeNodeKinds.Declarations.Contains(scored.Named.Kind, StringComparer.Ordinal) && Reads(scored.Named.Id, scored.Named.Path)).ToList();
                 var best = matched.Count == 0 ? 0 : matched.Max(scored => scored.Score);
 
-                foreach (var (card, score) in matched)
+                foreach (var (named, score) in matched)
                 {
-                    Seed(card, WordWeight * score / best, "matches the task", SeedKind.Words);
+                    Seed(named.Id, named.Path, WordWeight * score / best, "matches the task", SeedKind.Words);
                 }
             }
+
+            return _seeds[before..];
         }
 
         /// <summary>
         /// A seed, where the step may read its node and no seed of it before weighs as much; the node is recorded by its
         /// heaviest seed, the first of equals - the one its own line is reached by.
         /// </summary>
-        private void Seed(GraphCard card, double weight, string why, SeedKind kind)
+        private void Seed(string id, string path, double weight, string why, SeedKind kind)
         {
-            if (!Reads(card) || (_seeded.TryGetValue(card.Id, out var had) && had.Weight >= weight))
+            if (!Reads(id, path) || (_seeded.TryGetValue(id, out var had) && had.Weight >= weight))
             {
                 return;
             }
 
-            var seed = new Seed(card.Id, weight, why, _seeds.Count, kind);
+            var seed = new Seed(id, weight, why, _seeds.Count, kind);
             _seeds.Add(seed);
-            _seeded[card.Id] = seed;
+            _seeded[id] = seed;
         }
 
         /// <summary>
@@ -812,8 +871,6 @@ public static partial class CodebaseContextPack
 
             return declared;
         }
-
-        private static bool Declares(GraphCard card) => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal);
 
         /// <summary>
         /// The declarations changed the step may read - each with where its lines differ, one moved between files said so,
@@ -989,32 +1046,36 @@ public static partial class CodebaseContextPack
 
         /// <summary>
         /// A page's last line: how many nodes it lists and its tokens of the page's size, and where the pack goes on - nothing
-        /// left out where it is one page; else which page of how many, and how to ask for the next, or that it is the last -
-        /// and how many nodes the read rule left out of the walk, its whole count on every page, for every line is laid
-        /// before any page is written.
+        /// left out where it is one page; else which page it is, that more follows and how to ask for the next, or that it is
+        /// the last - and how many nodes the read rule left out of the walk so far, of the whole walk on the last.
         /// </summary>
         private string Last(GraphTextPageEnd end)
         {
             var nodes = end.Nodes.Count;
-            var of = $"context pack page {Number(end.Page)} of {Number(end.Pages)}";
+            var of = $"context pack page {Number(end.Page)}";
             var where = end is { Last: true, Page: 1 } ? "nothing left out"
                 : end.Last ? $"{of} · the last"
-                : request.Asks ? $"{of} · ask graph for pack with page: {Number(end.Page + 1)} for the next"
-                : $"{of} · the rest is on the pages after it, which a step whose graph is tools asks the graph for";
+                : request.Asks ? $"{of} · more follows: ask graph for pack with page: {Number(end.Page + 1)} for the next"
+                : $"{of} · more follows on the pages after it, which a step whose graph is tools asks the graph for";
             var line = $"{ReportText.Counted(nodes, "node")}, ~{Number(end.Tokens)} of {Number(request.Tokens)} tokens; {where}";
 
-            return _refused.Count == 0 ? line : $"{line}; {Number(_refused.Count)} in files the step may not read left out";
+            return _refused.Count == 0 ? line : $"{line}; {Number(_refused.Count)} in files the step may not read left out{(end.Last ? string.Empty : " so far")}";
         }
 
         /// <summary>Whether the step may read <paramref name="card"/>'s file, a node it may not counted as left out.</summary>
-        private bool Reads(GraphCard card)
+        private bool Reads(GraphCard card) => Reads(card.Id, card.Path);
+
+        /// <summary>Whether the step may read the file of the node <paramref name="id"/>, a node it may not counted as left out.</summary>
+        private bool Reads(string id) => Reads(id, queries.CardPathOf(id));
+
+        private bool Reads(string id, string path)
         {
-            if (request.MayRead(card.Path))
+            if (request.MayRead(path))
             {
                 return true;
             }
 
-            _refused.Add(card.Id);
+            _refused.Add(id);
             return false;
         }
 

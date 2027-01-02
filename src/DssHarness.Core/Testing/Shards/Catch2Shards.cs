@@ -149,6 +149,9 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     /// <inheritdoc/>
     public string Runner => "Catch2";
 
+    /// <inheritdoc/>
+    public string? TakesWhole => null;
+
     /// <summary>The releases of Catch2 whose own code was read for what a run of it ends with.</summary>
     private static readonly RunnerReleases Releases = RunnerReleases.Lines("Catch2", new Version(3, 16));
 

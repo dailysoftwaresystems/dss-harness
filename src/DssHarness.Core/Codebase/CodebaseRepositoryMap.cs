@@ -7,8 +7,9 @@ namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// The repository map ("The repository map"): the tree at a glance, given at the head of a conversation's first message
-/// - a run's, made once for each ground of reads its steps share from the base as it stands when the first graphed reason
-/// step of that ground is given its prompt, and raised for the run's task, and a side-task's, made once from the base as it stands when the side-task opens - a cache every later
+/// of a step whose graph is <c>map</c>, and asked of the tool's <c>map</c> by one that has the tool - a run's, made once for
+/// each ground of reads its steps share from the base as it stands when the first step of that ground is pushed it or asks
+/// for it, and raised for the run's task, and a side-task's, made once from the base as it stands when it is first asked - a cache every later
 /// message reads as it is, while the pack and the tool say what the tree is now.
 /// </summary>
 public static class CodebaseRepositoryMap
@@ -41,14 +42,14 @@ public static class CodebaseRepositoryMap
             + $"{ReportText.Counted(queries.FileCount, "file")} and {ReportText.Counted(queries.DeclarationCount, "declaration")}: the graph tool answers for the tree as it is now";
 
         readable = readable is null ? null : CodebaseContextPack.OncePerFile(readable);
-        var overview = queries.Overview();
-        var central = queries.Central(terms).Where(card => readable?.Invoke(card.Path) != false).ToList();
+        var (projects, directories) = queries.Tops();
+        var central = queries.CentralIds(terms).Where(id => readable?.Invoke(queries.CardPathOf(id)) != false).ToList();
 
         List<GraphTextLine> lines =
         [
-            .. overview.Projects.Where(project => readable?.Invoke(project.Path) != false).Select(project => new GraphTextLine(null, $"{project.Qualified} ({GraphLines.Of(project)})")),
-            .. overview.Directories.Select(directory => new GraphTextLine(null, $"{directory.Directory} {directory.Files.Count} files")),
-            .. central.Select(card => new GraphTextLine(null, GraphLines.Of(card))),
+            .. projects.Where(project => readable?.Invoke(project.Path) != false).Select(project => new GraphTextLine(null, $"{project.Qualified} ({GraphLines.Of(project)})")),
+            .. directories.Select(directory => new GraphTextLine(null, $"{directory.Directory} {directory.Files.Count} files")),
+            .. central.Select(id => new GraphTextLine(null, GraphLines.Of(queries.Card(id)))),
         ];
 
         // The map's page is its tokens' bytes, and its header - page 1's first line - is held whatever the size. A page's
@@ -88,7 +89,7 @@ public static class CodebaseRepositoryMap
         return digits > 0
             && int.TryParse(line.AsSpan(Opening.Length, digits), NumberStyles.None, CultureInfo.InvariantCulture, out var pages)
             && pages > 1
-            && string.Equals(Last(new GraphTextPageEnd(1, [], pages, 0)), line, StringComparison.Ordinal)
+            && string.Equals(Last(new GraphTextPageEnd(1, [], pages, 0, Last: false)), line, StringComparison.Ordinal)
                 ? pages
                 : 1;
     }

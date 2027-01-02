@@ -1124,6 +1124,59 @@ public sealed class CommandPipelineTests : IDisposable
     }
 
     /// <summary>
+    /// Windows is asked when it started only as a record of zeros is read, on Windows and in a WSL distribution of it, through the operation's own service - and what asks it is
+    /// built no sooner. Red where an operation builds it as it begins, which ends one on a machine this build cannot run on before it can say so, or where a record is judged by nobody.
+    /// </summary>
+    [Fact]
+    public async Task WhatAsksWindows_IsBuiltOnlyAsARecordOfZerosIsRead()
+    {
+        using var temp = new TempDirectory(AppContext.BaseDirectory, "asks-windows-");
+        var path = temp.WriteFile("lock.json", new string('\0', 64));
+        File.SetLastWriteTimeUtc(path, new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+
+        var files = new HarnessFactory().FileSystem;
+        var windows = Substitute.For<IWindowsHost>();
+        windows.StartAsync(Arg.Any<CancellationToken>()).Returns(new WindowsStartTold(DateTime.UtcNow, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", null));
+        var built = 0;
+        var error = new StringWriter();
+        var options = new SessionOptions { Command = HostAgentProtocol.CommandName, Prompting = false, Origin = CommandOrigin.Agent };
+        var host = new DssHarnessHost(
+            (_, operation) => TestRegistrations.Of(options, operation, output: provider => new ConsoleHarnessOutput(new StringWriter(), error, verbose: false, provider.GetRequiredService<HomeShorthand>()))
+                .AddSingleton(_ =>
+                {
+                    built++;
+                    return windows;
+                })
+                .BuildServiceProvider());
+        var asks = OperatingSystem.IsWindows() || (OperatingSystem.IsLinux() && WslKernel.Says(PlatformId.Linux, files)) ? 1 : 0;
+        (int Before, int After)? seen = null;
+        List<string>? held = ["unread"];
+
+        var session = host.Begin(options);
+
+        await using (session.ConfigureAwait(false))
+        {
+            var completion = await session.RunAsync(
+                (_, _) =>
+                {
+                    var before = built;
+                    held = MachineWideFile.ReadHolds<List<string>>(files, path, why => $"It could not be read: {why.Message}.", "Remove it.");
+                    seen = (before, built);
+                    return Task.FromResult(CommandOutcome.Ok("read"));
+                },
+                TestContext.Current.CancellationToken);
+
+            Assert.True(completion.ExitCode == HarnessExit.Success, error.ToString());
+        }
+
+        // Read as the body ends: what an operation's own end builds is its own matter.
+        Assert.Equal((0, asks), seen);
+        Assert.Null(held);
+        await windows.Received(asks).StartAsync(Arg.Any<CancellationToken>());
+        Assert.Contains("holds nothing but zeros", error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A host whose home leads past a place its walk of links cannot see past serves what it is asked all the same: the
     /// output every line is written through is built before the lifecycle that would say what went wrong, so it is built
     /// whatever the home is, and says once, under <c>--verbose</c>, why a path may still spell the home.

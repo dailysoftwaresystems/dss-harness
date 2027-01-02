@@ -23,6 +23,18 @@ public static class CoreParts
     /// <summary>The core and each of its parts that loaded, in that order: what the one scan of the core reads.</summary>
     public static IReadOnlyList<Assembly> All => Loaded.All;
 
+    /// <summary>The namespace of the codebase graph's contracts, below which every contract a part answers is.</summary>
+    private const string Answered = "DssHarness.Core.Codebase";
+
+    /// <summary>
+    /// Where the implementations of <paramref name="contract"/> are looked for: the core, and each of its parts for a contract of the
+    /// codebase graph's alone, which is what the parts are of. No part is loaded to look in it for any other, for loading the C# part
+    /// loads its compiler with it, which most commands never use.
+    /// </summary>
+    /// <param name="contract">The contract.</param>
+    internal static IReadOnlyList<Assembly> For(Type contract)
+        => contract.Namespace is { } its && (its == Answered || its.StartsWith(Answered + ".", StringComparison.Ordinal)) ? All : [typeof(CoreParts).Assembly];
+
     /// <summary>Each part that could not be loaded, with why; none where every part loaded.</summary>
     public static IReadOnlyList<CorePartUnloaded> Unloaded => Loaded.Unloaded;
 

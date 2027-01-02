@@ -8,7 +8,7 @@ namespace DssHarness.Core.Codebase.Languages.Scanning;
 /// in the same code, and what may have left that code before it. Told by the signs alone, one way for every language: what
 /// ends a statement, and what a block is, its reader says.
 /// </summary>
-internal sealed class ScanSteps
+internal sealed partial class ScanSteps
 {
     /// <summary>The words a statement begins with whose blocks run by what stands before them.</summary>
     private static readonly HashSet<string> Controls = new(StringComparer.Ordinal)
@@ -168,6 +168,9 @@ internal sealed class ScanSteps
 
         /// <summary>Where the first token stands from which on the name has nothing it had before the block, as one there gives it another whatever stands around it; -1 where none does.</summary>
         public int Hiding { get; set; } = -1;
+
+        /// <summary>Where each of those stands, in order, once asked.</summary>
+        public int[]? Places { get; set; }
     }
 
     /// <summary>One part of what a value is made of: a statement, or the head of one of its blocks.</summary>
@@ -582,9 +585,19 @@ internal sealed class ScanSteps
             }
 
             // A statement under a condition may give none, so it hides nothing the name had.
-            Add(at, gift, sets && IsSure(_steps[gift.Step]) ? _steps[gift.Step].From : -1);
+            var hiding = sets && IsSure(_steps[gift.Step]) ? _steps[gift.Step].From : -1;
+            Add(at, gift, hiding);
+
+            if (use != ScanUse.Gives && _own.Contains(NameOf(at)))
+            {
+                _own.Add(Function(NameOf(at)));
+                Add(Function(NameOf(at)), gift, hiding);
+            }
         }
     }
+
+    /// <summary>How <see cref="_giving"/> names what gives <paramref name="name"/> another value to hold, and so another function where it is called: none of what only may change the one it holds.</summary>
+    private static string Function(string name) => $"{name}()";
 
     /// <summary>Whether <paramref name="step"/> runs wherever the code of its block does: none under a condition of its own, and none of a <c>switch</c>'s or a <c>match</c>'s, whose block holds what one case of several does.</summary>
     private bool IsSure(Step step)
@@ -593,12 +606,7 @@ internal sealed class ScanSteps
     /// <summary>Which statement, or which of its blocks' heads, the token at <paramref name="at"/> is of: that around it, where it stands in an object or a list.</summary>
     private Gift GiftAt(int at)
     {
-        var step = _stepOf[at];
-
-        while (_steps[step].Block > 0 && IsValue(_blocks[_steps[step].Block]))
-        {
-            step = _blocks[_steps[step].Block].Step;
-        }
+        var step = GiftStep(_stepOf[at]);
 
         // The rows a group is run for: what its function takes of them.
         if (_steps[step].Group is >= 0 and var group && at < _blocks[group].Open)
@@ -608,6 +616,30 @@ internal sealed class ScanSteps
 
         return new Gift(step, IsControl(_steps[step]) ? _steps[step].Body : -1);
     }
+
+    /// <summary>The statement <paramref name="step"/> is of: itself, or that around it where it stands in an object or a list. Each it is told by is told once.</summary>
+    private int GiftStep(int step)
+    {
+        var passed = new List<int>();
+
+        while (!_giftStep.ContainsKey(step) && _steps[step].Block > 0 && IsValue(_blocks[_steps[step].Block]))
+        {
+            Work.Step();
+            passed.Add(step);
+            step = _blocks[_steps[step].Block].Step;
+        }
+
+        step = _giftStep.GetValueOrDefault(step, step);
+
+        foreach (var each in passed)
+        {
+            _giftStep[each] = step;
+        }
+
+        return step;
+    }
+
+    private readonly Dictionary<int, int> _giftStep = [];
 
     /// <summary>Whether <paramref name="block"/> is an object's or a map's, and no code.</summary>
     private bool IsValue(Block block)
@@ -775,103 +807,6 @@ internal sealed class ScanSteps
         return null;
     }
 
-    /// <summary>The groups in parentheses of the head of <paramref name="block"/>, a declaration's: its parameters.</summary>
-    private List<(int From, int To)> Parameters(Block block)
-    {
-        var groups = new List<(int From, int To)>();
-
-        for (var at = _steps[block.Step].From; at < block.Open; at = _scan.Opens(at) ? Math.Max(_scan.Past(at), at + 1) : at + 1)
-        {
-            if (_scan.Is(at, "("))
-            {
-                groups.Add((at, Math.Min(_scan.Past(at), block.Open)));
-            }
-        }
-
-        return groups;
-    }
-
-    /// <summary>The tokens of the head of <paramref name="block"/>: what has its code run, and with what.</summary>
-    private List<(int From, int To)> Head(Block block)
-    {
-        var step = _steps[block.Step];
-        var first = First(step);
-
-        if (block.Holder < 0 && !IsControl(step))
-        {
-            return Parameters(block);
-        }
-
-        // A switch's cases stand among its statements: which one runs, its whole text says.
-        if (block.Holder < 0 && first is "switch" or "match")
-        {
-            return [(step.From, _lines ? Math.Max(block.Close, step.To) : step.To)];
-        }
-
-        var parts = new List<(int From, int To)>();
-
-        if (block.Group)
-        {
-            // A group's function, run once for each row it is given: the rows, and what the function takes of one.
-            for (var at = step.From; at < block.Call; at = _scan.Opens(at) && _scan.Past(at) <= block.Call ? Math.Max(_scan.Past(at), at + 1) : at + 1)
-            {
-                if (_scan.Opens(at) && _scan.Past(at) <= block.Call)
-                {
-                    parts.Add((at, _scan.Past(at)));
-                }
-            }
-
-            parts.Add((block.Before + 1, block.Open));
-            return parts;
-        }
-
-        // All the statement says but what is in its blocks: each condition of an if and its elses among it.
-        var from = step.From;
-
-        foreach (var each in block.Holder < 0 ? step.Blocks.Select(index => _blocks[index]).Where(each => each.Holder < 0) : [block])
-        {
-            parts.Add((from, each.Open));
-            from = Math.Min(each.Close + (_scan.Is(each.Open, "{") ? 1 : 0), step.To);
-        }
-
-        parts.Add((from, step.To));
-        return parts;
-    }
-
-    /// <summary>The tokens of <paramref name="part"/>, none of those a group, a test or a hook in it runs.</summary>
-    public IReadOnlyList<(int From, int To)> Tokens(Part part)
-    {
-        var runs = part.Block >= 0 ? Head(_blocks[part.Block])
-
-            // What a line declares, all of it says: def make(): and what stands below that.
-            : _lines && _steps[part.Step].Blocks is [var declared] && Declared(_steps[part.Step]) >= 0 ? [(_steps[part.Step].From, _blocks[declared].Close)]
-            : [(_steps[part.Step].From, _steps[part.Step].To)];
-        var tokens = new List<(int From, int To)>();
-
-        foreach (var (from, to) in runs)
-        {
-            var begins = from;
-
-            for (var at = from + 1; at < to;)
-            {
-                Work.Step();
-
-                if (!_skipped.TryGetValue(at, out var past))
-                {
-                    at++;
-                    continue;
-                }
-
-                tokens.Add((begins, at));
-                begins = at = past;
-            }
-
-            tokens.Add((begins, to));
-        }
-
-        return [.. tokens.Where(run => run.To > run.From)];
-    }
-
     /// <summary>Notes whether the statement at <paramref name="index"/> may leave the code around it, and the name it declares.</summary>
     private void Gives(int index)
     {
@@ -1032,7 +967,7 @@ internal sealed class ScanSteps
     private bool IsPlain(ScannedText scan, int at)
         => scan.IsName(at) && scan.Text(at) is var text && !Words.Contains(text) && !(Leading.Contains(text) && scan.IsName(scan.Next(at))) && !ScanUses.Reached(scan, at, _keys);
 
-    /// <summary>What the code from <paramref name="from"/> to <paramref name="to"/> names that is reached through nothing, the code its strings hold among it; a name it only gives a value where <paramref name="all"/>.</summary>
+    /// <summary>What the code from <paramref name="from"/> to <paramref name="to"/> names that is reached through nothing, the code its strings hold among it; a name it only gives a value where <paramref name="all"/>, and none of a function that gives one itself (<see cref="_called"/>).</summary>
     private IEnumerable<string> Names(int from, int to, bool all)
     {
         for (var at = from; at < to; at++)
@@ -1041,7 +976,7 @@ internal sealed class ScanSteps
 
             if (IsPlain(at))
             {
-                if (all || !_set.Contains(at))
+                if ((all || !_set.Contains(at)) && !_called.ContainsKey(at))
                 {
                     yield return NameOf(at);
                 }
@@ -1133,9 +1068,6 @@ internal sealed class ScanSteps
         return high;
     }
 
-    /// <summary>The text of the statement the character at <paramref name="place"/> stands in, or of what a block of it runs by where it stands in that.</summary>
-    public string Said(long place) => PartAt(place) is { } part ? Text(part) : string.Empty;
-
     /// <summary>The part of the file the character at <paramref name="place"/> is of; null where it is of none.</summary>
     private Part? PartAt(long place) => TokenAt(place) is >= 0 and var token && _stepOf[token] >= 0 && GiftAt(token) is var gift ? new Part(gift.Step, gift.Block) : null;
 
@@ -1171,151 +1103,4 @@ internal sealed class ScanSteps
 
     /// <summary>Whether the code at <paramref name="place"/> runs once the file is loaded: a test's or a hook's, or what a hook is given.</summary>
     public bool RunsLater(long place) => TokenAt(place) is >= 0 and var token && _apart[token] > 0;
-
-    /// <summary>
-    /// The parts of the file a value given at <paramref name="places"/> is made of, in the order they stand: the statement at each,
-    /// the heads of the blocks around it, what may have left that code before it, and each statement that gives a value to a name
-    /// any of those reads.
-    /// </summary>
-    /// <param name="places">Characters of the text.</param>
-    public IReadOnlyList<Part> Of(IEnumerable<long> places)
-    {
-        var parts = new HashSet<Part>();
-        var waiting = new Queue<Part>();
-        var around = new HashSet<int>();
-        var left = new Dictionary<int, int>();
-        var climbed = new Dictionary<(string Name, int Block), bool>();
-        var taken = new HashSet<(string Name, int Block)>();
-
-        foreach (var part in places.Select(PartAt).OfType<Part>())
-        {
-            Take(part);
-        }
-
-        while (waiting.TryDequeue(out var part))
-        {
-            Around(part.Step);
-
-            // held = state: what changes the one changes the other.
-            foreach (var name in Tokens(part).SelectMany(run => Names(run.From, run.To, _changing.Contains(part.Step))).Distinct(StringComparer.Ordinal))
-            {
-                Given(name, _steps[part.Step]);
-
-                if (part.Block > 0 && _blocks[part.Block].Group)
-                {
-                    Within(name, part.Block);
-                }
-            }
-        }
-
-        return [.. parts.OrderBy(part => _steps[part.Step].From).ThenBy(part => part.Block)];
-
-        bool Take(Part part)
-        {
-            Work.Step();
-
-            if (!parts.Add(part))
-            {
-                return false;
-            }
-
-            waiting.Enqueue(part);
-            return true;
-        }
-
-        // The heads of the blocks the statement stands in, once each block, and what may leave the function it is in before it, or a
-        // loop it is in.
-        void Around(int step)
-        {
-            var from = _steps[step].From;
-            var function = _blocks[_steps[step].Block].Function;
-
-            for (var block = _steps[step].Block; block > 0 && around.Add(block); block = _steps[_blocks[block].Step].Block)
-            {
-                var holder = _blocks[block].Step;
-                Take(new Part(holder, block));
-
-                // Each if before its else, up to one told already, and with it those before it.
-                for (var before = _steps[holder].Before; before >= 0 && Take(new Part(before, _steps[before].Blocks is [var first, ..] ? first : -1)); before = _steps[before].Before)
-                {
-                }
-
-                // A function kept by a name runs where, and with what, that is named.
-                if (_blocks[block].Later && _names.TryGetValue(holder, out var named))
-                {
-                    Given(NameOf(named), _steps[holder]);
-                }
-
-                foreach (var leaving in _leavingLoop.GetValueOrDefault(block) ?? [])
-                {
-                    Take(new Part(leaving, -1));
-                }
-            }
-
-            if (function > 0 && _leaving.TryGetValue(function, out var all))
-            {
-                var next = left.GetValueOrDefault(function);
-
-                for (; next < all.Count && _steps[all[next]].From < from; next++)
-                {
-                    Take(new Part(all[next], -1));
-                }
-
-                left[function] = next;
-            }
-        }
-
-        // What gives the name the value the statement reads: what does in its block, and in those of it that run with it; and so in
-        // each block around, up to one that gave it one before, whatever it had. None at the file's top, whose names are the file's own.
-        void Given(string name, Step reading)
-        {
-            for (var block = _own.Contains(name) ? reading.Block : 0; block > 0; block = _steps[_blocks[block].Step].Block)
-            {
-                Work.Step();
-
-                if (climbed.TryGetValue((name, block), out var past) && past)
-                {
-                    return;
-                }
-
-                Within(name, block);
-                climbed[(name, block)] = !(_giving.TryGetValue((name, block), out var giving) && giving.Hiding >= 0 && giving.Hiding < reading.From);
-
-                if (!climbed[(name, block)])
-                {
-                    return;
-                }
-            }
-        }
-
-        void Within(string name, int block)
-        {
-            var open = new Stack<int>();
-            open.Push(block);
-
-            while (open.TryPop(out var at))
-            {
-                if (!taken.Add((name, at)) || !_giving.TryGetValue((name, at), out var giving))
-                {
-                    continue;
-                }
-
-                foreach (var gift in giving.Own)
-                {
-                    Take(new Part(gift.Step, gift.Block));
-                }
-
-                foreach (var within in giving.Within)
-                {
-                    open.Push(within);
-                }
-            }
-        }
-    }
-
-    /// <summary>The text of <paramref name="part"/>.</summary>
-    public string Text(Part part) => string.Join(' ', Tokens(part).Select(run => _scan.Spelled(run.From, run.To)));
-
-    /// <summary>Where <paramref name="part"/> stands: each stretch of it by its first character, and the one after its last.</summary>
-    public IEnumerable<(long Start, long End)> Places(Part part) => Tokens(part).Select(run => (_scan[run.From].Start, _scan[run.To - 1].End));
 }

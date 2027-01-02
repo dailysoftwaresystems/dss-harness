@@ -410,7 +410,7 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
         // has git read no excludes file at all, not the default one, and each scratch repository is set so.
         if (!configured.Succeeded && configured.ExitCode != 1)
         {
-            throw GitFailure.Of($"git would not say which excludes file '{root}' reads: {configured.FailureSentence}");
+            throw GitFailure.Of($"git would not say which excludes file '{root}' reads: {configured.FailureSentence}", met: configured);
         }
 
         var asked = $"for the excludes file read in '{root}'";
@@ -497,7 +497,7 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
             if (!created.Succeeded)
             {
                 throw GitFailure.Of(
-                    $"Could not make a scratch repository to ask git about '{GitIgnoreFileName}': {created.FailureSentence}");
+                    $"Could not make a scratch repository to ask git about '{GitIgnoreFileName}': {created.FailureSentence}", met: created);
             }
 
             if (excludes?.InfoExclude is { } info)
@@ -517,7 +517,7 @@ public sealed class ManagedIgnoreCheck(IGitClient git, IFileSystem fileSystem, I
                 if (!set.Succeeded)
                 {
                     throw GitFailure.Of(
-                        $"Could not give a scratch repository the tree's excludes file '{file}': {set.FailureSentence}");
+                        $"Could not give a scratch repository the tree's excludes file '{file}': {set.FailureSentence}", met: set);
                 }
             }
         }

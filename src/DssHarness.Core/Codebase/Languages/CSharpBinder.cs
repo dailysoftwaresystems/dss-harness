@@ -572,6 +572,9 @@ public static partial class CSharpBinder
         return PartsOf(symbol).SelectMany(part => part.DeclaringSyntaxReferences).Select(reference => (reference.SyntaxTree, reference.Span.Start));
     }
 
+    /// <summary>Where the bounds of a file's buffers stand (<c>fixed byte data[Size]</c>), in their order, looked for once a file.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SyntaxTree, List<TextSpan>> Lengths = [];
+
     /// <summary>
     /// What <paramref name="model"/> says the name at <paramref name="site"/> is of. One a call calls is asked of the call, whose
     /// answer is taken where it is a method of that very name: the one the compiler chose, where asked of the name alone it makes
@@ -600,7 +603,15 @@ public static partial class CSharpBinder
 
         // A compiler answers of no name in the bound of a field's buffer (fixed byte data[Size]), though it binds each: asked of the same words there, it does.
         static bool IsOfABound(SyntaxNode name)
-            => name.Ancestors().TakeWhile(around => around is not StatementSyntax and not MemberDeclarationSyntax).Any(around => around is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax });
+        {
+            var bounds = Lengths.GetValue(name.SyntaxTree, LengthsOf);
+            var next = Bisect.First(bounds.Count, at => bounds[at].End > name.SpanStart);
+            return next < bounds.Count && bounds[next].Contains(name.Span);
+        }
+
+        static List<TextSpan> LengthsOf(SyntaxTree tree)
+            => [.. Work.Each(tree.GetCompilationUnitRoot().DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or FieldDeclarationSyntax or VariableDeclarationSyntax or VariableDeclaratorSyntax))
+                .Where(node => node is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax }).Select(bound => bound.Span)];
     }
 
     /// <summary>
@@ -2199,7 +2210,7 @@ public static partial class CSharpBinder
                 _disposals = null;
                 _initializer = syntax is EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax or PropertyDeclarationSyntax } ? FromOf(syntax) : null;
 
-                Microsoft.CodeAnalysis.Text.TextSpan? spelt = null;
+                TextSpan? spelt = null;
 
                 foreach (var operation in body.DescendantsAndSelf())
                 {

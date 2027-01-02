@@ -464,7 +464,7 @@ public sealed partial class HelpTests
 
         Assert.DoesNotContain("dotnet test on Microsoft.Testing.Platform", untold);
         Assert.DoesNotContain("pytest", untold);
-        Assert.Contains("dotnet test on VSTest", untold);
+        Assert.DoesNotContain("dotnet test on VSTest", untold);
         Assert.Contains(
             "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
                 + "and --json carries that on the leg as red: beyond - the part, and why, and shown where how it ended or what it reported shows that more failed, which the text says whole too - beside told, which every "
@@ -535,7 +535,8 @@ public sealed partial class HelpTests
                 + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
                 + "extension but those shown unable to end a session, read of the entry point a build generates and never of a "
                 + "project's own, as the build said it before the tests started - a test failed ends it 2 before it asks of any of "
-                + "those; `dart test` and `flutter test`, by their exit code 1 where the JSON report their command has them write to "
+                + "those; VSTest, by `dotnet test` ending 1 where each test it was dealt reported an outcome - a leg run as one process lists none -, each test project it started wrote a TRX, each of them that says its run failed holds a red test, none names an error beside its tests - "
+                + "a clean-up that threw, a host that died - and MSBuild printed none; `dart test` and `flutter test`, by their exit code 1 where the JSON report their command has them write to "
                 + "a file ends by saying that every test ended and one did not pass, of the releases whose code was read, Flutter given "
                 + "nothing that collects coverage; "
                 + "jasmine, by its exit code 3 where the reporter it is given named no failure outside a spec; "
@@ -546,7 +547,7 @@ public sealed partial class HelpTests
                 + "Playwright, by its exit code 1 where its JSON report names no error outside a test and counts no flaky one; "
                 + "PHPUnit, by its exit codes 1 and 2 where it counts at its end nothing but tests, assertions, errors and failures, as many as its report. A red read back that names red tests and not `told`, which every line this release writes holds, is read "
                 + "as one whose run may have failed beyond them. Every other runner leaves it "
-                + "untold, naming why - VSTest ends 1 wherever its run failed, and jest's and vitest's reports say one success, "
+                + "untold, naming why - jest's and vitest's reports say one success, "
                 + "false wherever a test failed - and `dssharness help legs` lists which runners say it and how. A leg whose run may "
                 + "have failed beyond its named tests is never held as red before a work item's changes.",
             Prose.Document("README.md"),
@@ -1712,7 +1713,7 @@ public sealed partial class HelpTests
             "and what a carry that stopped part way had written is taken back (`SyncService.TakeBackAsync`) - a file counted as one that may be "
             + "there before the one request that can put it in place, and uncounted only where what ended that request proves nothing was put "
             + "there (`SyncPieces.PutNothing`: the landing refused it, it arrived otherwise than it was sent, or the host never served the "
-            + "request), so one whose answer was lost is taken back too, or named as one that may be there - as one that is there, what it holds "
+            + "request), so one whose answer was lost, whatever a later try of it came to, is taken back too, or named as one that may be there - as one that is there, what it holds "
             + "untold, where a file stood in its place before the carry; a file is said to be there only where its removal was not asked, or "
             + "what it ended with proves it was not made (`SyncPieces.RemovedNothing`) - the host refused it, or never served it: told by the "
             + "request, not sent as the wait for an earlier one ended first or ended before its agent started (`HostOutages.NeverServed`), never "

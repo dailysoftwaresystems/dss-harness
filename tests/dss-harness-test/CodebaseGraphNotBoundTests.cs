@@ -232,6 +232,79 @@ public sealed class CodebaseGraphNotBoundTests
         Assert.Contains("2 caller(s), 0 callee(s)", (await AskAsync(tree, """{"op":"find","query":"goal"}""")).Text, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A file no build binds may run what its language runs by no name, and write none: of such a member an answer that gives a caller says so too, and the line of one with none counts those known; of any
+    /// other member of the type neither does.
+    /// </summary>
+    [Fact]
+    public async Task AMemberCodeRunsByNoName_IsSaidOfAnAnswerThatGivesACaller_AndCountsThoseKnown()
+    {
+        using var tree = await TreeAsync(
+            tree => tree.Over([.. CodeGraphExtractors.OfThisBuild.All]).Resolving(new Leaves(
+            [
+                new ExtractEdge("python:shop.day", "python:shop.Shop.__enter__", CodeEdgeKinds.Calls, 9), new ExtractEdge("python:shop.day", "python:shop.Shop.open", CodeEdgeKinds.Calls, 10),
+                new ExtractEdge("python:shop.Shop.__exit__", "python:shop.sweep", CodeEdgeKinds.Calls, 5), new ExtractEdge("python:shop.Shop.shut", "python:shop.sweep", CodeEdgeKinds.Calls, 7),
+            ])
+            {
+                Also = "python",
+                Alone = path => path == "loose.py" ? "no build compiles it" : null,
+            }),
+            ("shop.py", "class Shop:\n    def __enter__(self): return self\n    def open(self): return 1\n    def __exit__(self, *why):\n        sweep()\n    def shut(self):\n        sweep()\n\ndef day(shop):\n    shop.open()\n\ndef sweep(): return 1\n"),
+            ("loose.py", "def late(made):\n    with made() as one:\n        return one\n"));
+        const string Said = "1 file(s) no build binds write no '__enter__' (loose.py)";
+
+        var entered = await AskAsync(tree, """{"op":"related","symbol":"Shop.__enter__","relation":"callers"}""");
+        Assert.Equal([Said], entered.NotBound!);
+        Assert.Contains("shop.py", entered.Text, StringComparison.Ordinal);
+        Assert.Empty((await AskAsync(tree, """{"op":"related","symbol":"Shop.open","relation":"callers"}""")).NotBound!);
+
+        Assert.Contains("0 known caller(s), 1 callee(s)", (await AskAsync(tree, """{"op":"find","query":"__exit__"}""")).Text, StringComparison.Ordinal);
+        Assert.Contains("0 caller(s), 1 callee(s)", (await AskAsync(tree, """{"op":"find","query":"shut"}""")).Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>Each language says which of its members code may run by no name it writes, and no other of them, as its reader names them.</summary>
+    /// <param name="path">A file of the language.</param>
+    /// <param name="text">What it holds.</param>
+    /// <param name="unnamed">The names of its declarations that are run so, by name.</param>
+    [Theory]
+    [InlineData(
+        "a.cs",
+        """
+        static class Ext { public static int GetAwaiter(this int x) => x; public static int Dispose(int x) => x; public static int Slice(int x) => x; }
+        class Shop : System.IDisposable
+        {
+            int Length;
+            public Shop() { }
+            ~Shop() { }
+            public int this[int at] => at;
+            public int Count => 1;
+            public static Shop operator +(Shop a, Shop b) => a;
+            public void Dispose() { }
+            public void Deconstruct(out int a, out int b) { a = b = 1; }
+            public override string ToString() => "";
+            public override int GetHashCode() => 1;
+            public static Shop Create(int[] of) => null;
+            public void Open() { }
+        }
+        class Made { public void Create() { } }
+        """,
+        "Count Create Deconstruct Dispose GetAwaiter GetHashCode Shop ToString operator + this[] ~Shop")]
+    [InlineData(
+        "a.cpp",
+        "struct Shop { Shop(); ~Shop(); int* begin(); int* end(); int begin(int a, int b); bool operator==(int o) const; bool await_ready(); template <int I> int get(); int size(); };\nstruct Plain { int get(); };\n",
+        "Shop await_ready begin end get operator== ~Shop")]
+    [InlineData("a.py", "class Shop:\n    limit = 1\n    __slots__ = ()\n    def __init__(self): pass\n    def __getitem__(self, at): pass\n    def _own(self): pass\n    def open(self): pass\n", "__getitem__ __init__")]
+    [InlineData("a.php", "<?php\nclass Shop implements ArrayAccess { function __construct() {} function offsetGet($at) {} function open() {} }\nclass Plain { function next() {} }\n", "__construct offsetGet")]
+    [InlineData("a.js", "class Shop { constructor() {} toString() { return ''; } static next() {} open() {} }\nfunction then() {}\n", "constructor toString")]
+    [InlineData("a.ts", "class Shop { constructor() {} toJSON(): string { return ''; } open(): void {} }\n", "constructor toJSON")]
+    [InlineData("a.dart", "class Shop { Shop(); Shop.named(); int call() => 1; Iterator<int> get iterator => throw 1; bool operator ==(Object o) => true; int open() => 1; }\nint call() => 1;\n", "call iterator new operator==")]
+    public void ALanguage_SaysWhatCodeRunsByNoName(string path, string text, string unnamed)
+    {
+        var reader = CodeGraphExtractors.OfThisBuild.Route(path, text).Extractor!;
+
+        Assert.Equal(unnamed, string.Join(' ', reader.Extract(new CodeFileInput(path, text)).Nodes.Where(reader.RunsUnnamed).Select(node => node.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)));
+    }
+
     /// <summary>A file that could not be read may declare or name anything: a search, and what names a node, say it with why; an answer narrowed to others says nothing.</summary>
     [Fact]
     public async Task AFileNotRead_IsSaidByASearchAndARelation()
@@ -285,7 +358,14 @@ public sealed class CodebaseGraphNotBoundTests
     /// <summary>The toy language's resolver, but that it leaves files as it is told: every file under a folder lacking what its project does, others bound to nothing, or in part, each with why.</summary>
     private sealed class Leaves(IReadOnlyList<ExtractEdge>? said = null) : ICodeGraphResolver
     {
-        private readonly ToyResolver _toy = new(said ?? []);
+        private ToyResolver? _bound;
+
+        private ToyResolver Toy => _bound ??= new(said ?? [], also: Also);
+
+        /// <summary>Another language whose files it binds alike; none where it is null.</summary>
+        public string? Also { get; init; }
+
+        public IReadOnlyList<string> Languages => Toy.Languages;
 
         public (string Folder, ExtractLack Lack)? Lack { get; init; }
 
@@ -297,10 +377,10 @@ public sealed class CodebaseGraphNotBoundTests
 
         public IResolverPreparationEntry? Preparation => null;
 
-        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => _toy.JudgeAsync(tree, cancellationToken);
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Toy.JudgeAsync(tree, cancellationToken);
 
         public async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
-            => (await _toy.BindAsync(request, cancellationToken)).ToDictionary(file => file.Key, file => file.Value with { Extract = Left(file.Key, file.Value.Extract) }, StringComparer.Ordinal);
+            => (await Toy.BindAsync(request, cancellationToken)).ToDictionary(file => file.Key, file => file.Value with { Extract = Left(file.Key, file.Value.Extract) }, StringComparer.Ordinal);
 
         private FileExtract Left(string path, FileExtract extract)
             => Lack is { } lacks && path.StartsWith(lacks.Folder, StringComparison.Ordinal) ? extract.UnboundBy(lacks.Lack)

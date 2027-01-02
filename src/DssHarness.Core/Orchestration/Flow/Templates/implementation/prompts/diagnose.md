@@ -13,6 +13,11 @@ digest whole, asked with an item's id and the entry's: the id in `read`, or the 
 
 {source.red}
 
+Where the issue you fix is one the engine's own runs proved, what shows it names each work item of this run whose folded
+changes broke it, where any did. Those changes are in the main tree: put their fault right there, at its root, keeping what
+the item is for. Name the test that shows an issue in the one item whose change turns it green, and have the others of your
+items that need it depend on that one.
+
 Where the step failed because a question about it was answered `fail`, the question's kind; empty otherwise:
 {source.question}
 
@@ -32,6 +37,8 @@ run, proven on the base commit `{orient.startCommit}`, to fix at its root. Read 
   {source.builtBefore}
 - The best solution its triage gave: {source.solution}
 - That solution's size - its files, what to build and what to measure first: {source.size}
+- The kind it is one place of, with every place its triage found and each it judged not the same: {source.kind}. Your items settle every
+  place, each with a statement of its own in the definition of done of the item that settles it
 - Whether a person was shown that solution and said yes to it: {source.approved}
 - Where that is a workaround the person chose in the place of the solution, what it leaves unsolved, which they were
   told; empty where it is no workaround: {source.leaves}
@@ -53,8 +60,9 @@ solution takes its place.
 
 Else its course is fix, or person where the fix needs what only a person can give; never retry, since nothing failed. And
 never report it in `preExisting` again. The
-first statement of each item's definition of done is then that the proof no longer shows the issue - nor the proof of
-any issue joined to it.
+first statement of each item's definition of done is then that the proof no longer shows the issue. Each issue joined to it has a
+statement of its own there, by its id - its own proof no longer shows it -, in the item that settles it: who audits and reviews
+that item checks each by itself.
 
 This is the recovery's first visit for this step. Should what you decide not put it right - the step fails again, or
 the work you set out fails - you are asked again, with what happened, and you go on from here.
@@ -65,7 +73,7 @@ What it is for: {intake.triage.title}
 
 {intake.triage.summary}
 
-The plan it builds, where it has one yet: {planning.plan.latest.summary}
+The plan it builds, where it has one yet: {planning.plan.latest.summary ?? intake.triage.summary ?? 'none yet'}
 
 How the tests are run here - the legs this run tests on, each with its test runner, the option a filter is given
 through, and what the leg leaves out:
@@ -102,15 +110,19 @@ Where a line says that a step left no output, that thing was not read or did not
      the tests that show the failure is gone, and its definition of done, by the rule for a definition of done below,
      the run's base commit being `{orient.startCommit}`, of which the first statement is that `{source.step}` would now
      pass; one whose change no test can show says why in noTests, and runs only what its changes affect, for a
-     remedy runs both.
+     remedy runs both. Of several items, each red test of the failure, and each leg whose build or whole run failed, stands in
+     the mends of the one item whose work turns it green, exactly as the failure names it - a leg's name stands for all
+     that was red there: that item's tests run it whatever its change affects, and a machine check refuses several items
+     that leave one out. One item alone is held to all of it.
      Each item that changes a decision gives its class - its invariant, its one home, its sites, its searches, its
      universe, which answers every axis with its values or why it does not apply - and one that decides none says why
      in noClass; a machine check refuses an item without either. Reuse what the repository has; change only what the
      cause needs. No file under two items; the code a fix corrects goes under reuses, and replaces stays empty.
    - **retry**: nothing to change, and why running the step again will pass where it did not.
    - **person**: what only a person can give, and the choices, at least two, each with what it leads to. Recommend
-     none of them: the run's advisor does, by the repository's bar.
-4. Never weaken what found the failure to make it pass.
+     none of them: the run's advisor does, by the repository's bar. A cause outside the repository - the machine, a
+     sign-in, a tool - is one no item can put right: the summary then gives the failure's own error, whole.
+4. Never weaken what found the failure to make it pass: leave no leg out, switch no setting off, skip no test.
 
 ## What to return
 
@@ -120,6 +132,10 @@ is fix, empty otherwise; the choices where the course is person, empty otherwise
 ## A definition of done
 
 {text.done}
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

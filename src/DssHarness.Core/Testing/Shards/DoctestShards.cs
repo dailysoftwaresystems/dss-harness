@@ -46,7 +46,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// The read-back is doctest's XML report (<c>--reporters=xml --out=</c>), not its JUnit reporter, which writes one case a
 /// subcase leaf where the listing has the test once. The report names every test case of the program, those not chosen as
 /// <c>skipped="true"</c> with no results: those are read as loaded, not run. Each shard is given <c>--duration=true</c>, with
-/// which the report says what each case that ran took, as its source writes it (not measured). doctest has one output, so a
+/// which the report says what each case that ran took, every run of it for its subcases together (measured with 2.5.3). doctest has one output, so a
 /// shard's console holds only what its tests print. A run that chooses nothing ends as one that passed.
 /// </para>
 /// </remarks>
@@ -197,6 +197,9 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
     /// <inheritdoc/>
     public string Runner => "doctest";
+
+    /// <inheritdoc/>
+    public string? TakesWhole => null;
 
     /// <inheritdoc/>
     /// <remarks>Read of doctest 2.5.3's own code (<c>Context::run</c>): it answers <c>EXIT_FAILURE</c>, 1, where a test failed, to a <c>main</c> that doctest writes or the tests' own code, which goes on as it says.</remarks>

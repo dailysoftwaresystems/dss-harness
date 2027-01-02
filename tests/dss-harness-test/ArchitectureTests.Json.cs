@@ -58,8 +58,8 @@ public sealed partial class ArchitectureTests
 
     /// <summary>
     /// The record of what launches write in git directories holds the keys the reader of release 0.8.4 knows, and no other: that release may run beside this
-    /// one on one account, and refuses every git where the file holds a key it does not know. A new fact of a launch goes into a file of its
-    /// own beside it, whose reader passes over what it does not know. The list below grows only once no release that
+    /// one on one account, and refuses every git where the file holds a key it does not know. A new fact of a launch goes into the file beside it
+    /// (<see cref="GitWorkRecords.LaunchesName"/>), whose reader passes over what it does not know. The list below grows only once no release that
     /// lacks the key can stand beside this one.
     /// </summary>
     [Fact]

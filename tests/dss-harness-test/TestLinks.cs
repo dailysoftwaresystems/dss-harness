@@ -414,6 +414,30 @@ internal static class TestLinks
     }
 
     /// <summary>
+    /// Makes the empty directory at <paramref name="directory"/> a junction to <paramref name="target"/> in its place, by which it stays the entry it was, under the same number. Windows only.
+    /// </summary>
+    /// <param name="directory">The directory, with nothing in it.</param>
+    /// <param name="target">The directory it is to lead to, whole.</param>
+    [SupportedOSPlatform("windows")]
+    public static void JunctionInPlace(string directory, string target)
+    {
+        // FSCTL_SET_REPARSE_POINT with a mount point's REPARSE_DATA_BUFFER: the tag, the length of what follows it, then where the name it leads to and the one it is shown by are, and both.
+        var name = Encoding.Unicode.GetBytes(@"\??\" + Path.GetFullPath(target));
+        byte[] point =
+        [
+            .. BitConverter.GetBytes(0xA0000003u), .. BitConverter.GetBytes((ushort)(name.Length + 12)), 0, 0,
+            0, 0, .. BitConverter.GetBytes((ushort)name.Length), .. BitConverter.GetBytes((ushort)(name.Length + 2)), 0, 0,
+            .. name, 0, 0, 0, 0,
+        ];
+
+        using var handle = CreateFileW(Path.GetFullPath(directory), 0x40000000, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+
+        Assert.True(
+            !handle.IsInvalid && DeviceIoControl(handle, 0x900A4, point, (uint)point.Length, null, 0, out _, IntPtr.Zero),
+            $"'{directory}' was made no junction: {Marshal.GetLastPInvokeErrorMessage()}");
+    }
+
+    /// <summary>
     /// Registers <paramref name="directory"/> with Windows as a cloud's folder and makes <paramref name="file"/> in it a cloud's
     /// file, its contents on the disk, until the answer is disposed - on the thread that asked, which alone is shown until then
     /// that such a file is a reparse point: Windows tells most programs, this one among them, that it is a plain one. Null,

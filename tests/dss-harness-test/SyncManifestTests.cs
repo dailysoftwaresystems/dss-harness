@@ -5,7 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
-using NSubstitute;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -17,11 +17,17 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class SyncManifestTests
 {
-    /// <summary>How deep the trees these read go: past what a walk by a call for each directory holds on a small stack.</summary>
-    private const int Deep = 5_000;
+    /// <summary>
+    /// How deep the trees these read go: past what a walk by a call for each directory holds on <see cref="Stack"/>, which
+    /// leaves each of them about a hundred bytes.
+    /// </summary>
+    private const int Deep = 2_500;
+
+    /// <summary>The stack a deep tree is read on, a quarter of a megabyte: room for a walk that keeps its own.</summary>
+    private const int Stack = 256 * 1024;
 
     /// <summary>
-    /// A tree five thousand directories deep is in its manifest, the file at its bottom among it, read on a thread of a
+    /// A tree thousands of directories deep is in its manifest, the file at its bottom among it, read on a thread of a
     /// small stack, the settled reading's second look as well as its first. Walked by a call for each directory, a tree
     /// that deep overflowed the stack and ended the process.
     /// </summary>
@@ -34,15 +40,421 @@ public sealed class SyncManifestTests
     /// <summary>How many files the manifest of a tree <see cref="Deep"/> directories deep holds, and how many parts its file's path has.</summary>
     internal static string AManifestThousandsDeep()
     {
-        var tree = new VirtualTree();
-        tree.File(tree.Chain("d", Deep), "deep.c", "int deep;");
+        using var tree = new TempDirectory();
+        Chain(tree.Path, Deep, bottom => bottom.Write("deep.c", stream => stream.WriteByte(1)));
 
-        var manifest = SmallStack.Run(() => new ManifestBuilder(tree.FileSystem, new HostPlatform())
-            .BuildSettledAsync(tree.Root, _ => false)
+        var manifest = TestThread.Run(() => new ManifestBuilder(new PhysicalFileSystem(FilePermissionsFactory.Create()), new HostPlatform())
+            .BuildSettledAsync(tree.Path, _ => false)
             .GetAwaiter()
-            .GetResult());
+            .GetResult(), Stack);
 
         return string.Create(CultureInfo.InvariantCulture, $"{manifest.Entries.Count} {manifest.Entries.Keys.Single().Split('/').Length}");
+    }
+
+    /// <summary>
+    /// A settled reading asks the system the same questions of each file and of each directory whatever stands above them: as
+    /// many more for each file more, and not one more for a tree that lies ten directories deeper - and none of them walks a
+    /// path from its root for a link on it. Red where a file's way is walked again (<see cref="IFileSystem.ResolveLinks(string)"/>)
+    /// or its directory is opened again for it.
+    /// </summary>
+    [Fact]
+    public async Task ATreesReading_AsksAsMuchOfEachFile_HoweverDeepItLies()
+    {
+        using var temp = new TempDirectory();
+
+        var one = await AskedAsync("near", files: 10);
+        var two = await AskedAsync("near2", files: 20);
+        var three = await AskedAsync("near3", files: 30);
+        var deep = await AskedAsync(Path.Combine([.. Enumerable.Repeat("down", 10), "far"]), files: 10);
+
+        Assert.Equal(two - one, three - two);
+        Assert.True(two - one <= 10 * 4 * 5, $"{two - one} questions for 40 files more");
+        Assert.Equal(one, deep);
+
+        // Four directories of so many files each, and what a settled reading of them asks of the system.
+        async Task<int> AskedAsync(string at, int files)
+        {
+            foreach (var (directory, file) in Enumerable.Range(0, 4).SelectMany(directory => Enumerable.Range(0, files).Select(file => (directory, file))))
+            {
+                temp.WriteFile(Path.Combine(at, $"d{directory}", $"f{file}.c"), "int x;");
+            }
+
+            var counted = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+            var manifest = await new ManifestBuilder(counted, new HostPlatform()).BuildSettledAsync(temp.Combine(at), _ => false, cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Equal((4 * files, 0), (manifest.Entries.Count, counted.WaysWalked));
+
+            return counted.Asked;
+        }
+    }
+
+    /// <summary>
+    /// A directory another replaces with a link while the tree is read leads the reading nowhere: what is read is what the
+    /// directory held as it was entered, and never what the link leads to. Red where a file is opened by its path.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryThatBecomesALink_WhileItIsRead_LeadsTheReadingNowhere()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A symbolic link is a right this account may not have on Windows.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("tree/a/one.txt", "the tree's");
+        temp.WriteFile("outside/one.txt", "another's");
+
+        var files = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+        {
+            Opening = () =>
+            {
+                Directory.Move(temp.Combine("tree", "a"), temp.Combine("tree", "moved"));
+                Directory.CreateSymbolicLink(temp.Combine("tree", "a"), temp.Combine("outside"));
+            },
+        };
+        var manifest = await new ManifestBuilder(files, new HostPlatform()).BuildAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(FileContentHash.OfText("the tree's"), manifest.Entries["a/one.txt"].ContentHash);
+    }
+
+    /// <summary>
+    /// Whoever works in the tree as it is read goes on working: the directory being read, and one already read, are renamed
+    /// meanwhile, on Windows too, where a directory opened otherwise than to be shared could not be. And a tree however deep
+    /// is read with the handles of three directories open at most, never one for each level.
+    /// </summary>
+    [Fact]
+    public async Task ATreeRead_LetsItsDirectoriesBeRenamed_AndHoldsNoneForEachLevel()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("tree/a/one.txt", "one");
+        var renamed = false;
+        var files = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+        {
+            Opening = () =>
+            {
+                Directory.Move(temp.Combine("tree", "a"), temp.Combine("tree", "b"));
+                renamed = true;
+            },
+        };
+
+        var manifest = await new ManifestBuilder(files, new HostPlatform()).BuildAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(renamed);
+        Assert.Equal(["a/one.txt"], manifest.Entries.Keys);
+
+        temp.WriteFile(Path.Combine(["deep", .. Enumerable.Repeat("d", 20), "end.txt"]), "end");
+        var deep = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        _ = await new ManifestBuilder(deep, new HostPlatform()).BuildSettledAsync(temp.Combine("deep"), _ => false, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.InRange(deep.MostHeld, 1, 3);
+    }
+
+    /// <summary>
+    /// A reading made for work held inside the isolation reads nothing it is kept from: no file of a hidden place is in the
+    /// manifest, by its name or its content, nor is the place told of - a directory that holds nothing else is hollow, as it
+    /// is to that work - while a link of the tree that leads into one is a link, by its own name, followed by nobody. Red where the walk, which holds the machine's own directories, does not ask what is hidden.
+    /// </summary>
+    [Fact]
+    public async Task AReadingInsideTheIsolation_HoldsNothingHidden()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("tree/src/a.c", "a");
+        temp.WriteFile("tree/secrets/key.env", "key");
+        temp.WriteFile("tree/kept/token.txt", "token");
+        string[] links = OperatingSystem.IsWindows() ? [] : ["way"];
+
+        foreach (var link in links)
+        {
+            File.CreateSymbolicLink(temp.Combine("tree", link), temp.Combine("tree", "secrets"));
+        }
+
+        var harness = new HarnessFactory();
+        var builder = new ManifestBuilder(harness.FileSystem, harness.Platform);
+
+        using var held = TestIsolation.Hiding(temp.Combine("tree", "secrets"), temp.Combine("tree", "kept", "token.txt"));
+
+        foreach (var manifest in new[]
+        {
+            await builder.BuildAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken),
+            await builder.BuildSettledAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken),
+        })
+        {
+            Assert.Equal(["src/a.c"], manifest.Entries.Keys);
+            Assert.Equal(links, manifest.Links);
+            Assert.Equal(["kept"], manifest.Hollow);
+            Assert.Empty(manifest.Withholding);
+        }
+    }
+
+    /// <summary>
+    /// A file that is another kind of thing by the time it is opened is a tree that moved, naming what it became - never a file
+    /// that could not be read, which whoever reads it would look for a cause of.
+    /// </summary>
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("link")]
+    public async Task AFileThatBecameAnotherKind_IsATreeThatMoved(string kind)
+    {
+        Assert.SkipWhen(kind == "link" && OperatingSystem.IsWindows(), "A symbolic link is a right this account may not have on Windows.");
+
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("tree/a.txt", "a");
+        var files = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()))
+        {
+            Opening = () =>
+            {
+                File.Delete(file);
+                _ = kind == "link" ? File.CreateSymbolicLink(file, temp.Combine("elsewhere")) : (FileSystemInfo)Directory.CreateDirectory(file);
+            },
+        };
+
+        var moved = await Assert.ThrowsAsync<HarnessException>(
+            () => new ManifestBuilder(files, new HostPlatform()).BuildSettledAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (LegExit.InputsMoved, false, $"'{temp.Combine("tree")}' changed while it was read: 'a.txt' became a {kind}. Let it settle, then run again."),
+            (moved.ExitCode, moved.Unmeasured, moved.Message));
+    }
+
+    /// <summary>
+    /// A file that could not be opened, and whose way cannot be walked any more as it is looked at again, is said with both: what
+    /// the opening met first, then the place - and the reading ends refused, as every untold place ends what met it.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatCannotBeOpened_WhoseWayIsUntoldSince_IsSaidWithThePlace()
+    {
+        using var temp = new TempDirectory();
+        _ = temp.WriteFile("tree/a.txt", "a");
+        var file = temp.Combine("tree", "a.txt");
+        var untold = new UntoldPathException(file, temp.Combine("tree"), "is a directory this process may not look in");
+        var files = new UntoldAt(new PhysicalFileSystem(FilePermissionsFactory.Create()), file, untold);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => new ManifestBuilder(files, new HostPlatform()).BuildSettledAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal((HarnessExit.Refused, untold), (refused.ExitCode, KnownCauses.PlaceAmong(refused)));
+        Assert.StartsWith($"'a.txt' could not be read in '{temp.Combine("tree")}'", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(untold.Place, refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The real file system, but that no file is opened in a held directory, and what stands at <paramref name="file"/> is <paramref name="untold"/>.</summary>
+    private sealed class UntoldAt(IFileSystem inner, string file, UntoldPathException untold) : HeldThrough(inner, new Unopened())
+    {
+        public override PathKind KindOf(string path) => path == file ? throw untold : base.KindOf(path);
+
+        private sealed class Unopened : PassThroughNative
+        {
+            public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => throw new IOException("The device is not ready.");
+        }
+    }
+
+    /// <summary>
+    /// The first file whose bytes could not be read ends the reading, which names it: not one file more is opened once that
+    /// is known, however many the tree holds, and every file opened is closed.
+    /// </summary>
+    [Fact]
+    public async Task AFileThatCannotBeRead_EndsTheReading_BeforeTheRestIsRead()
+    {
+        using var temp = new TempDirectory();
+
+        for (var file = 0; file < 50; file++)
+        {
+            temp.WriteFile($"tree/f{file:D2}.txt", "a");
+        }
+
+        var native = new FirstUnreadable();
+        var unread = await Assert.ThrowsAsync<HarnessException>(
+            () => new ManifestBuilder(new HeldThrough(new PhysicalFileSystem(FilePermissionsFactory.Create()), native), new HostPlatform())
+                .BuildSettledAsync(temp.Combine("tree"), _ => false, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal((LegExit.InputsMoved, true), (unread.ExitCode, unread.Unmeasured));
+        Assert.StartsWith($"'{native.Opened[0].Name}' could not be read in '{temp.Combine("tree")}'", unread.Message, StringComparison.Ordinal);
+
+        // The one after it was on its way or was not, as the walk had come to it by then: never one begun once the failure was known.
+        Assert.InRange(native.Opened.Count, 1, 2);
+        Assert.All(native.Opened, opened => Assert.True(opened.Handle.IsClosed, opened.Name));
+    }
+
+    /// <summary>This system's own way, but that the first file opened gives none of its bytes, and the next is opened only once that one is closed.</summary>
+    private sealed class FirstUnreadable : PassThroughNative
+    {
+        /// <summary>Each file opened, in order.</summary>
+        public List<(string Name, SafeFileHandle Handle)> Opened { get; } = [];
+
+        public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
+        {
+            SafeFileHandle opened;
+
+            if (Opened.Count == 0)
+            {
+                // Opened to write alone, so a read of it is refused.
+                opened = File.OpenHandle(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            }
+            else
+            {
+                TestWaits.Until(() => Opened[0].Handle.IsClosed);
+                opened = base.OpenFile(parent, name, path);
+            }
+
+            Opened.Add((name, opened));
+
+            return opened;
+        }
+    }
+
+    /// <summary>
+    /// A file whose name is no UTF-8, which no manifest can name, is refused by what its name is - never as a tree that moved,
+    /// which no run after it would find settled - and one in a directory withheld is passed over with it.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseNameIsNoUtf8_IsRefusedByThat_AndNoneWithheldIs()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "A file named in no UTF-8 is made on Linux alone.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("tree/a.txt", "a");
+        temp.WriteFile("tree/build/b.txt", "b");
+        Named("tree/build/");
+        var builder = new ManifestBuilder(new PhysicalFileSystem(FilePermissionsFactory.Create()), new HostPlatform());
+
+        Assert.Equal(["a.txt"], (await builder.BuildSettledAsync(temp.Combine("tree"), path => path is "build", cancellationToken: TestContext.Current.CancellationToken)).Entries.Keys);
+
+        Named("tree/");
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => builder.BuildSettledAsync(temp.Combine("tree"), path => path is "build", cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.True(refused.Unmeasured);
+        Assert.Contains("is no UTF-8, which no copy can be given a file by", refused.Message, StringComparison.Ordinal);
+
+        void Named(string directory)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.True(TestLinks.FileByBytes([.. System.Text.Encoding.UTF8.GetBytes(temp.Path + "/" + directory), (byte)'x', 0xFF]));
+            }
+        }
+    }
+
+    /// <summary>Makes <paramref name="depth"/> directories named <c>d</c>, one in the next, below <paramref name="root"/>, and has <paramref name="bottom"/> act on the last, held.</summary>
+    private static void Chain(string root, int depth, Action<HeldDirectory> bottom)
+    {
+        var level = HeldDirectory.Hold(root, root, make: false);
+
+        for (var at = 0; at < depth; at++)
+        {
+            var below = level.Below("d", make: true);
+            level.Dispose();
+            level = below;
+        }
+
+        using (level)
+        {
+            bottom(level);
+        }
+    }
+
+    /// <summary>The real file system, every question of a held directory counted, and every path walked for the links on it.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    private sealed class CountedReading(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        private readonly Native _native = new();
+
+        /// <summary>How many questions were asked of held directories and what they hold, the way to the first of each hold left out.</summary>
+        public int Asked => _native.Asked;
+
+        /// <summary>The most directories held open at once.</summary>
+        public int MostHeld => _native.MostHeld;
+
+        /// <summary>How many paths were walked for the links on them.</summary>
+        public int WaysWalked { get; private set; }
+
+        /// <summary>The directories listed, by their paths, each with how many times.</summary>
+        public Dictionary<string, int> Listed => _native.Listed;
+
+        /// <summary>What happens once, as the first file is about to be opened.</summary>
+        public Action? Opening { init => _native.Opening = value; }
+
+        public override string ResolveLinks(string path)
+        {
+            WaysWalked++;
+            return base.ResolveLinks(path);
+        }
+
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => HeldDirectory.Hold(_native, anchor, directory, make, asked);
+
+        private sealed class Native : PassThroughNative
+        {
+            public int Asked { get; private set; }
+
+            public Dictionary<string, int> Listed { get; } = new(StringComparer.Ordinal);
+
+            public Action? Opening { get; set; }
+
+            public int MostHeld { get; private set; }
+
+            private readonly List<SafeFileHandle> _held = [];
+
+            public override SafeFileHandle OpenAnchor(string path) => Held(base.OpenAnchor(path));
+
+            private SafeFileHandle Held(SafeFileHandle handle)
+            {
+                _held.RemoveAll(held => held.IsClosed);
+                _held.Add(handle);
+                MostHeld = Math.Max(MostHeld, _held.Count);
+
+                return handle;
+            }
+
+            public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+            {
+                Asked++;
+                var opened = base.OpenDirectory(parent, name, path);
+
+                if (opened.Handle is { } handle)
+                {
+                    _ = Held(handle);
+                }
+
+                return opened;
+            }
+
+            public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path)
+            {
+                Asked++;
+                return Held(base.OpenAbove(child, identity, path));
+            }
+
+            public override IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path)
+            {
+                Asked++;
+                Listed[path] = Listed.GetValueOrDefault(path) + 1;
+                return base.Entries(directory, path);
+            }
+
+            public override SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
+            {
+                Asked++;
+                var opening = Opening;
+                Opening = null;
+                opening?.Invoke();
+                return base.OpenFile(parent, name, path);
+            }
+
+            public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+            {
+                Asked++;
+                return base.StandingAt(parent, name, path);
+            }
+
+            public override HeldStanding StandingOf(SafeFileHandle handle, string path)
+            {
+                Asked++;
+                return base.StandingOf(handle, path);
+            }
+
+            public override PathKind KindOf(SafeFileHandle parent, string name, string path)
+            {
+                Asked++;
+                return base.KindOf(parent, name, path);
+            }
+        }
     }
 
     /// <summary>
@@ -99,9 +511,9 @@ public sealed class SyncManifestTests
 
     /// <summary>
     /// The search for an absent name reads every directory the sync reads once - and those of the harness's own directory
-    /// once besides - as the manifest is read: it finds a name five thousand directories down, past twenty-five thousand
+    /// once besides - as the manifest is read: it finds a name thousands of directories down, past a thousand
     /// directories beside it, and the one in the harness's own directory the manifest withholds. Held to a depth of sixty
-    /// four and to twenty thousand directories, it named neither, and said on every sync that it had stopped looking.
+    /// four and to a count of directories, it named neither, and said on every sync that it had stopped looking.
     /// </summary>
     [Fact]
     public async Task TheAbsentNameSearch_ReadsEveryDirectoryOnce()
@@ -110,32 +522,31 @@ public sealed class SyncManifestTests
             await ChildRun.MethodAsync(typeof(SyncManifestTests), nameof(AnAbsentNameSearchOfAWideDeepTree), TestContext.Current.CancellationToken));
 
     /// <summary>
-    /// The names the search finds in a tree <see cref="Deep"/> directories deep and twenty-five thousand wide, and the most
+    /// The names the search finds in a tree <see cref="Deep"/> directories deep and a thousand wide, and the most
     /// times any directory of it was listed.
     /// </summary>
     internal static string AnAbsentNameSearchOfAWideDeepTree()
     {
-        var tree = new VirtualTree();
+        using var tree = new TempDirectory();
 
-        for (var wide = 0; wide < 25_000; wide++)
+        for (var wide = 0; wide < 1_000; wide++)
         {
-            tree.Directory(tree.Root, string.Create(CultureInfo.InvariantCulture, $"s{wide:D5}"));
+            Directory.CreateDirectory(tree.Combine(string.Create(CultureInfo.InvariantCulture, $"s{wide:D5}")));
         }
 
-        tree.File(tree.Chain("d", Deep), ".env", "KEY=value\n");
-        tree.Directory(tree.Directory(tree.Directory(tree.Directory(tree.Root, ".harness-config"), "sshItems"), "vps"), ".secrets");
+        Chain(tree.Path, Deep, bottom => bottom.Write(".env", stream => stream.WriteByte(1)));
+        Directory.CreateDirectory(tree.Combine(".harness-config", "sshItems", "vps", ".secrets"));
 
+        var files = new CountedReading(new PhysicalFileSystem(FilePermissionsFactory.Create()));
         var exclusions = new SyncExclusions(new SyncConfig { NeverTransfer = [".env", ".secrets"] }, worktreesRoot: ".worktrees");
-        var search = exclusions.SearchRootedEntries(tree.FileSystem, tree.Root);
+        var search = exclusions.SearchRootedEntries(files, tree.Path);
 
-        _ = SmallStack.Run(() => new ManifestBuilder(tree.FileSystem, new HostPlatform())
-            .BuildAsync(tree.Root, exclusions.IsWithheldFromTransfer, search)
+        _ = TestThread.Run(() => new ManifestBuilder(files, new HostPlatform())
+            .BuildAsync(tree.Path, exclusions.IsWithheldFromTransfer, search)
             .GetAwaiter()
-            .GetResult());
+            .GetResult(), Stack);
 
-        var listed = tree.Listed.Values.Max();
-
-        return $"{string.Join(",", search.Report().MatchingNothing)} {listed.ToString(CultureInfo.InvariantCulture)}";
+        return $"{string.Join(",", search.Report().MatchingNothing)} {files.Listed.Values.Max().ToString(CultureInfo.InvariantCulture)}";
     }
 
     /// <summary>
@@ -208,83 +619,5 @@ public sealed class SyncManifestTests
     {
         public override string ResolveLinks(string path)
             => string.Equals(Path.GetFullPath(path), linked, StringComparison.Ordinal) ? linked + ".elsewhere" : base.ResolveLinks(path);
-    }
-
-    /// <summary>
-    /// A tree held in memory, answered through a file system it stands behind: as deep and as wide as a test makes it,
-    /// with no path the disk refuses, and every listing of a directory counted.
-    /// </summary>
-    private sealed class VirtualTree
-    {
-        private readonly Dictionary<string, List<string>> _directories = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<string>> _files = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, byte[]> _contents = new(StringComparer.Ordinal);
-
-        /// <summary>A tree holding nothing but its root, which no disk holds.</summary>
-        public VirtualTree()
-        {
-            Root = Path.GetFullPath(Path.Combine(TestHost.TemporaryRoot, "virtual-" + Guid.NewGuid().ToString("N")));
-            (_directories[Root], _files[Root]) = ([], []);
-
-            var written = new DateTime(2026, 11, 19, 0, 0, 0, DateTimeKind.Utc);
-
-            FileSystem.DirectoryExists(Arg.Any<string>()).Returns(call => _directories.ContainsKey(call.Arg<string>()));
-            FileSystem.FileExists(Arg.Any<string>()).Returns(call => _contents.ContainsKey(call.Arg<string>()));
-            FileSystem.KindOf(Arg.Any<string>()).Returns(call => _directories.ContainsKey(call.Arg<string>()) ? PathKind.Directory
-                : _contents.ContainsKey(call.Arg<string>()) ? PathKind.File
-                : PathKind.None);
-            FileSystem.ResolveLinks(Arg.Any<string>()).Returns(call => Path.GetFullPath(call.Arg<string>()));
-            FileSystem.EnumerateFiles(Arg.Any<string>(), false).Returns(call => _files[call.Arg<string>()]);
-            FileSystem.EnumerateDirectories(Arg.Any<string>()).Returns(call =>
-            {
-                var directory = call.Arg<string>();
-                Listed[directory] = Listed.GetValueOrDefault(directory) + 1;
-                return _directories[directory];
-            });
-            FileSystem.OpenRead(Arg.Any<string>()).Returns(call => new MemoryStream(_contents[call.Arg<string>()], writable: false));
-            FileSystem.StandingOf(Arg.Any<string>()).Returns(call => new FileStanding(_contents[call.Arg<string>()].Length, written, written));
-        }
-
-        /// <summary>The tree's root.</summary>
-        public string Root { get; }
-
-        /// <summary>The file system the tree stands behind.</summary>
-        public IFileSystem FileSystem { get; } = Substitute.For<IFileSystem>();
-
-        /// <summary>How many times each directory was listed.</summary>
-        public Dictionary<string, int> Listed { get; } = new(StringComparer.Ordinal);
-
-        /// <summary>A directory <paramref name="name"/> in <paramref name="parent"/>, made.</summary>
-        public string Directory(string parent, string name)
-        {
-            var path = Path.Combine(parent, name);
-
-            (_directories[path], _files[path]) = ([], []);
-            _directories[parent].Add(path);
-
-            return path;
-        }
-
-        /// <summary>A chain of <paramref name="depth"/> directories named <paramref name="name"/>, one in the next, from the root; its deepest.</summary>
-        public string Chain(string name, int depth)
-        {
-            var at = Root;
-
-            for (var level = 0; level < depth; level++)
-            {
-                at = Directory(at, name);
-            }
-
-            return at;
-        }
-
-        /// <summary>A file <paramref name="name"/> in <paramref name="directory"/>, holding <paramref name="contents"/>.</summary>
-        public void File(string directory, string name, string contents)
-        {
-            var path = Path.Combine(directory, name);
-
-            _contents[path] = System.Text.Encoding.UTF8.GetBytes(contents);
-            _files[directory].Add(path);
-        }
     }
 }

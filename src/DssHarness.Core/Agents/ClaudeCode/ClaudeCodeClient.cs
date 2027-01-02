@@ -420,7 +420,7 @@ public sealed class ClaudeCodeClient(
         // whose input did not read, Claude Code gives back as any tool's error, which it says ran.
         private readonly Dictionary<string, CancellationTokenSource> _serving = new(StringComparer.Ordinal);
         private readonly List<Task> _calling = [];
-        private readonly Dictionary<string, (string? File, bool Ran, GraphPageAsk? GraphPage)> _servedFiles = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, AgentToolCallResult> _servedFiles = new(StringComparer.Ordinal);
 
         /// <summary>The answers given to the schema that Claude Code has not yet said it took, by their calls' ids.</summary>
         private readonly Dictionary<string, JsonNode?> _structured = new(StringComparer.Ordinal);
@@ -789,6 +789,9 @@ public sealed class ClaudeCodeClient(
                 // they asked of the web and were refused is the run's, as on every client. Each said how it ended as an
                 // arrival, and none is thrown here.
                 await Ended(Task.WhenAll(_calling)).ConfigureAwait(false);
+
+                // And with them each program that goes on past its call's answer.
+                await Ended(_runtime.EndGoingOnAsync()).ConfigureAwait(false);
                 left = _runtime.TakeStopLeft();
                 totals.Settled = Settled;
                 totals.Denials += _runtime.Tally.Denials;
@@ -1149,10 +1152,10 @@ public sealed class ClaudeCodeClient(
                 // Claude Code and the runtime say it did.
                 var served = _servedFiles.Remove(result.CallId, out var kept);
                 var (content, file) = served
-                    ? (Masked(result.Content), kept.File)
+                    ? (Masked(result.Content), kept!.File)
                     : _records.Kept(result.CallId, result.Content);
 
-                await Emit(new ToolCallFinished(result.CallId, result.Ok, client._clock.GetElapsedTime(call.Started), call.Input, content, file, result.Ran && (!served || kept.Ran), served ? kept.GraphPage : null)).ConfigureAwait(false);
+                await Emit(new ToolCallFinished(result.CallId, result.Ok, client._clock.GetElapsedTime(call.Started), call.Input, content, file, result.Ran && (kept?.Ran ?? true), kept?.GraphPage) { GoesOn = kept?.GoesOn ?? false, AnswerOf = kept?.AnswerOf }).ConfigureAwait(false);
 
                 // A call Claude Code's own deny rules refused as it read the call - never asked of the engine - is told by its
                 // result alone: it is Claude Code's refusal as one its permission_denied line tells.
@@ -1511,7 +1514,7 @@ public sealed class ClaudeCodeClient(
 
             if (served.Result is { } result)
             {
-                _servedFiles[served.Call.CallId!] = (result.File, result.Ran, result.GraphPage);
+                _servedFiles[served.Call.CallId!] = result;
             }
 
             // The answer is weighed as it is made: where it leaves the conversation nearly full, or had no room and was held back, the

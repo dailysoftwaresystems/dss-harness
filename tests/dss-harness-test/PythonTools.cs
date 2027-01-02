@@ -15,18 +15,41 @@ internal static class PythonTools
     /// <summary>The environment variable that names the folder whose <c>node_modules</c> holds pyright, where the PATH has none.</summary>
     public const string PyrightVariable = "DSSHARNESS_TESTS_PYRIGHT";
 
-    /// <summary>A file beside the <c>node_modules</c> that holds pyright, or the program the PATH names; the test is skipped where there is neither or no Node.js, as <see cref="WithAsync"/> skips it.</summary>
+    /// <summary>A file beside the <c>node_modules</c> that holds pyright, or the program the PATH names; the test is skipped where there is neither or no Node.js, as <see cref="WithAsync"/> skips it, and fails where a folder is named and it holds none, or the machine has no Node.js.</summary>
     public static string Pyright()
     {
-        var program = Environment.GetEnvironmentVariable(PyrightVariable) is { Length: > 0 } folder ? Path.Combine(folder, "pyright-langserver") : Runner.Locate("pyright-langserver").Path;
+        var named = Environment.GetEnvironmentVariable(PyrightVariable);
+        var node = Runner.Locate("node").Path;
+        HoldsPyright(named, node);
+        var program = named is { Length: > 0 } folder ? Path.Combine(folder, "pyright-langserver") : Runner.Locate("pyright-langserver").Path;
 
-        if (program is null || Runner.Locate("node").Path is null)
+        if (program is null || node is null)
         {
             BuildTools.LacksRunner("This machine has no pyright with Node.js, which a real binding of Python by it needs.");
         }
 
         return program ?? string.Empty;
     }
+
+    /// <summary>Fails the test where <paramref name="folder"/>, what <see cref="PyrightVariable"/> names, holds no pyright, or the machine has no Node.js to run it: a machine that names one is meant to run it, and a skip would be green.</summary>
+    /// <param name="folder">The folder; null or empty where none is named, which is no failure.</param>
+    /// <param name="node">Where the machine's Node.js is; null where it has none.</param>
+    internal static void HoldsPyright(string? folder, string? node)
+    {
+        if (string.IsNullOrEmpty(folder))
+        {
+            return;
+        }
+
+        Assert.True(File.Exists(Path.Combine(folder, "node_modules", "pyright", "package.json")), $"{PyrightVariable} names '{folder}', which holds no pyright.");
+        Assert.True(node is not null, $"{PyrightVariable} names '{folder}', and this machine has no Node.js to run its pyright.");
+    }
+
+    /// <summary>Fails the test where <paramref name="interpreter"/>, what <see cref="Variable"/> names, did not have <paramref name="module"/>, as <see cref="HoldsPyright"/> does of pyright.</summary>
+    /// <param name="interpreter">The interpreter; null or empty where none is named, which is no failure.</param>
+    /// <param name="module">The module it was asked for.</param>
+    internal static void NamedHolds(string? interpreter, string module)
+        => Assert.True(string.IsNullOrEmpty(interpreter), $"{Variable} names '{interpreter}', which has no {module}.");
 
     /// <summary>Starts a real program, contained by the built tool.</summary>
     public static ProcessRunner Runner { get; } = new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
@@ -74,7 +97,7 @@ internal static class PythonTools
         return string.Empty;
     }
 
-    /// <summary>The interpreter that has the module <paramref name="module"/>; the test is skipped where none has, or fails where the machine is meant to hold every runner (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
+    /// <summary>The interpreter that has the module <paramref name="module"/>; the test is skipped where none has, or fails where the machine names one that lacks it, or is meant to hold every runner (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
     /// <param name="module">The module: <c>mypy</c>.</param>
     /// <param name="needs">What needs it, as the reason ends.</param>
     /// <param name="asked">The option the module is asked to end well with, having done nothing: unittest has no <c>--version</c>.</param>
@@ -93,6 +116,9 @@ internal static class PythonTools
             {
                 // No program there: the next is looked at.
             }
+
+            // The one named comes first: no other stands in for it.
+            NamedHolds(Environment.GetEnvironmentVariable(Variable), module);
         }
 
         BuildTools.LacksRunner($"This machine has no Python with {module}, which {needs} needs.");

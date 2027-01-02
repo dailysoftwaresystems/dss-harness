@@ -451,6 +451,9 @@ public sealed class SideTaskServiceTests
             CancellationToken cancellationToken = default)
             => Task.FromResult<DssHarness.Core.Codebase.CodebaseGraphSynced?>(null);
 
+        public Task<IReadOnlyDictionary<string, DssHarness.Core.Codebase.FileExtract>> ReadAloneAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyDictionary<string, DssHarness.Core.Codebase.FileExtract>>(new Dictionary<string, DssHarness.Core.Codebase.FileExtract>());
+
         public Task<DssHarness.Core.Codebase.CodebaseGraphChecked> CheckAsync(
             DssHarness.Core.Codebase.CodebaseGraphSync request,
             IReadOnlyList<string> paths,
@@ -507,7 +510,7 @@ public sealed class SideTaskServiceTests
 
     /// <summary>
     /// A side-task has its own codebase graph, under its records: opened - synced whole - before its first message is
-    /// sent, its repository map made once from the base as it stands, and its agent given the graph tool among its own.
+    /// sent, and its agent given the graph tool among its own, its repository map made from the base as the tool is first asked for it.
     /// Pull, not push: the message reaches the agent exactly as typed, and the tool, under the operations its agent was
     /// offered, answers pack's page 1 with the context pack made from that message and map's page 1 with the kept map's,
     /// for none of either was pushed. Its graph lets go of every read it held as its work ends: no hold of the process
@@ -519,6 +522,8 @@ public sealed class SideTaskServiceTests
         const string Message = "where does `Greeter` say hello";
         var (_, temp, service, stored, _) = await RepoAsync(graphs: RealGraph);
         OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter\n{\n    public string Hello() => \"hi\";\n}\n");
+
+        var given = Asking(stored, "pack", "map");
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: Message, Model: "glm-5.4", Json: false), Token);
 
@@ -536,8 +541,7 @@ public sealed class SideTaskServiceTests
 
         // The message names the class: its pack is no empty page, so the tool's answer is the pack made from it.
         Assert.Contains("Greeter.cs", made.Text, StringComparison.Ordinal);
-        Assert.Equal((GraphToolOutcome.Answered, made.Text), await FirstPageAsync(support, "pack"));
-        Assert.Equal((GraphToolOutcome.Answered, kept), await FirstPageAsync(support, "map"));
+        Assert.Equal([(GraphToolOutcome.Answered, made.Text), (GraphToolOutcome.Answered, kept)], given);
     }
 
     /// <summary>
@@ -697,6 +701,24 @@ public sealed class SideTaskServiceTests
     private static DssHarness.Core.Codebase.ContextPack PackOf(DssHarness.Core.Codebase.CodebaseGraphQueries view, string message)
         => DssHarness.Core.Codebase.CodebaseContextPack.Make(view, new DssHarness.Core.Codebase.ContextPackRequest(message, _ => true));
 
+    /// <summary>What each turn of <paramref name="stored"/>'s agent is given by its graph tool as page 1 of each of <paramref name="ops"/>, asked before it answers, while the side-task's graph is held.</summary>
+    private static List<(GraphToolOutcome Outcome, string Text)> Asking(StoredClient stored, params string[] ops)
+    {
+        var given = new List<(GraphToolOutcome Outcome, string Text)>();
+
+        stored.Script = async (run, events, _) =>
+        {
+            foreach (var op in ops)
+            {
+                given.Add(await FirstPageAsync(run.Graph!, op));
+            }
+
+            return await StoredClient.Answered(run, events, "the answer");
+        };
+
+        return given;
+    }
+
     /// <summary>Page 1 of <paramref name="op"/> as a side-task's graph tool answers it, under the operations its agent was offered: how it ended, and its text.</summary>
     private static async Task<(GraphToolOutcome Outcome, string Text)> FirstPageAsync(AgentGraphSupport support, string op)
     {
@@ -727,7 +749,7 @@ public sealed class SideTaskServiceTests
 
         // The message names the namespace of the one the ids put last: its pack holds that one, and not the other.
         var named = widgets[^1].Path;
-        graph.MakePack($"look under {widgets[^1].Qualified.Split('.')[0]}", TestContext.Current.CancellationToken);
+        graph.Follow($"look under {widgets[^1].Qualified.Split('.')[0]}");
         var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         var found = await support.Tool!.RunAsync(new JsonObject { ["op"] = "find", ["query"] = "Widget", ["kind"] = "type" }, CodebaseGraphTool.Operations(write: true, narrow: false), Token);
         var near = found.Text.IndexOf($"| {named}:", StringComparison.Ordinal);
@@ -781,7 +803,9 @@ public sealed class SideTaskServiceTests
         var written = Path.Combine(kit.Main, "src", "One", "Gadget.cs");
         File.WriteAllText(written, "namespace One;\n\npublic sealed class Gadget\n{\n}\n");
 
-        var unsynced = await support.AfterWriteAsync!(AgentGraphWrite.Of("create_file", written), Token);
+        support.Behind!.Wrote(AgentGraphWrite.Of("create_file", written));
+        await support.Behind.UpToDateAsync(Token);
+        var unsynced = support.Behind.TakeSaid().SingleOrDefault();
         var held = Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory).Count();
         var answered = support.Tool!.Queries.Files.ContainsKey("src/One/Gadget.cs");
         graph.Dispose();
@@ -792,12 +816,12 @@ public sealed class SideTaskServiceTests
     }
 
     /// <summary>
-    /// A side-task's next turn is given a tool over the view its last tool answered from - one that tool's check of a file
-    /// left in place of the opening's, which the side-task's holder let go - never the view the side-task was opened with.
-    /// Red where the side-task keeps a view of its own apart from the one its tools took.
+    /// A side-task's next turn is given a tool over the view its last tool answered from - one a sync of that turn's writes
+    /// left in place of the opening's, which the side-task's holder let go - never the view the side-task was opened with; and so is a turn begun while
+    /// that sync runs, whose tool answers from what it leaves. Red where each turn's tool keeps a view of its own, as the one a sync did not begin with then does.
     /// </summary>
     [Fact]
-    public async Task ASideTasksNextTurn_AnswersFromTheViewItsLastToolsCheckLeft()
+    public async Task ASideTasksNextTurn_AnswersFromTheViewTheLastTurnsSyncLeft_BegunWhileItRanToo()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
@@ -810,21 +834,25 @@ public sealed class SideTaskServiceTests
         var first = graph.Support(ground)!.Tool!;
         var opened = first.Queries;
 
-        var checkedAgain = await first.ReadAgainAsync(["src/One/Widget.cs"], Token);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n\npublic sealed class Gadget\n{\n}\n");
+        var beside = graph.Support(ground)!.Tool!;
+        var said = await graph.AfterWriteAsync(first, AgentGraphWrite.Of("replace_in_file", Path.Combine(kit.Main, "src", "One", "Widget.cs")), Token);
         var next = graph.Support(ground)!.Tool!;
 
-        Assert.True(checkedAgain);
+        Assert.Null(said);
         Assert.NotSame(opened, first.Queries);
+        Assert.Same(first.Queries, beside.Queries);
         Assert.Same(first.Queries, next.Queries);
+        Assert.IsType<DssHarness.Core.Codebase.GraphResolve.Found>(beside.Queries.Resolve("Gadget"));
     }
 
     /// <summary>
-    /// A side-task's message after its tool checked a file again is given the context pack made from the view that check
+    /// A side-task's message after a sync of its agent's write is given the context pack made from the view that sync
     /// left - the one its holder holds now - never from the view the side-task was opened with: a class the file gained
     /// since the opening is in the pack the tool pages. Red where the pack is made from any view but the one held now.
     /// </summary>
     [Fact]
-    public async Task ASideTasksPack_AfterItsToolsCheck_IsMadeFromTheViewThatCheckLeft()
+    public async Task ASideTasksPack_AfterItsSync_IsMadeFromTheViewThatSyncLeft()
     {
         const string Message = "where is `Gadget`";
         using var temp = new TempDirectory();
@@ -839,15 +867,67 @@ public sealed class SideTaskServiceTests
         var opening = PackOf(first.Queries, Message).Text;
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n\npublic sealed class Gadget\n{\n}\n");
 
-        var checkedAgain = await first.ReadAgainAsync(["src/One/Widget.cs"], Token);
-        graph.MakePack(Message, TestContext.Current.CancellationToken);
+        var said = await graph.AfterWriteAsync(first, AgentGraphWrite.Of("replace_in_file", Path.Combine(kit.Main, "src", "One", "Widget.cs")), Token);
+        graph.Follow(Message);
         var support = graph.Support(ground)!;
         var made = PackOf(first.Queries, Message).Text;
 
-        Assert.True(checkedAgain);
+        Assert.Null(said);
         Assert.Contains(first.Queries.Find("Gadget", "type", null, 10, 0).Cards, card => string.Equals(card.Path, "src/One/Widget.cs", StringComparison.Ordinal));
         Assert.NotEqual(opening, made);
         Assert.Equal((GraphToolOutcome.Answered, made), await FirstPageAsync(support, "pack"));
+    }
+
+    /// <summary>
+    /// The view a side-task's message was packed from is held for as long as its later pages may be asked - though a sync's
+    /// view took its place, and a sweep would else take out what a page reads - until the next message's pack takes its place,
+    /// or the side-task ends. Red where the pack holds nothing of its own, and where it is never let go.
+    /// </summary>
+    [Fact]
+    public async Task ASideTasksPack_HoldsTheViewItWasMadeFrom_UntilTheNextTakesItsPlaceOrTheSideTaskEnds()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), string.Concat(Enumerable.Range(100, 400).Select(at => $"public sealed class Widget{at}\n{{\n}}\n\n")));
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        var layout = SideTaskLayout.Of(repository, "t1");
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
+        await graph.OpenAsync(Token);
+        var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
+        var opened = support.Tool!.Queries;
+        var untouched = DssHarness.Core.Codebase.CodebaseContextPack.Make(opened, new DssHarness.Core.Codebase.ContextPackRequest("Widget", _ => true)).Page(2)!.Text;
+
+        async Task<(GraphToolOutcome Outcome, string Text)> SecondPageAsync()
+        {
+            var answer = await support.Tool!.RunAsync(new JsonObject { ["op"] = "pack", ["page"] = 2 }, support.Operations!, Token);
+            return (answer.Outcome, answer.Text);
+        }
+
+        bool IsHeld()
+        {
+            using var hold = opened.Hold();
+            return hold is not null;
+        }
+
+        graph.Follow("Widget");
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "public sealed class Gadget\n{\n}\n");
+
+        // A look at the file alone lays it beside the view; the sync after a write leaves a view of its own.
+        Assert.Null(await graph.AfterWriteAsync(support.Tool!, AgentGraphWrite.Of("replace_in_file", Path.Combine(kit.Main, "src", "One", "Widget.cs")), Token));
+        Assert.NotSame(opened, support.Tool!.Queries);
+        Assert.True(IsHeld());
+        Assert.Equal((GraphToolOutcome.Answered, untouched), await SecondPageAsync());
+
+        graph.Follow("Gadget");
+
+        Assert.False(IsHeld());
+
+        var last = support.Tool!.Queries;
+        graph.Dispose();
+
+        Assert.Null(last.Hold());
+        Assert.Empty(Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory));
     }
 
     /// <summary>
@@ -867,7 +947,7 @@ public sealed class SideTaskServiceTests
         await graph.OpenAsync(Token);
 
         // The tool is made once, after the first message, and the chat goes on with it.
-        graph.MakePack("look under One", TestContext.Current.CancellationToken);
+        graph.Follow("look under One");
         var tool = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!.Tool!;
 
         async Task<string> FirstWidgetAsync()
@@ -882,11 +962,11 @@ public sealed class SideTaskServiceTests
 
         Assert.Equal("One", await FirstWidgetAsync());
 
-        graph.MakePack("now look under Two", TestContext.Current.CancellationToken);
+        graph.Follow("now look under Two");
 
         Assert.Equal("Two", await FirstWidgetAsync());
 
-        graph.MakePack("and back under One", TestContext.Current.CancellationToken);
+        graph.Follow("and back under One");
 
         Assert.Equal("One", await FirstWidgetAsync());
     }
@@ -926,6 +1006,8 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter { }\n");
         var typed = new Typed(["hello", "where is `Greeter`"], until: "the answer");
 
+        var given = Asking(stored, "pack");
+
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
@@ -935,7 +1017,7 @@ public sealed class SideTaskServiceTests
         var made = PackOf(support.Tool!.Queries, "where is `Greeter`");
 
         Assert.Contains("Greeter.cs", made.Text, StringComparison.Ordinal);
-        Assert.Equal((GraphToolOutcome.Answered, made.Text), await FirstPageAsync(support, "pack"));
+        Assert.Equal((GraphToolOutcome.Answered, made.Text), given[^1]);
     }
 
     /// <summary>
@@ -952,6 +1034,9 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter { }\n");
         var typed = new Typed(["hello", "where is `Greeter`"]);
 
+        var given = new List<(GraphToolOutcome Outcome, string Text)>();
+        rendered.BeforeAnswering = async _ => given.Add(await FirstPageAsync(rendered.Runs[^1].Graph!, "pack"));
+
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: "claude-sonnet-5-6", Name: "held", Chat: typed.Chat()), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
@@ -966,103 +1051,73 @@ public sealed class SideTaskServiceTests
         var made = PackOf(support.Tool!.Queries, "where is `Greeter`");
 
         Assert.Contains("Greeter.cs", made.Text, StringComparison.Ordinal);
-        Assert.Equal((GraphToolOutcome.Answered, made.Text), await FirstPageAsync(support, "pack"));
+        Assert.Equal((GraphToolOutcome.Answered, made.Text), given[^1]);
     }
 
     /// <summary>
-    /// What a wait made for a turn waits on (<see cref="AgentTurnInterrupt.Joined"/>): the stop the turn runs under, joined
-    /// with the turn's interrupt still to come - so the press that cuts the turn ends the wait - while an interrupt raised
-    /// already, by a turn before it of a launch held open, joins nothing and the wait stands until its stop ends. Red where
-    /// the join leaves the interrupt out, or takes one raised before for this turn's.
+    /// A message waits for nothing of its context pack: its side-task's tool follows it with no file of the view looked at,
+    /// and the pack is made as its first page is asked, under the asking call's own stop. A call stopped as it is made
+    /// takes nothing from the next, which is given the page. Red where the pack is made as the message is taken, or where
+    /// one stopped call leaves the pack unmade for every later one.
     /// </summary>
     [Fact]
-    public void ATurnsInterrupt_JoinedWithItsStop_EndsAtItsRaiseOrTheStop_AndOneRaisedBeforeJoinsNothing()
+    public async Task AMessagesPack_IsMadeAsItsFirstPageIsAsked_UnderTheAskingCallsStop()
     {
-        var cut = new AgentTurnInterrupt();
-        using var stop = new CancellationTokenSource();
-        using var joined = cut.Joined(stop.Token);
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
+        var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        var looks = new List<CancellationToken>();
+        using var graph = new SideTaskGraph(
+            new AskedGraph(
+                kit.Harness.CodebaseGraph,
+                stop =>
+                {
+                    looks.Add(stop);
+                    stop.ThrowIfCancellationRequested();
+                }),
+            kit.Harness.FileSystem,
+            kit.Harness.Platform,
+            kit.Harness.GitClient,
+            kit.Harness.OrchestrationStore,
+            TimeProvider.System,
+            repository,
+            SideTaskLayout.Of(repository, "t1"),
+            new() { Worktrees = new() { Root = Path.Combine(kit.Main, ".worktrees") } });
+        await graph.OpenAsync(Token);
+        var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
 
-        Assert.False(joined.IsCancellationRequested);
-
-        cut.Interrupt();
-
-        Assert.True(joined.IsCancellationRequested);
-        Assert.False(stop.IsCancellationRequested);
-
-        using var later = cut.Joined(stop.Token);
-
-        Assert.False(later.IsCancellationRequested);
-
-        stop.Cancel();
-
-        Assert.True(later.IsCancellationRequested);
-    }
-
-    /// <summary>
-    /// Each press of the person's while a message's context pack is made ends the wait of a read of the graph's view it
-    /// makes (<see cref="DssHarness.Core.Codebase.CodebaseGraphRead.AskedBy"/>) - a take-out's move while another program holds an extract: in a chat
-    /// on a launch held open (Claude Code), the first press, which cuts the launch's turn, and the second, which ends the
-    /// chat, the launch's interrupt raised by the first joining nothing after it; in a chat whose client stores its
-    /// conversations, the press that cuts each turn; in one shot, the first. Red where a pack waits on the stop the
-    /// command or a launch runs under, or on the turn's stop alone, which no such press reaches, or where it takes the
-    /// launch's interrupt raised by an earlier press for its own and is stopped before any press.
-    /// </summary>
-    [Theory]
-    [InlineData("claude-sonnet-5-6", true)]
-    [InlineData("glm-5.4", true)]
-    [InlineData("glm-5.4", false)]
-    public async Task EachPressWhileAMessagesPackIsMade_EndsTheWaitOfItsReadsOfTheGraphsView(string model, bool chat)
-    {
-        string[] lines = ["hello", "look at Greeter.cs", "and at Greeter.cs again"];
-        var interrupts = new SideTaskInterrupts();
-        var pressed = new List<(string Line, bool Before, bool After)>();
-        string? packing = null;
-
-        // The view's files looked at under the stop a message's pack named: the person presses Ctrl+C once in the pack of
-        // each line after the first, and the stop is seen to end - or not - as the press is taken.
-        void Asked(CancellationToken stop)
+        using (DssHarness.Core.Codebase.CodebaseGraphRead.AskedBy(Token))
         {
-            if (packing is not { } line || line == lines[0] || pressed.Exists(one => one.Line == line))
-            {
-                return;
-            }
-
-            var before = stop.IsCancellationRequested;
-            interrupts.Pressed();
-            pressed.Add((line, before, stop.WaitHandle.WaitOne(TestBound.Hang.Span)));
+            graph.Follow("where is Widget");
         }
 
-        var (_, temp, service, _, _) = await RepoAsync(graphs: harness => new AskedGraph(RealGraph(harness), Asked));
-        using var tree = temp;
-        OrchestrationKit.Write(temp.Path, "Greeter.cs", "public class Greeter { }\n");
-        var typed = new Queue<string>(lines);
-        var front = new SideTaskChat(
-            token =>
-            {
-                packing = typed.TryDequeue(out var line) ? line : null;
-                return Task.FromResult(packing);
-            },
-            _ => { });
+        Assert.Empty(looks);
 
-        if (chat)
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        using (DssHarness.Core.Codebase.CodebaseGraphRead.AskedBy(stopped.Token))
         {
-            _ = await service.RunAsync(new SideTaskCall(temp.Path, Model: model, Name: "pressed", Chat: front) { Interrupts = interrupts }, Token);
-
-            Assert.Equal([(lines[1], false, true), (lines[2], false, true)], pressed);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => FirstPageAsync(support, "pack"));
         }
-        else
-        {
-            packing = lines[1];
-            _ = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: lines[1], Model: model, Json: false) { Interrupts = interrupts }, Token);
 
-            Assert.Equal([(lines[1], false, true)], pressed);
+        Assert.Equal([stopped.Token], looks);
+
+        using (DssHarness.Core.Codebase.CodebaseGraphRead.AskedBy(Token))
+        {
+            var (outcome, text) = await FirstPageAsync(support, "pack");
+
+            Assert.Equal(GraphToolOutcome.Answered, outcome);
+            Assert.Contains("src/One/Widget.cs", text, StringComparison.Ordinal);
         }
     }
 
     /// <summary>
     /// The real graph service, each view it reads only told to <paramref name="asked"/> - with the stop the asking call
     /// named - wherever its files are looked at under a stop an asking call named (<see cref="DssHarness.Core.Codebase.CodebaseGraphRead.Asking"/>):
-    /// what a message's context pack reads the view under.
+    /// what a tool call that has a context pack made reads the view under.
     /// </summary>
     private sealed class AskedGraph(DssHarness.Core.Codebase.ICodebaseGraphService inner, Action<CancellationToken> asked) : DssHarness.Core.Codebase.ICodebaseGraphService
     {
@@ -1073,6 +1128,9 @@ public sealed class SideTaskServiceTests
 
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced?> SyncPathsAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => inner.SyncPathsAsync(request, paths, cancellationToken);
+
+        public Task<IReadOnlyDictionary<string, DssHarness.Core.Codebase.FileExtract>> ReadAloneAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => inner.ReadAloneAsync(request, paths, cancellationToken);
 
         public Task<DssHarness.Core.Codebase.CodebaseGraphChecked> CheckAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => inner.CheckAsync(request, paths, cancellationToken);
@@ -1216,6 +1274,9 @@ public sealed class SideTaskServiceTests
 
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced?> SyncPathsAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced?>(failure);
+
+        public Task<IReadOnlyDictionary<string, DssHarness.Core.Codebase.FileExtract>> ReadAloneAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => Task.FromException<IReadOnlyDictionary<string, DssHarness.Core.Codebase.FileExtract>>(failure);
 
         public Task<DssHarness.Core.Codebase.CodebaseGraphChecked> CheckAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphChecked>(failure);
@@ -5802,6 +5863,81 @@ public sealed class SideTaskServiceTests
         Assert.Equal(["narrow-1"], stored.Runs[1].Fallback.Select(entry => entry.Model));
         Assert.NotNull(stored.Runs[1].Conversation);
         Assert.Equal("go on", stored.Runs[1].UserPrompt);
+    }
+
+    /// <summary>
+    /// The checkouts a side-task's agent edits besides the main tree: the submodules that tree's index records, and each the
+    /// person names with --edit-checkout, kept for the side-task - a --resume adds to them, one on another model too. A
+    /// folder that is not below the main tree, or that holds no .git of its own, is refused before anything is written.
+    /// </summary>
+    [Fact]
+    public async Task TheCheckoutsThePersonNames_AreKeptForTheSideTask_BesideTheSubmodulesTheTreeRecords()
+    {
+        var (harness, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+
+        foreach (var at in new[] { "lib", "one", "two" })
+        {
+            await harness.InitializeGitRepositoryAsync(Directory.CreateDirectory(temp.Combine(at)).FullName, Token);
+        }
+
+        Directory.CreateDirectory(temp.Combine("plain"));
+        await harness.RunGitAsync(temp.Path, ["update-index", "--add", "--cacheinfo", $"160000,{new string('1', 40)},lib"], Token);
+
+        foreach (var (folder, code, why) in new[] { ("plain", HarnessExit.Refused, "holds no .git of its own"), ("..", HarnessExit.UsageError, "is no folder below the main tree"), (".", HarnessExit.UsageError, "is no folder below the main tree") })
+        {
+            var refused = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4", Name: "again") { EditCheckouts = [folder] }, Token);
+
+            Assert.Equal(code, refused.ExitCode);
+            Assert.Contains(why, refused.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(stored.Runs);
+        Assert.False(Directory.Exists(temp.Combine(".side-tasks", "again")));
+
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4", Name: "again") { EditCheckouts = ["one", "one"] }, Token)).ExitCode);
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "go on", Resume: "again"), Token)).ExitCode);
+        Assert.Equal(HarnessExit.Success, (await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "go on", Resume: "again", Tier: "pair") { EditCheckouts = [temp.Combine("two")] }, Token)).ExitCode);
+
+        Assert.Equal(["lib,one", "lib,one", "lib,one,two"], stored.Runs.Select(run => string.Join(',', run.Ground!.PersonsTree!.Editable)));
+    }
+
+    /// <summary>
+    /// A submodule whose <c>.git</c> cannot be read - another program holds it - never keeps a side-task from starting, which
+    /// may be begun to put that right: it is the main tree's submodule by that tree's own record, and is edited as one. Red
+    /// where the reading of it ends the set-up (RecordedSubmodules.ReadAsync).
+    /// </summary>
+    [Fact]
+    public async Task ASubmoduleThatCannotBeRead_KeepsNoSideTaskFromStarting_AndIsTheTreesByItsRecord()
+    {
+        var unread = new Unopened(".git");
+        var (harness, temp, service, stored, _) = await RepoAsync(serviceFiles: new TreeMirrorTests.HeldBy(new HarnessFactory().FileSystem, unread));
+        using var tree = temp;
+        OrchestrationKit.Write(temp.Path, "lib/.git", "gitdir: ../.git/modules/lib\n");
+        await harness.RunGitAsync(temp.Path, ["update-index", "--add", "--cacheinfo", $"160000,{new string('1', 40)},lib"], Token);
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4"), Token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.True(unread.Refused > 0, "the submodule's .git was asked for");
+        Assert.Equal(["lib"], Assert.Single(stored.Runs).Ground!.PersonsTree!.Editable);
+    }
+
+    /// <summary>This system's way of acting on held directories, where another program holds every file of the name given.</summary>
+    private sealed class Unopened(string held) : PassThroughNative
+    {
+        public int Refused { get; private set; }
+
+        public override Microsoft.Win32.SafeHandles.SafeFileHandle OpenFile(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, string path)
+        {
+            if (name != held)
+            {
+                return base.OpenFile(parent, name, path);
+            }
+
+            Refused++;
+            throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
+        }
     }
 
     /// <summary>

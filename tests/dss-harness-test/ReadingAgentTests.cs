@@ -1334,6 +1334,9 @@ public sealed class ReadingAgentTests
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
 
+        public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
+            => inner.RemoveGoneCopyAsync(context, copy, cancellationToken);
+
         public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
             => inner.RemoveUnderAsync(context, directory, records, cancellationToken);
     }
@@ -2185,6 +2188,9 @@ public sealed class ReadingAgentTests
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
 
+        public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
+            => inner.RemoveGoneCopyAsync(context, copy, cancellationToken);
+
         public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
             => inner.RemoveUnderAsync(context, directory, records, cancellationToken);
     }
@@ -2842,7 +2848,7 @@ public sealed class ReadingAgentTests
             }
 
             gone.Add(call.Arg<string>());
-            return Task.FromResult(CopyRemoval.Removed);
+            return Task.FromResult(new CopyRemoved(CopyRemoval.Removed));
         });
         transports.For(Arg.Any<HostReport>()).Returns(transport);
 

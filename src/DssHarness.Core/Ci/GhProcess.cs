@@ -85,6 +85,9 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     private readonly GitLocalVariables _localVariables = localVariables ?? new GitLocalVariables(processRunner);
     private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
 
+    /// <summary>Whether <c>gh</c> stands on this machine's PATH; one no look could place is left to its start, as every program is.</summary>
+    public bool IsThere() => _processRunner.Locate(Executable).Found != Hosts.ProgramFound.Nowhere;
+
     /// <summary>
     /// Whether <paramref name="failed"/>, which a call of this class's raised, says the call never reached the forge: it
     /// did not answer within its limit (<see cref="HarnessExit.Incomplete"/>), or gh said one of

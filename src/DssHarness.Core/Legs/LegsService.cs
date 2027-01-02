@@ -93,6 +93,10 @@ public sealed record LegsReport(IReadOnlyList<LegPlacement> Placements, IReadOnl
 /// Who the command runs for: in a WSL distribution running legs another machine sent it, that machine, whose settings file
 /// came with them and admits them.
 /// </param>
+/// <param name="machines">
+/// What this machine remembers of the machines its legs ran on, by which a leg that names no host goes where its earlier work
+/// is, or where it ends first; none where null, and every leg then goes to the first host that takes it.
+/// </param>
 public sealed class LegsService(
     IHarnessContextLoader contextLoader,
     IHostInspector inspector,
@@ -100,7 +104,8 @@ public sealed class LegsService(
     IHostPlatform platform,
     IHarnessOutput output,
     IFileSystem fileSystem,
-    CommandOrigin? origin = null)
+    CommandOrigin? origin = null,
+    LegMachines? machines = null)
 {
     /// <summary>The command's name, which prefixes what it reports.</summary>
     public const string CommandName = "legs";
@@ -112,6 +117,9 @@ public sealed class LegsService(
     private readonly IHarnessOutput _output = output;
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly CommandOrigin _origin = origin ?? CommandOrigin.Typed;
+
+    /// <summary>What this machine remembers of the machines its legs ran on; <see langword="null"/> where it keeps nothing.</summary>
+    public LegMachines? Machines { get; } = machines;
 
     /// <summary>
     /// Checks the legs <paramref name="legNames"/> selects, or every leg when <c>--legs</c> was left out and
@@ -131,6 +139,10 @@ public sealed class LegsService(
     /// began, before its check (<see cref="Application.Legs.LegWorkRequest.Committed"/>); null where the tree's file is
     /// read.
     /// </param>
+    /// <param name="placing">
+    /// How the command places a leg that names no host and more than one takes (<see cref="LegPlacing"/>);
+    /// <see langword="null"/> for the first that takes it.
+    /// </param>
     /// <param name="cancellationToken">Stops the measuring.</param>
     public async Task<LegsReport> CheckAsync(
         string directory,
@@ -139,6 +151,7 @@ public sealed class LegsService(
         HostId? here = null,
         LocalTrees local = LocalTrees.AsConfigured,
         CommittedHarness? committed = null,
+        LegPlacing? placing = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -155,7 +168,11 @@ public sealed class LegsService(
         var emulators = EmulatorsUsedBy(config, selection);
         var environments = DeveloperEnvironmentsUsedBy(config, selection, workload);
         var programs = LegPrograms.Wanted(config, workload);
-        var candidates = selection.Legs.Select(leg => (leg, Hosts: LegPlacement.Candidates(config, leg.Leg, here is not null))).ToList();
+
+        // A leg sent here, and every leg where nothing is remembered, goes to the first host that takes it.
+        var chooses = here is null && Machines is not null ? placing : null;
+        var homes = HomesOf(context, selection, chooses);
+        var candidates = selection.Legs.Select(leg => (leg, Hosts: homes.TryGetValue(leg.Name, out var home) ? home.Hosts : LegPlacement.Candidates(config, leg.Leg, here is not null))).ToList();
         var reports = new Dictionary<HostId, HostReport>();
 
         // Asked in the same measuring, for nothing: the room on each host, and - for each leg the command builds -
@@ -167,8 +184,8 @@ public sealed class LegsService(
 
         // This machine costs nothing to reach, so it is measured first. Other hosts are measured only
         // for the legs it cannot take at all - the wrong machine, or an emulator that does not work
-        // here - and all of those hosts at once. A leg it can take goes nowhere else, whatever
-        // programs it lacks.
+        // here - for one whose tree another holds, and for one that would wait here to be let start; and all of those
+        // hosts at once. A leg it can take and lacks a program for goes nowhere else.
         if (candidates.Any(entry => entry.Hosts.Contains(HostId.Local)))
         {
             reports[HostId.Local] = await _inspector
@@ -178,13 +195,25 @@ public sealed class LegsService(
 
         var remote = candidates
             .Where(entry => !entry.Hosts.Contains(HostId.Local)
-                || LegPlacement.PlatformObstacle(entry.leg.Leg, reports[HostId.Local]) is not null)
+                || LegPlacement.PlatformObstacle(entry.leg.Leg, reports[HostId.Local]) is not null
+                || homes.ContainsKey(entry.leg.Name))
             .SelectMany(entry => entry.Hosts)
             .Where(host => host.Kind != HostKind.Local)
             .Distinct()
             .ToList();
 
         foreach (var report in await InspectAllAsync(context, remote, emulators, environments, programs, room, cancellationToken).ConfigureAwait(false))
+        {
+            reports[report.Host] = report;
+        }
+
+        // Measured only to be weighed: none of them has to answer for the leg to run.
+        var weighed = WouldWaitHere(config, candidates, reports, homes, chooses, context, workload, trees, local)
+            .Where(host => !reports.ContainsKey(host))
+            .Distinct()
+            .ToList();
+
+        foreach (var report in await Task.WhenAll(weighed.Select(host => WeighedAsync(context, host, emulators, environments, programs, room, cancellationToken))).ConfigureAwait(false))
         {
             reports[report.Host] = report;
         }
@@ -199,18 +228,24 @@ public sealed class LegsService(
         // A leg is refused a host without the room its build needs before it starts, as it is one without the
         // programs: started, it died with the disk full half way through, and took any other leg building there
         // with it.
-        var (placements, roomUnchecked) = LegRoom.Apply(
-            context,
-            [
-                .. selection.Legs.Select(leg => VariantKey.ProjectFor(config, leg.Leg) is { } project && workload.On(leg.Leg.Os).Build && unread.TryGetValue(project.Name, out var why)
-                    ? new LegPlacement(leg, null, why) { Verdict = LegVerdict.Unmeasured }
-                    : LegPlacement.Place(config, leg, workload, reports, here)),
-            ],
-            here,
-            _platform.PathComparison,
-            workload,
-            trees,
-            local);
+        List<LegPlacement> first =
+        [
+            .. candidates.Select(entry => VariantKey.ProjectFor(config, entry.leg.Leg) is { } project && workload.On(entry.leg.Leg.Os).Build && unread.TryGetValue(project.Name, out var why)
+                ? new LegPlacement(entry.leg, null, why) { Verdict = LegVerdict.Unmeasured }
+                : Homed(LegPlacement.Place(config, entry.leg, workload, reports, here, entry.Hosts), homes.GetValueOrDefault(entry.leg.Name))),
+        ];
+        var chosen = Choose(context, first, reports, homes, chooses, workload, trees, local);
+        var (placements, roomUnchecked) = Roomed(chosen);
+
+        // One moved to a host without the room for it goes back to the first that takes it: a machine that would end it sooner
+        // is no reason to refuse it. Once, for one put back moves no more.
+        if (chosen.Zip(placements).Any(pair => pair.First is { Runnable: true, Chosen.Weighed.Count: > 0 } && !pair.Second.Runnable))
+        {
+            (placements, roomUnchecked) = Roomed([.. chosen.Zip(placements, first).Select(of => of.First is { Runnable: true, Chosen.Weighed.Count: > 0 } && !of.Second.Runnable ? of.Third : of.First)]);
+        }
+
+        (IReadOnlyList<LegPlacement> Placements, IReadOnlyList<string> Unchecked) Roomed(IReadOnlyList<LegPlacement> placed)
+            => LegRoom.Apply(context, placed, here, _platform.PathComparison, workload, trees, local);
 
         foreach (var note in roomUnchecked)
         {
@@ -229,6 +264,250 @@ public sealed class LegsService(
         }
 
         return new LegsReport(placements, [.. reports.Values], selection.Named) { Here = here, LocalTrees = local, CopyOnHosts = workload.CopyOnHosts };
+    }
+
+    /// <summary>Where a leg's earlier work is, as the command uses it.</summary>
+    /// <param name="Hosts">The hosts it is tried on, in order.</param>
+    /// <param name="Chosen">Why it goes there.</param>
+    /// <param name="Elsewhere">What to run where that machine cannot take it; <see langword="null"/> where the leg may then go to another.</param>
+    /// <param name="Others">Whether another machine holds an older build.</param>
+    private sealed record Home(IReadOnlyList<HostId> Hosts, LegChosen Chosen, string? Elsewhere, bool Others = false);
+
+    /// <summary>
+    /// The legs of <paramref name="selection"/> that go where their earlier work is, by name: those that name no host, for a
+    /// command that uses it, where a machine is remembered to hold it. A machine the configuration declares no more is still
+    /// the one that holds it: nothing else is as new.
+    /// </summary>
+    private Dictionary<string, Home> HomesOf(HarnessContext context, LegSelection selection, LegPlacing? placing)
+    {
+        var homes = new Dictionary<string, Home>(StringComparer.OrdinalIgnoreCase);
+
+        if (placing is not { Uses: not LegUses.Nothing })
+        {
+            return homes;
+        }
+
+        foreach (var leg in selection.Legs)
+        {
+            // Asked where this machine is the only one left too: its own build is older than one on a host declared no more.
+            if (LegPlacement.Named(context.Config, leg.Leg) is not null
+                || Machines!.HomeOf(LegTrees.Here(context, leg.Leg, here: null), VariantKey.For(context.Config, leg.Leg, leg.Leg.Os).DirectoryName) is not { } home
+                || (placing.Uses is LegUses.Tree ? home.Synced : home.NewestBuilt ?? (placing.Uses is LegUses.Refreshes ? home.Synced : null)) is not { } at)
+            {
+                continue;
+            }
+
+            var hosts = LegPlacement.Candidates(context.Config, leg.Leg);
+
+            // A build on a host declared no more is out of a clean's reach, and holds up the cleaning of no other.
+            if (placing.Uses is LegUses.Cleans)
+            {
+                if (home.Built.LastOrDefault(built => hosts.Any(candidate => candidate.ToString() == built)) is not { } reached)
+                {
+                    continue;
+                }
+
+                at = reached;
+            }
+
+            var host = hosts.FirstOrDefault(candidate => candidate.ToString() == at);
+
+            if (placing.Uses is LegUses.Refreshes)
+            {
+                if (host is not null)
+                {
+                    homes[leg.Name] = new([host, .. hosts.Where(candidate => candidate != host)], new(at, "which holds its last copy", []), Elsewhere: null);
+                }
+
+                continue;
+            }
+
+            var others = placing.Uses is LegUses.Build or LegUses.Cleans ? home.Built.Where(built => built != at).ToList() : [];
+
+            homes[leg.Name] = new(
+                host is null ? [] : [host],
+                new(
+                    at,
+                    placing.Uses is LegUses.Tree ? "which holds the copy last made of its tree"
+                        : $"which holds {(at == home.NewestBuilt ? "its newest build" : "the newest build of it that can be reached")}{(others.Count > 0 ? $"; {ReportText.Listed(others, "and")} {(others.Count == 1 ? "holds" : "hold")} {(at == home.NewestBuilt ? "an older one" : "one too")}" : string.Empty)}",
+                    []),
+                placing.Uses switch
+                {
+                    LegUses.Tree => $"'{ToolPackage.Command} sync --legs {leg.Name}' copies it to one that takes the leg",
+                    LegUses.Cleans => $"Once {at} takes the leg, '{ToolPackage.Command} clean --legs {leg.Name}' removes it there",
+                    _ => $"'{ToolPackage.Command} build --legs {leg.Name}' builds it on one that takes the leg",
+                },
+                others.Count > 0);
+        }
+
+        return homes;
+    }
+
+    /// <summary>
+    /// <paramref name="placement"/> of a leg that goes where its earlier work is: said why, and where that machine cannot take
+    /// it, refused naming it, why, and what makes the work again elsewhere - never placed on what is older.
+    /// </summary>
+    private static LegPlacement Homed(LegPlacement placement, Home? home)
+    {
+        if (home is null)
+        {
+            return placement;
+        }
+
+        if (placement.Runnable)
+        {
+            // On this machine, holding the only build, it is where it would be placed anyway.
+            return placement.Host!.Host.ToString() == home.Chosen.Host && (placement.Host.Host != HostId.Local || home.Others)
+                ? placement with { Chosen = home.Chosen }
+                : placement;
+        }
+
+        return home.Elsewhere is not { } elsewhere ? placement : placement with
+        {
+            Reason = $"it goes to {home.Chosen.Host}, {home.Chosen.Because}, and to no other, for nothing there is as new: "
+                + $"{(home.Hosts.Count == 0 ? "the configuration declares no such host now for it" : placement.Reason)}. {elsewhere}",
+        };
+    }
+
+    /// <summary>Whether <paramref name="leg"/> is weighed at all: it names no host and its work is heavy.</summary>
+    private static bool IsWeighed(HarnessConfig config, SelectedLeg leg, LegWorkload workload)
+        => LegPlacement.Named(config, leg.Leg) is null && workload.On(leg.Leg.Os).Heavy;
+
+    /// <summary>
+    /// The other hosts of each leg this machine takes that would wait here to be let start, the command's own legs before it
+    /// counted: those worth measuring, to weigh whether it ends there sooner.
+    /// </summary>
+    private List<HostId> WouldWaitHere(
+        HarnessConfig config,
+        List<(SelectedLeg leg, IReadOnlyList<HostId> Hosts)> candidates,
+        Dictionary<HostId, HostReport> reports,
+        Dictionary<string, Home> homes,
+        LegPlacing? placing,
+        HarnessContext context,
+        LegWorkload workload,
+        IReadOnlyDictionary<HostId, RepositoryTreesFound> trees,
+        LocalTrees local)
+    {
+        if (placing is null || !reports.TryGetValue(HostId.Local, out var measured))
+        {
+            return [];
+        }
+
+        var here = WithAdmission(config, measured, here: null, _origin.Dispatched);
+        var choice = new LegChoice(Machines!, context.Layout.MainCheckoutRoot, placing.Command);
+        var hosts = new List<HostId>();
+        var alone = new Dictionary<HostId, HostReport> { [HostId.Local] = here };
+
+        foreach (var (leg, its) in candidates)
+        {
+            if (homes.ContainsKey(leg.Name) || !IsWeighed(config, leg, workload) || !LegPlacement.Place(config, leg, workload, alone).Runnable)
+            {
+                continue;
+            }
+
+            if (its.Count > 1 && choice.WaitOn(here) > 0)
+            {
+                hosts.AddRange(its);
+            }
+
+            choice.Stands(leg.Name, here, LegRoom.BuildsFromNothing(context, leg, here, _platform.PathComparison, workload, trees, local));
+        }
+
+        return hosts;
+    }
+
+    /// <summary>
+    /// <paramref name="first"/> with each leg that names no host moved to the machine it ends on first, by what is known of how
+    /// long it waits and works on each that takes it. The first host that takes a leg says whether it runs at all; another is
+    /// weighed only where it has all the leg starts.
+    /// </summary>
+    private List<LegPlacement> Choose(
+        HarnessContext context,
+        List<LegPlacement> first,
+        Dictionary<HostId, HostReport> reports,
+        Dictionary<string, Home> homes,
+        LegPlacing? placing,
+        LegWorkload workload,
+        IReadOnlyDictionary<HostId, RepositoryTreesFound> trees,
+        LocalTrees local)
+    {
+        if (placing is null)
+        {
+            return first;
+        }
+
+        var choice = new LegChoice(Machines!, context.Layout.MainCheckoutRoot, placing.Command);
+        var placed = new List<LegPlacement>();
+
+        foreach (var placement in first)
+        {
+            if (placement.Host is not { } taken || !workload.On(placement.Leg.Leg.Os).Heavy)
+            {
+                placed.Add(placement);
+                continue;
+            }
+
+            var at = placement with { Cold = FromNothing(taken) };
+
+            if (!homes.ContainsKey(placement.Leg.Name) && IsWeighed(context.Config, placement.Leg, workload))
+            {
+                List<LegPlacement> each =
+                [
+                    at,
+                    .. LegPlacement.Candidates(context.Config, placement.Leg.Leg)
+                        .Where(host => host != taken.Host && reports.ContainsKey(host))
+                        .Select(host => LegPlacement.Place(context.Config, placement.Leg, workload, reports, here: null, [host]))
+                        .Where(other => other.Runnable)
+                        .Select(other => other with { Cold = FromNothing(other.Host!), Outages = placement.Outages }),
+                ];
+
+                if (each.Count > 1)
+                {
+                    var weighed = choice.Weigh(placement.Leg.Name, [.. each.Select(one => (one.Host!, one.Cold))]);
+
+                    // The first of those that end soonest: one that ends no sooner is no reason to leave the first.
+                    var best = weighed[0].EndsInMinutes is null ? 0
+                        : Enumerable.Range(0, each.Count).Where(one => weighed[one].EndsInMinutes is not null).MinBy(one => weighed[one].EndsInMinutes);
+
+                    at = each[best] with
+                    {
+                        Chosen = new LegChosen(
+                            each[best].Host!.Host.ToString(),
+                            weighed[0].EndsInMinutes is null ? "the first that takes it, for how long it takes there is not known" : "where it ends first",
+                            [weighed[best], .. weighed.Where((_, one) => one != best)]),
+                    };
+                }
+            }
+
+            choice.Stands(at.Leg.Name, at.Host!, at.Cold);
+            placed.Add(at);
+
+            bool FromNothing(HostReport host) => LegRoom.BuildsFromNothing(context, placement.Leg, host, _platform.PathComparison, workload, trees, local);
+        }
+
+        return placed;
+    }
+
+    /// <summary>
+    /// Measures a host only to weigh it: one that cannot be measured is left out of the choice, with why, and ends nothing.
+    /// </summary>
+    private async Task<HostReport> WeighedAsync(
+        HarnessContext context,
+        HostId host,
+        IReadOnlyDictionary<string, EmulatorConfig> emulators,
+        IReadOnlyDictionary<string, DeveloperEnvironmentConfig> environments,
+        IReadOnlyList<string> programs,
+        IReadOnlyDictionary<HostId, RoomQuestions> room,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await InspectOneAsync(context, host, emulators, environments, programs, room.GetValueOrDefault(host), cancellationToken).ConfigureAwait(false);
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && !cancellationToken.IsCancellationRequested)
+        {
+            return new HostReport { Host = host, Reason = ex.Message.TrimEnd('.') };
+        }
     }
 
     /// <summary>

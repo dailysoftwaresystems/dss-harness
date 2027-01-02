@@ -549,7 +549,7 @@ public sealed class AgentSubmoduleTests
         // Asked, the remote is left as it was; one that cannot be reached, or lets this user write nothing, is said before an agent is paid for.
         gone = true;
         // The step asks a person of it at once; told to do without, it is a problem the plan is made anew for.
-        var check = new PlanCheckRunner(kit.Harness.ContextLoader, kit.Harness.Platform, new PlanValidator(kit.Harness.FileSystem, kit.Harness.PathBudget, kit.Harness.Platform), checks);
+        var check = new PlanCheckRunner(kit.Harness.ContextLoader, kit.Harness.Platform, new PlanValidator(kit.Harness.FileSystem, kit.Harness.PathBudget, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.Output), checks);
         await kit.GitAsync(lib, "remote", "set-url", "origin", Path.Combine(elsewhere.Path, "gone"));
         var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: check\n    type: validate-plan\n    items: plan.items\n"));
         var run = new FlowStepRun(
@@ -801,7 +801,7 @@ public sealed class AgentSubmoduleTests
     {
         foreach (var one in submodules)
         {
-            await kit.GitAsync(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", one, Path.GetFileName(one));
+            await kit.Harness.AddSubmoduleAsync(at, one, Path.GetFileName(one), Token);
         }
 
         await kit.Harness.CommitAllAsync(at, "its files", Token);

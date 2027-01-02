@@ -59,6 +59,12 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     public FileHeld? Held { get; internal init; }
 
     /// <summary>
+    /// Whether this refuses a copy of a tree because a path a build makes in it would be too long for this machine, which no run of the code mends: set where a leg's copy is weighed alone
+    /// (<see cref="Runs.LegRunPlan"/>), so a step of the engine's asks a person (<see cref="OutcomeCause.PathTooLong"/>), and a command somebody typed is refused.
+    /// </summary>
+    public bool PathTooLong { get; internal init; }
+
+    /// <summary>
     /// Whether this refuses a start that stands where a worktree should, from which git finds only the main checkout around it: set by the one rule of a command's start
     /// (<see cref="Repository.WorktreeStart"/>), and by the one start of a process where git could not be told to stop at the root
     /// (<see cref="Git.GitCeilings.Sayable"/>), which git's client reads, and says as git would.
@@ -125,6 +131,25 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     /// a run it ends before any leg ran is run again (<see cref="Unanswered"/>).
     /// </summary>
     public bool GitFailed { get; internal init; }
+
+    /// <summary>
+    /// Whether the git whose question failed (<see cref="GitFailed"/>) was never run, for this tool would not run it there
+    /// (<see cref="Git.GitCommandResult.NotAsked"/>): a rule of the tool's decided it, which decides the same however often it
+    /// is asked, so whatever it stops ends on it, in these words, and is not run again (<see cref="Unanswered"/>).
+    /// </summary>
+    public bool GitNotAsked { get; internal init; }
+
+    /// <summary>
+    /// Whose launch, of another process, that git was not run for (<see cref="Git.LaunchHold"/>), which ends by itself: a step
+    /// of a run waits for it. Null where another process has no part in it.
+    /// </summary>
+    public Git.LaunchHold? GitHeldBy { get; internal init; }
+
+    /// <summary>
+    /// Who can mend what was refused, where neither the code nor another mark tells it (<see cref="EndMends.Of(Exception)"/>): set where the
+    /// refusal is made, with the file of the repository's own that caused it where one did (<see cref="EndMend.File"/>). Null where the code tells it.
+    /// </summary>
+    public EndMend? Mend { get; internal init; }
 
     /// <summary>
     /// Whether git was not asked for the linked worktrees of a repository, whose records of them the work may write

@@ -59,6 +59,34 @@ public sealed class KeepGoingTests
     }
 
     /// <summary>
+    /// A leg's build is of its own configuration with a generator that holds several: the build is told it, for none of them reads the build type
+    /// the configure is given. One of a single configuration, and a leg that names no build type, is told nothing more; a toolchain that names no generator is told by the build, for CMake may choose Visual Studio's.
+    /// </summary>
+    [Theory]
+    [InlineData("Visual Studio 18 2026", "Release", true)]
+    [InlineData("Xcode", "Release", true)]
+    [InlineData("Ninja Multi-Config", "Release", true)]
+    [InlineData("Ninja", "Release", false)]
+    [InlineData(null, "Release", true)]
+    [InlineData("Visual Studio 18 2026", null, false)]
+    [InlineData("Ninja Multi-Config", null, false)]
+    public void TheBuildPhase_BuildsTheLegsConfiguration_WhereAGeneratorHoldsSeveral(string? generator, string? type, bool told)
+    {
+        using var temp = new TempDirectory();
+        var buildDirectory = temp.Combine("build");
+        var config = Config(("tc", generator));
+        var request = Request(temp, keepGoing: false);
+        config.BuildConfigs[request.Variant.Config] = new BuildConfiguration { CmakeBuildType = type };
+
+        var phases = new CMakeAdapter().Phases(config, request, buildDirectory, new VariantOverlay(), new Dictionary<string, string?>()).ToList();
+
+        Assert.Equal(["--build", buildDirectory, "--parallel", "1", .. told ? ["--config", type!] : Array.Empty<string>(), "--target", "app"], phases[1].Arguments);
+        Assert.Equal(
+            type is null ? [] : new[] { $"-DCMAKE_BUILD_TYPE={type}" },
+            phases[0].Arguments.Where(word => word.StartsWith("-D", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
     /// The build phase gives its tool its way after everything cmake --build reads itself, behind the '--' that hands the
     /// rest to that tool, and only where the build was asked to keep going; a tool that goes on by itself is given nothing.
     /// </summary>

@@ -63,6 +63,9 @@ public sealed record MutationRequest(
     /// <summary>Whether each leg waits for a lock another run holds in place of ending refused-locked (<see cref="LegRunRequest.WaitsForLocks"/>).</summary>
     public bool WaitsForLocks { get; init; }
 
+    /// <summary>Whether a stopped sweep brings back what it left on its hosts before it answers (<see cref="LegRunRequest.BringsLeftBack"/>).</summary>
+    public bool BringsLeftBack { get; init; }
+
     /// <summary>What holds the work of each leg this machine sweeps inside the operating system's isolation (<see cref="LegRunRequest.Isolation"/>); <see langword="null"/> where none does.</summary>
     public ILegIsolation? Isolation { get; init; }
 
@@ -323,6 +326,7 @@ public sealed class MutationService(
                     HostNotes = records ? NotesOf(context) : null,
                     Watch = request.Watch,
                     WaitsForLocks = request.WaitsForLocks,
+                    BringsLeftBack = request.BringsLeftBack,
                     Isolation = request.Isolation,
                     Priority = request.Priority,
                 },
@@ -545,6 +549,23 @@ public sealed class MutationService(
 
         var subject = Subject(work, arms, beside, records, pending, held);
 
+        if (_pathBudget.Bounds(work.Context.Config.Worktrees.PathLimit))
+        {
+            var own = RepositoryTree.Of(work.Context, work.Leg.TreeRoot, _platform.PathComparison);
+
+            subject = subject with
+            {
+                Reserves = await PathReserves.ReadAsync(
+                    work.Context,
+                    [(work.Leg.Variant, work.Leg.BuildableProject())],
+                    _ => Task.FromResult(beside with { Trees = [new RepositoryTree(work.Leg.HostTreeRoot, own), .. beside.Trees] }),
+                    _gitClient,
+                    _fileSystem,
+                    unlisted: null, // said above, of the build's size and its paths alike
+                    cancellationToken).ConfigureAwait(false),
+            };
+        }
+
         await RefuseUnignoredAsync(subject.Workers, cancellationToken).ConfigureAwait(false);
 
         return await runner.RunAsync(subject, work, cancellationToken).ConfigureAwait(false);
@@ -665,7 +686,7 @@ public sealed class MutationService(
     /// <summary>
     /// What a self-test of <paramref name="work"/>'s leg sweeps: the fixture kept in <paramref name="directory"/>, built as
     /// the leg's variant builds, its binary run in its worker with what the leg's host gives it, each worker's paths
-    /// reckoned by the deepest path a build of the fixture made in them where one is there to measure, each arm held to
+    /// reckoned by the deepest path a build of the fixture made in them where one is there to measure, else as any CMake build never made is, each arm held to
     /// the verdict it is designed to reach, and what each arm is
     /// judged on read by every worker and compared. Nothing says what a build of it comes to: a few megabytes, which the
     /// copy's own size is planned with.
@@ -705,6 +726,13 @@ public sealed class MutationService(
                 work.Leg.HostSettings.Env),
             ComparesKeys = true,
             PathReserve = MutationFixture.LongestBuildPath(fileSystem, workers, settings.Workers),
+            Reserves = PathReserves.Of(
+                work.Context.Config.Worktrees,
+                [(work.Leg.Variant, MutationFixture.Project)],
+                work.Context.Config,
+                fileSystem,
+                [],
+                new UnbuiltTree([], _ => null)),
             Hold = MutationFixture.Hold,
         };
     }

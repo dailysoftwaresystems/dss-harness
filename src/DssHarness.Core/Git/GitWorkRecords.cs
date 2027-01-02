@@ -18,7 +18,7 @@ namespace DssHarness.Core.Git;
 /// <para>
 /// One file, in the isolation's own directory as the account places it (<see cref="UserState.AccountIsolationDirectory"/>),
 /// which no variable of a process moves, so every process of the account keeps its record in the same one, whatever
-/// environment each was started with - a service's and the user's shell's alike; changed and read under the one lock
+/// environment each was started with - a service's and the user's shell's alike, but a build handed to this machine, which keeps one of its own (<see cref="FileIn"/>); changed and read under the one lock
 /// every file processes decide by is changed under (<see cref="MachineWideFile"/>): a read never meets a rewrite half done, and two launches recording at once each keep the other's record. Each process
 /// that launches work keeps one record in it, for its life - what its launches' work wrote stays written once the launch
 /// ends - and takes it out as it ends (<see cref="LeaveAll"/>) - united over its launches: the places their work writes, and the git directories they seal. A launch whose work
@@ -27,8 +27,8 @@ namespace DssHarness.Core.Git;
 /// </para>
 /// <para>
 /// Two versions of the tool work side by side on one account, and each has to know what the other's launches pin and write. So this file
-/// holds the keys the reader of release 0.8.4 knows, and no other: a key that release does not know would refuse every git it runs. What a
-/// later version adds to tell of a launch goes into a file of its own beside it, whose reader passes over what it does not know.
+/// holds the keys the oldest release that may stand beside this one reads, and no other: a key that release does not know would refuse
+/// every git it runs. What a later version adds to tell of a launch stands beside it, in <see cref="LaunchesName"/> (<see cref="GitLaunch"/>).
 /// </para>
 /// <para>
 /// A git directory counts as sealed only where every live record says so (<see cref="Seals"/>): one record seals it - it,
@@ -52,8 +52,13 @@ namespace DssHarness.Core.Git;
 /// <param name="fileSystem">Reads and writes the file, and names each directory whole.</param>
 /// <param name="identity">This process, as its record names it, and whether the process of each other record still runs.</param>
 /// <param name="file">The file; null where the account's isolation directory cannot be named (<see cref="FileIn"/>), and then no launch of this process pins a git directory, nor reads one sealed.</param>
-public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file)
+/// <param name="inAnothers">Whether this process runs inside an isolation that is not this tool's, which a refusal of a denied look then says (<see cref="HeldTrees.Closed"/>); as the system says it where left out.</param>
+/// <param name="account">The account's isolation directory, whose locks and trees made every build shares; the file's own directory where left out.</param>
+/// <param name="clock">Times the waits for another process's launch, and says since when this process works; the system's where null.</param>
+public sealed partial class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity identity, string? file, Func<bool>? inAnothers = null, string? account = null, TimeProvider? clock = null)
 {
+    private readonly Func<bool> _inAnothers = inAnothers ?? HeldTrees.InAnothers;
+
     private readonly Lock _reading = new();
 
     /// <summary>The file as last read, with how it stood then; null before any read, or where none was there.</summary>
@@ -71,7 +76,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// which every launch's isolation hides, so no launch's work opens a lock to hold it - whichever tree the launch works
     /// over, and whichever process launched it. Null where no file can be named, and then no launch of this process pins.
     /// </summary>
-    public string? Locks => file is null ? null : LocksIn(Path.GetDirectoryName(file)!);
+    public string? Locks => file is null ? null : LocksIn(account ?? Path.GetDirectoryName(file)!);
 
     /// <summary>The directory of the mirrors' locks in the account's isolation directory <paramref name="isolationDirectory"/> (<see cref="Locks"/>).</summary>
     /// <param name="isolationDirectory">The account's isolation directory (<see cref="UserState.AccountIsolationDirectory"/>).</param>
@@ -88,15 +93,21 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     }
 
     /// <summary>The record of the trees the tool made, beside this file; null where no file can be named.</summary>
-    internal MadeTrees? Made { get; } = file is null ? null : new MadeTrees(fileSystem, Path.Combine(Path.GetDirectoryName(file)!, MadeTrees.DirectoryName));
+    internal MadeTrees? Made => file is null ? null : field ??= new MadeTrees(fileSystem, Path.Combine(account ?? Path.GetDirectoryName(file)!, MadeTrees.DirectoryName), Native, _inAnothers);
+
+    /// <summary>Tells one directory from another, and puts what changed in one on the disk, for that record; the system's where null.</summary>
+    internal IHeldNative? Native { get; init; }
 
     /// <summary>
     /// The file, as <see cref="UserState.AccountIsolationDirectory"/> places it - by the account's home as the system keeps
-    /// it, never by a variable of this process's; null where the system keeps no home for the account.
+    /// it, never by a variable of this process's; null where the system keeps no home for the account. A build handed to this machine keeps it among its
+    /// own records (<paramref name="own"/>), for the release beside it could not read one written newer: neither then knows what the other's launches
+    /// pin, and what keeps the two out of one tree is the hold on a host's copy, which both read.
     /// </summary>
     /// <param name="host">This machine: its account's home and its system.</param>
-    public static string? FileIn(IHostPlatform host)
-        => UserState.AccountIsolationDirectory(host) is { } directory ? Path.Combine(directory, FileName) : null;
+    /// <param name="own">Where this build keeps its own records (<see cref="UserState.Own"/>); null where it is not one handed over.</param>
+    public static string? FileIn(IHostPlatform host, string? own = null)
+        => UserState.AccountIsolationDirectory(host) is { } directory ? Path.Combine(own ?? directory, FileName) : null;
 
     /// <summary>
     /// Records, before the launch's work starts, that it seals <paramref name="sealedDirectories"/>, writes
@@ -144,6 +155,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             kept.Add(mine);
             Recorded[this] = true;
             MachineWideFile.Written(named, Unwritten, () => JsonStateFile.Write(fileSystem, path, new GitWorkRecordFile(kept), CancellationToken.None));
+            Began(path);
 
             return true;
         });
@@ -184,6 +196,8 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         {
             _ = MachineWideFile.Update(fileSystem, path, LeavesWithin, () =>
             {
+                Left(path);
+
                 if (MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) && read?.Records is { } records)
                 {
                     List<GitWorkRecord> kept = [.. records.Where(record => !Mine(record) && identity.Stands(record))];
@@ -240,7 +254,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             return false;
         }
 
-        var live = read.Records.Where(record => identity.Stands(record)).ToList();
+        var live = read.Records.Where(Live).ToList();
 
         return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
             && !live.Any(record => record.Writes is null || WritesIt(record, whole));
@@ -258,7 +272,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         try
         {
             return file is { } path && Whole(gitDirectory) is var whole && Current(path).File is { } read
-                && read.Records.Where(identity.Stands).ToList() is var live
+                && read.Records.Where(Live).ToList() is var live
                 && live.Any(record => record.Writes is null)
                 && live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
                 && !live.Any(record => WritesIt(record, whole));
@@ -289,7 +303,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
 
         return [.. read.Records
-            .Where(record => record.Pins is { Count: > 0 } && !Mine(record) && identity.Stands(record))
+            .Where(record => record.Pins is { Count: > 0 } && !Mine(record) && Live(record))
             .SelectMany(record => record.Pins!)];
     }
 
@@ -308,12 +322,17 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
 
         return [.. read.Records
-            .Where(record => identity.Stands(record))
+            .Where(Live)
             .Select(record => record.Writes)];
     }
 
     /// <summary>Whether <paramref name="record"/> is this process's own (<see cref="ProcessHolders.IsThisProcess(IProcessIdentity, IRecordedProcess)"/>).</summary>
     private bool Mine(GitWorkRecord record) => identity.IsThisProcess(record);
+
+    /// <summary>How the file stands now: written anew by each launch of every process, so one that began and ended since is told by it; null where none is there.</summary>
+    /// <exception cref="IOException">It could not be looked at.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look at it.</exception>
+    internal FileStanding? Standing() => file is { } path ? fileSystem.StandingOf(path) : null;
 
     /// <summary>What the file holds as it stands (<see cref="Current"/>); null where none is there, or none can be named.</summary>
     /// <exception cref="HarnessException">It could not be read (<see cref="UnreadByAGit"/>).</exception>
@@ -340,6 +359,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     {
         FileStanding? standing = null;
         var looked = true;
+        var closed = false;
 
         try
         {
@@ -347,8 +367,10 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            // Read all the same, which says why it cannot be: never kept, for what it stands as is not told.
+            // Read all the same, which says why it cannot be: never kept, for what it stands as is not told. Without its lock where an isolation that is not this tool's denied it, which
+            // may keep the lock from this process too.
             looked = false;
+            closed = HeldTrees.ClosedBy(ex, _inAnothers);
         }
 
         if (looked && standing is null)
@@ -365,12 +387,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
 
         // Looked at before the read: a change that lands between the two stands otherwise at the next look, which reads it.
-        var (read, refused) = MachineWideFile.Update(fileSystem, path, MachineWideFile.Window, () =>
-        {
-            var why = MachineWideFile.RefusedHolds<GitWorkRecordFile>(fileSystem, path, ex => UnreadByAGit(path, ex), Remove, out var held);
-
-            return (held, why);
-        });
+        var (read, refused) = closed ? Held() : MachineWideFile.Update(fileSystem, path, MachineWideFile.Window, Held);
 
         if (refused is not null)
         {
@@ -386,6 +403,13 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
 
         return (read, null);
+
+        (GitWorkRecordFile? File, HarnessException? Unread) Held()
+        {
+            var why = MachineWideFile.RefusedHolds<GitWorkRecordFile>(fileSystem, path, ex => HeldTrees.Closed(UnreadByAGit(path, ex), ex, _inAnothers), Remove, out var held);
+
+            return (held, why);
+        }
     }
 
     /// <summary>Why no launch's work starts while the file cannot be written.</summary>

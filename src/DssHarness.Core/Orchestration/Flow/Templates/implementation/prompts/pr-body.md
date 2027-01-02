@@ -4,7 +4,7 @@
 
 ## The plan
 
-{planning.plan.latest.summary}
+{planning.plan.latest.summary ?? intake.triage.summary}
 
 ## What was checked
 
@@ -64,7 +64,7 @@ The homes the run touched often enough to name, with how often:
 ## Issues found that were there before
 
 Each is marked with what became of it, after its proof on the commit the run began from. One marked fixed was in this
-work's way or critical, or a person asked for its fix, and was fixed at its root in this run - fixed with another where
+work's way or critical, or its mend was small, or a person asked for its fix, and was fixed at its root in this run - fixed with another where
 it shared that one's root cause, one fix settling both; one marked fixed by a workaround is not solved: a person chose
 it, and what stays open is said beside it, filed under the id where one is given; one marked ignored a person chose to
 leave as it is; one marked planned has the plan of its fix in the file named, and no code changed; one marked listed is

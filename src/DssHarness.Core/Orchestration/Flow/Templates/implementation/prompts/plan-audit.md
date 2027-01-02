@@ -46,7 +46,7 @@ What the planner assumed without asking: {plan.assumptions}
 
 Items:
 
-{plan.latest.items}
+{run.toAudit}
 
 ## The legs this repository declares
 
@@ -104,6 +104,11 @@ The work of this run: {update.work}
 
 ## What to do
 
+Where an audit read the items before, as said under them, do not audit the plan again from its start. Check first that
+each of its findings is closed, in the code as your other checks are: one left open is a finding again, unless the plan
+shows it wrong. Then do what follows for what changed since, and for what a change bears on; the rest was audited and
+stands as it did, and is read again only where one of these leads you to it.
+
 1. Check the plan's claims about the code, in the code.
 2. Check what each item reuses: open each path it names, and see that it is what the item says and can carry what the
    item puts on it.
@@ -125,8 +130,10 @@ The work of this run: {update.work}
 8. Where a person gave a plan, check their plan against the items and the departures, as your instructions say.
 9. Weigh each assumption: is it one a careful colleague would make, or one that should have been a question?
 10. Where a person decided something when the run stopped to ask them, check that the plan holds to it.
-11. Audit each class, never taking the plan's word for its sites: search the data yourself - the kind, the key, the
-    diagnostic, the verb, the literal - the graph's sites first - it joins every place that decides the data, and
+11. Audit each class, never taking the plan's word for its sites: work through "The search for the kind" below yourself,
+    and hold the invariant to its first step - a class named by the method it was seen in leaves the others of its kind
+    out. Search the data yourself - the kind, the key,
+    the diagnostic, the verb, the literal - the graph's sites first - it joins every place that decides the data, and
     its coverage lines say what it searched by text alone - and your own text search beside it over the whole tree,
     across every tier, format, target and file kind and not only what the graph does not answer, never the plan's
     searches; compare what you find with the plan's site list; judge the universe of each class against the
@@ -138,7 +145,7 @@ The work of this run: {update.work}
 
 ## What to return
 
-The findings; what you could not check; in `tests`, each test you met that comes to an item's change by a way the
+The findings; the small gaps; what you could not check; in `tests`, each test you met that comes to an item's change by a way the
 choice above does not see and that the item does not name, by the item - it runs with the item's own, and is no
 finding by itself; and, for each class you audited, what your closure part found - the sites you
 searched out that the plan's site list lacks, and the cells of its universe it leaves out. An empty list of findings
@@ -147,9 +154,24 @@ that the decision ranges over, an axis whose values leave out a cell, an item th
 site list, a home that is one of the sites and not the place that decides, and an item that changes a decision and
 declares no class.
 
+A gap its builder can close by itself goes to `smallGaps` in place of the findings: the plan says what is built, where
+and how it is proven, and what is missing changes none of the three - a wording that could be misread, a line or a
+name that is out of date, a cell of a class's universe whose search led you to no site the item lacks. Each is one
+entry that begins with the item's name and says what its builder does about it. It is shown to the person who
+approves the plan, goes to the builder with it, and the item's review checks that it was closed. A gap in what is
+built, in where, or in how it is proven is a finding, and so is one you are in doubt of.
+
+## The search for the kind
+
+{text.kind}
+
 ## A definition of done
 
 {text.done}
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

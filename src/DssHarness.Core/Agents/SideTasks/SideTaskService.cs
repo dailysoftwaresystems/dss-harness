@@ -72,6 +72,12 @@ public sealed record SideTaskCall(
     /// for one side-task, where the person turned it off with <c>--no-graph</c>.
     /// </summary>
     public bool NoGraph { get; init; }
+
+    /// <summary>
+    /// The checkouts in the main tree the person lets the side-task's agent edit (<c>--edit-checkout</c>), each as typed,
+    /// relative to <see cref="StartDirectory"/> or whole.
+    /// </summary>
+    public IReadOnlyList<string> EditCheckouts { get; init; } = [];
 }
 
 /// <summary>
@@ -145,6 +151,9 @@ public sealed class SideTaskService(
     TimeProvider? clock = null,
     Func<string, string?>? environment = null) : ISideTaskService
 {
+    /// <summary>The option by which the person lets a side-task's agent edit another checkout in the main tree.</summary>
+    public const string EditCheckoutOption = "--edit-checkout";
+
     /// <summary>The command that begins a side-task.</summary>
     public const string RunCommand = "run-side-task";
 
@@ -327,6 +336,8 @@ public sealed class SideTaskService(
             return Unwritten(CommandOutcome.Refused($"the side-task's name '{name}' is no name a side-task's directory takes: {NameRule}. Nothing was started."));
         }
 
+        IReadOnlyList<string> named;
+
         try
         {
             // Everything a side-task keeps is machine-local: a record, a stream, a transcript committed by `git add -A`
@@ -334,6 +345,13 @@ public sealed class SideTaskService(
             if (await SlotIgnored.RefusalAsync(_git, context.Layout.MainCheckoutRoot, $"{HarnessLayout.SideTasksDirectoryName}/{name}/{SideTaskLayout.TaskFileName}", $"what side-task '{name}' keeps", cancellationToken).ConfigureAwait(false) is { } unignored)
             {
                 return Unwritten(CommandOutcome.Refused($"{unignored} Nothing was started."));
+            }
+
+            (named, var unnamed) = CheckoutsNamed(call, context.Layout.MainCheckoutRoot);
+
+            if (unnamed is not null)
+            {
+                return Unwritten(unnamed);
             }
         }
         catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex))
@@ -366,7 +384,7 @@ public sealed class SideTaskService(
             mask,
             [.. appointed.Select(one => one.Name)]);
         var owner = new SideTaskOwner(_fileSystem, _store, _identity, _clock);
-        var asked = new SideTaskRunsOn(call.Tier, call.Model, effort, effortByModel, call.Client);
+        var asked = new SideTaskRunsOn(call.Tier, call.Model, effort, effortByModel, call.Client) { EditCheckouts = named is [] ? null : named };
 
         return call.Resume is { } again
             ? await AgainAsync(call, common, owner, SideTaskLayout.Of(context.Layout, again), asked, prompt?.Text, cancellationToken, command).ConfigureAwait(false)
@@ -624,16 +642,56 @@ public sealed class SideTaskService(
     }
 
     /// <summary>
+    /// The checkouts the person named for the agent to edit, each from the main tree's root with forward separators; or why one
+    /// is none: it is not below the main tree, a usage error (10), or it holds no <c>.git</c> of its own (13), so the agent
+    /// edits it as the main tree or not at all, and naming it says nothing.
+    /// </summary>
+    private (IReadOnlyList<string> Named, CommandOutcome? Refused) CheckoutsNamed(SideTaskCall call, string mainTree)
+    {
+        var named = new List<string>();
+        var tree = PathContainment.PlaceOf(_fileSystem, mainTree);
+
+        foreach (var one in call.EditCheckouts)
+        {
+            if (string.IsNullOrWhiteSpace(one))
+            {
+                return ([], CommandOutcome.Usage($"{EditCheckoutOption} names no folder. Nothing was started."));
+            }
+
+            var place = PathContainment.PlaceOf(_fileSystem, Path.GetFullPath(one, Path.GetFullPath(call.StartDirectory)));
+
+            if (!PathContainment.IsStrictlyInside(tree, place, PathCase.Compared))
+            {
+                return ([], CommandOutcome.Usage($"{EditCheckoutOption} names '{one}', which is no folder below the main tree '{mainTree}'. Nothing was started."));
+            }
+
+            if (!_fileSystem.StandsAtNameOrUnlooked(Path.Combine(place, Git.GitFile.Name)))
+            {
+                return ([], CommandOutcome.Refused($"{EditCheckoutOption} names '{one}', which holds no .git of its own: only another checkout in the main tree is named so. Nothing was started."));
+            }
+
+            named.Add(PathContainment.Forward(Path.GetRelativePath(tree, place)));
+        }
+
+        return ([.. named.Distinct(StringComparer.Ordinal)], null);
+    }
+
+    /// <summary>
     /// What a side-task opened again runs on: what the command line names where it names a model or a tier - the tier's
     /// later models its order, as a step's - and what the side-task ran on as the person last set it where it names
     /// neither, the tier the record holds keeping its later models. An effort or a client the command line names stands
-    /// over the record's; the record's is kept only with the record's own model or tier.
+    /// over the record's; the record's is kept only with the record's own model or tier. The checkouts the person let its agent
+    /// edit are kept whatever the command line names, those it names added.
     /// </summary>
     private static SideTaskRunsOn GoesOnWith(SideTaskRunsOn? last, SideTaskRunsOn asked, SideTaskCall call)
     {
+        IReadOnlyList<string>? checkouts = (last?.EditCheckouts, asked.EditCheckouts) is ({ } kept, { } added)
+            ? [.. kept.Concat(added).Distinct(StringComparer.Ordinal)]
+            : last?.EditCheckouts ?? asked.EditCheckouts;
+
         if (last is null || call.Model is not null || call.Tier is not null)
         {
-            return asked;
+            return asked with { EditCheckouts = checkouts };
         }
 
         var effortAsked = call.Efforts is { Count: > 0 };
@@ -643,6 +701,7 @@ public sealed class SideTaskService(
             Effort = effortAsked ? asked.Effort : last.Effort,
             EffortByModel = effortAsked ? asked.EffortByModel : last.EffortByModel,
             Client = asked.Client ?? last.Client,
+            EditCheckouts = checkouts,
         };
     }
 
@@ -736,7 +795,7 @@ public sealed class SideTaskService(
                         layout.CommittedDirectory,
                         $"the side-task '{layout.Name}'",
                         "side-task",
-                        RedLogs: false), token));
+                        RedLogs: false) { Listings = layout.AsGraph.ListedDirectory }, token));
 
                 ended = prompt is null
                     ? new SideTaskAnswer(await working.ChatAsync(cancellationToken, command).ConfigureAwait(false))
@@ -968,7 +1027,8 @@ public sealed class SideTaskService(
             layout,
             common.Context.Config,
             await _launch.HiddenAsync(common.Context.Config, layout, cancellationToken).ConfigureAwait(false),
-            liveRun: () => LiveRunOf(layout));
+            liveRun: () => LiveRunOf(layout),
+            editable: [.. await SubmodulesAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false), .. runsOn.EditCheckouts ?? []]);
 
         // The operating system's isolation the agent's launch runs under: a launch that starts Claude Code's process starts
         // it inside the mechanism, or with none where this machine has none - said as it starts, under either mode, for
@@ -978,6 +1038,13 @@ public sealed class SideTaskService(
 
         return (new SideTaskSetUp(resolution, order, program.Program, program.Version, ground, runsOn, isolated), null);
     }
+
+    /// <summary>
+    /// The submodules the main tree records, at any depth, each from its root with forward separators. One whose repository
+    /// cannot be read is one by the main tree's record of it, so a side-task starts that is to put it right.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> SubmodulesAsync(string tree, CancellationToken cancellationToken)
+        => [.. (await Git.RecordedSubmodules.ReadAsync(_git, _fileSystem, tree, _ => { }, passes: null, cancellationToken, byRecordAlone: true).ConfigureAwait(false)).Submodules.Select(submodule => submodule.Path)];
 
     /// <summary>
     /// The name of the run whose owner is live over <paramref name="layout"/>'s main tree, or null where none is: what a

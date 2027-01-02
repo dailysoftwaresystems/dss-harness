@@ -59,6 +59,10 @@ finding you have since acted on. Leave what you cannot do empty: here, it is a d
 
 When you report, the engine tests your work, folds it, and the review reads it again.
 
+## A test that cannot run
+
+{text.testsKept}
+
 ## Issues that were there before
 
 {text.issuesBefore}

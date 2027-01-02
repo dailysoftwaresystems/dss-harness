@@ -179,7 +179,7 @@ public sealed class GitPublisherTests
         library.WriteFile("lib.txt", "one\n");
         library.WriteFile(".gitattributes", "* filter=x diff=x\n");
         await harness.CommitAllAsync(library.Path, "library", Token);
-        await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "lib"], Token);
+        await harness.AddSubmoduleAsync(temp.Path, library.Path, "lib", Token);
         await harness.CommitAllAsync(temp.Path, "submodule", Token);
         await harness.RunGitAsync(remote.Path, ["init", "--quiet", "--bare", "."], Token);
         await harness.RunGitAsync(temp.Path, ["remote", "add", "origin", remote.Path], Token);

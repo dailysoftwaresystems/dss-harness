@@ -66,6 +66,12 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     public string Runner => "xUnit v3's own executable";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
+    public string? NameIn(TestUnit unit, AffectedTest test) => DotnetClasses.NameIn(unit, test);
+
+    /// <inheritdoc/>
     /// <remarks>Read of the runner's own code, 4.0.2 (<c>ConsoleRunner.EntryPoint</c>, <c>ProjectAssemblyRunner.Run</c>): what it ends 1 for is its failed tests and its errors, added.</remarks>
     public string? Untold => "xUnit v3's own runner ends 1 where a test failed, as it does where an error came outside its tests - what a class, a collection or the assembly took down - and Microsoft.Testing.Platform's, which ends 2 where a test failed, is started here with no build that says which extensions its program registers, so neither code tells a run that failed by its red tests alone from one that failed beside them too";
 
@@ -198,9 +204,11 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
             return await TestApplications.ListAsync(tests, [new TestApplication(Named(tests), Application(tests))], own, cancellationToken).ConfigureAwait(false);
         }
 
-        var units = TestApplications.UnitsOf((await OwnListingAsync(tests, cancellationToken).ConfigureAwait(false)).Tests, ById);
+        var (listed, _) = await OwnListingAsync(tests, cancellationToken).ConfigureAwait(false);
+        var (marks, unread) = DotnetMarks.Read(tests, Named(tests), tests.Start);
+        var units = TestApplications.UnitsOf(listed, ById, ById, marks is null ? null : [(marks, listed.Select(test => test.Class!))]);
 
-        return DotnetOptions.Values(own, OwnReports).Count > 0 ? new TestListing(units) : new TestListing(units, Report);
+        return new TestListing(units, DotnetOptions.Values(own, OwnReports).Count > 0 ? [] : [Report]) { OneAtATime = unread ?? OneWorker.OfApplication(tests, Words(tests) ?? own, tests.Start) };
     }
 
     /// <inheritdoc/>
@@ -229,7 +237,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
         var (tests, json) = await OwnListingAsync(program, cancellationToken).ConfigureAwait(false);
 
-        return new TestListing(TestApplications.UnitsOf(tests, ById), json);
+        return new TestListing(TestApplications.UnitsOf(tests, ById, ById), json);
     }
 
     /// <inheritdoc/>

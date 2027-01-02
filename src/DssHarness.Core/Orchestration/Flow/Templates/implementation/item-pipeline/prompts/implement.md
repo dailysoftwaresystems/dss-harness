@@ -16,6 +16,9 @@ Build this work item.
 - Where the item names no test, why its change affects none: {input.item.noTests}. Its review judges the reason; a
   test you find your change reaches goes in your answer's tests all the same.
 - How the engine tests this item, its affectedFrom being `{input.affectedFrom}`: {text.affected}
+- The small gaps the audit found in the items, each beginning with the name of the item it is of:
+  {input.smallGaps ?? 'none'}. Close each of `{input.item.name}`, as part of the item; where one does not hold in the
+  code, say so in your report's `done`, with what shows it. Those of other items are their builders'.
 - The classes of the decisions your item changes, each with its invariant, its one home and its sites:
   {input.item.classes}
 - Where the item decides nothing of the kind, its reason: {input.item.noClass}
@@ -120,6 +123,10 @@ that part as what you cannot do.
 
 When you report, a person is first asked about anything you could not do; then the engine builds your worktree and
 runs your tests itself. A red result comes back to you with the output, so report what you saw.
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

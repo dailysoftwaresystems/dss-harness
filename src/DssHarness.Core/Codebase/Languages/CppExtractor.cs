@@ -14,7 +14,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public string Language => "cpp";
 
     /// <inheritdoc/>
-    public int Version => 11;
+    public int Version => 12;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["c"];
@@ -40,6 +40,9 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public bool IncludesText => true;
 
     /// <inheritdoc/>
+    public bool RunsUnnamed(ExtractNode node) => CFamilyReading.RunsUnnamed(node);
+
+    /// <inheritdoc/>
     public bool SaysEachMaking => true;
 
     /// <inheritdoc/>
@@ -60,10 +63,13 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public bool LaysOut(ExtractNode named) => true;
 
     /// <inheritdoc/>
-    public bool LiesBy(ExtractNode field, ExtractNode named) => CFamilyReading.LiesBy(field, named);
+    public bool LiesBy(ExtractNode field, ExtractNode named, bool isBound = false) => CFamilyReading.LiesBy(field, named, isBound);
 
     /// <inheritdoc/>
     public IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => CFamilyReading.TypesWrittenIn(node);
+
+    /// <inheritdoc/>
+    public bool SaysMeasures => true;
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(

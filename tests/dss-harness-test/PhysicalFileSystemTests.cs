@@ -754,7 +754,7 @@ public sealed class PhysicalFileSystemTests
     /// On Windows, a directory moved whole while another program holds a file in it, sharing no deletion, whose caller asks
     /// it to stop as the wait for the holder begins, stops: the wait ends as asked, raised as a stop that says what it left
     /// undone - nothing put at the destination, and what the move waited on (StoppedLeavingException.Undone) - the directory
-    /// where it was with what it held - never waiting on until the holder lets go, which it does at the third wait told, so a
+    /// where it was with what it held - never waiting on until the holder lets go, which it does at the second wait told, so a
     /// wait the stop never reaches ends in a move that went through, never in a row that waits for ever. Driven from the
     /// wait being told, so no time of the machine's is waited. Red where the stop asked is not handed to the wait
     /// (PhysicalFileSystem.MoveDirectoryAsync), or the stop says nothing of the move it left undone (PhysicalFileSystem.ReplaceWithAsync).
@@ -777,7 +777,7 @@ public sealed class PhysicalFileSystemTests
             var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
             {
                 told.Add(wait.Line());
-                LetGoAtTheThird(told.Count, stop, [holder]);
+                LetGoAtTheSecond(told.Count, stop, [holder]);
             });
 
             ended = await Record.ExceptionAsync(() => files.MoveDirectoryAsync(temp.Combine("from"), temp.Combine("to"), stop.Token));
@@ -1166,7 +1166,7 @@ public sealed class PhysicalFileSystemTests
     /// the file there or the one just written - is tried again for as long as the holder holds, past any count of tries:
     /// forty refusals and then a rename that lands. Each wait is told as it begins, naming the files held - either of the
     /// two, where the refusal, as the runtime's own move's, names none - and the system's words, how long the rename has
-    /// waited, and when it tries again - the waits doubling from ten milliseconds to five minutes.
+    /// waited, and when it tries again - the waits doubling from ten milliseconds to one second, and never past it.
     /// </summary>
     [Fact]
     public async Task AHeldRename_IsRetriedWhileHeld_Naming()
@@ -1195,13 +1195,114 @@ public sealed class PhysicalFileSystemTests
                 .. Enumerable.Range(0, 40).Select(wait =>
                 {
                     var waited = LedgerReport.FormatDuration(Waits.SaidEvery * wait);
-                    var next = LedgerReport.FormatDuration(wait < 15 ? TimeSpan.FromMilliseconds(10 << wait) : Waits.SaidEvery);
+                    var next = LedgerReport.FormatDuration(wait < 7 ? TimeSpan.FromMilliseconds(10 << wait) : Waits.LooksAgainEvery);
 
                     return $"{(waited.Length == 0 ? "waits for" : $"has waited {waited} for")} the rename over '{destination}': "
                         + $"another program holds '{source}' or '{destination}' ({Held.TrimEnd('.')}); {(next is "" or "0s" ? "tries again now" : $"tries again in {next}")}";
                 }),
             ],
             told);
+    }
+
+    /// <summary>
+    /// On Windows, a rename over a file held for a minute and a half is made within a second of the holder letting go, however
+    /// long the waits before it, and said as it begins to wait, after five seconds and then not for five minutes: red where
+    /// the waits go on doubling, whose look at a minute and twenty-two seconds is followed by none for as long again.
+    /// </summary>
+    [Fact]
+    public async Task ARenameOverAFileHeldLong_IsMadeWithinASecondOfItsLettingGo()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a rename for another program's hold.");
+
+        using var temp = new TempDirectory();
+        var (source, destination) = (temp.Combine("new.json"), temp.Combine("record.json"));
+        var (clock, letGo) = (new TimerClock(), TimeSpan.FromSeconds(90));
+        var (told, made) = (new List<TimeSpan>(), TimeSpan.Zero);
+
+        async Task<bool> Renamed()
+        {
+            await PhysicalFileSystem.ReplaceWithAsync(
+                source,
+                destination,
+                (_, _, _) =>
+                {
+                    if (clock.Moved < letGo)
+                    {
+                        throw new IOException("The process cannot access the file because it is being used by another process.", unchecked((int)0x80070020));
+                    }
+
+                    made = clock.Moved;
+                },
+                wait => told.Add(wait.Waited),
+                clock,
+                TestContext.Current.CancellationToken);
+
+            return true;
+        }
+
+        await ClockDrive.UntilEndedAsync(clock, Renamed(), TimeSpan.FromMilliseconds(10), mostSteps: 20_000, TestContext.Current.CancellationToken);
+
+        Assert.InRange(made, letGo, letGo + Waits.LooksAgainEvery);
+        Assert.Equal([TimeSpan.Zero, Waits.SaidSoon], told.Select(waited => TimeSpan.FromSeconds(Math.Floor(waited.TotalSeconds))));
+    }
+
+    /// <summary>
+    /// A wait for a file another process has open names that process from its second line on, by its id and name, as Windows
+    /// says it, and the rename lands once that process ends. Red where the line says no more than that a program holds it.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task AWaitForAFileAnotherProcessHolds_NamesThatProcess()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows alone says which process has a file open.");
+
+        using var temp = new TempDirectory();
+        var (source, destination) = (temp.WriteFile("new.json", "new"), temp.WriteFile("record.json", "old"));
+        var start = TestHost.StartOf(TestHost.ChildRequest("hold-file", destination));
+        start.RedirectStandardOutput = true;
+        using var holder = System.Diagnostics.Process.Start(start)!;
+        var told = new List<WaitTold>();
+
+        try
+        {
+            Assert.Equal("held", await holder.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken).AsTask().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
+
+            var clock = new TimerClock();
+
+            async Task<bool> Renamed()
+            {
+                await PhysicalFileSystem.ReplaceWithAsync(
+                    source,
+                    destination,
+                    PhysicalFileSystem.Replace,
+                    wait =>
+                    {
+                        told.Add(wait);
+
+                        if (told.Count == 2)
+                        {
+                            holder.Kill();
+                            holder.WaitForExit();
+                        }
+                    },
+                    clock,
+                    TestContext.Current.CancellationToken);
+
+                return true;
+            }
+
+            await ClockDrive.UntilEndedAsync(clock, Renamed(), Waits.SaidSoon, mostSteps: 100, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            if (!holder.HasExited)
+            {
+                holder.Kill();
+            }
+        }
+
+        Assert.Equal([null, $"pid {holder.Id} ({Path.GetFileNameWithoutExtension(TestHost.StartOf(TestHost.ChildRequest("hold-file", destination)).FileName)})"], told.Select(wait => wait.Holder));
+        Assert.Equal("new", File.ReadAllText(destination));
     }
 
     /// <summary>
@@ -1624,7 +1725,13 @@ public sealed class PhysicalFileSystemTests
 
         Assert.Null(renamed.Refused);
         Assert.Equal(4, renamed.Told.Count);
-        Assert.All(renamed.Told, line => Assert.Contains($"the rename over '{destination}': another program ", line, StringComparison.Ordinal));
+
+        // A program that runs from it is named between the two, from the second line on.
+        Assert.All(renamed.Told, line =>
+        {
+            Assert.Contains($"the rename over '{destination}'", line, StringComparison.Ordinal);
+            Assert.Contains(": another program ", line, StringComparison.Ordinal);
+        });
         Assert.Equal((false, "new"), (File.Exists(source), File.ReadAllText(destination)));
     }
 
@@ -2281,7 +2388,7 @@ public sealed class PhysicalFileSystemTests
     /// for the holder begins, stops: the wait ends as asked, raised as a stop that says the record was left unwritten -
     /// nothing put at the destination, and what the put waited on (StoppedLeavingException.Undone), having left nothing of
     /// its own making - the destination as it was and the file it was to put there where it was - never waiting on until the
-    /// holder lets go, which it does at the third wait told, so a wait the stop never reaches ends in a put that went
+    /// holder lets go, which it does at the second wait told, so a wait the stop never reaches ends in a put that went
     /// through, never in a row that waits for ever. Driven from the wait being told, as a directory's move is
     /// (<see cref="AMoveOfADirectoryWaitingOnAHolder_EndsWhenItsCallerAsksItToStop_TheDirectoryWhereItWas"/>), so no time of
     /// the machine's is waited. Red where the stop asked is not handed to the wait (PhysicalFileSystem.ReplaceFileAsync), or
@@ -2308,7 +2415,7 @@ public sealed class PhysicalFileSystemTests
             var files = new PhysicalFileSystem(FilePermissionsFactory.Create(), wait =>
             {
                 told.Add(wait.Line());
-                LetGoAtTheThird(told.Count, stop, [holder]);
+                LetGoAtTheSecond(told.Count, stop, [holder]);
             });
 
             ended = await Record.ExceptionAsync(() => files.ReplaceFileAsync(source, destination, stop.Token));
@@ -2588,7 +2695,7 @@ public sealed class PhysicalFileSystemTests
     /// An atomic write of bytes stopped while its put in place waits on a holder, its temporary file held so it cannot be
     /// removed, is raised as the stop it is, carrying the file it left and why (StoppedLeavingException) - never a stop that
     /// drops it, nor a file failure in the stop's place. The file written stays as it was, the temporary with the bytes
-    /// meant for it. Driven from the wait being told, the holders let go at the third (<see cref="LetGoAtTheThird"/>), so no
+    /// meant for it. Driven from the wait being told, the holders let go at the second (<see cref="LetGoAtTheSecond"/>), so no
     /// time of the machine's is waited and no wait is waited out for ever. Red where the temporary is taken back as before,
     /// its removal's failure dropped (PhysicalFileSystem.WriteAllBytesAtomicAsync).
     /// </summary>
@@ -2616,7 +2723,7 @@ public sealed class PhysicalFileSystemTests
                     holders.Add(new FileStream(Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
                 }
 
-                LetGoAtTheThird(told.Count, stop, holders);
+                LetGoAtTheSecond(told.Count, stop, holders);
             });
 
             ended = await Record.ExceptionAsync(() => files.WriteAllBytesAtomicAsync(path, "new"u8.ToArray(), stop.Token));
@@ -2644,7 +2751,7 @@ public sealed class PhysicalFileSystemTests
     /// so it cannot be removed, is raised as the stop it is, carrying the file it left and why (StoppedLeavingException), as
     /// the write of bytes is: the caller's stop - which every caller hands it - ends the synchronous replace's wait, never
     /// waited out for as long as the holder holds. The file written stays as it was, the temporary with the bytes meant for
-    /// it. Driven from the wait being told, the holders let go at the third (<see cref="LetGoAtTheThird"/>), so no wait is
+    /// it. Driven from the wait being told, the holders let go at the second (<see cref="LetGoAtTheSecond"/>), so no wait is
     /// waited out for ever. Red where the synchronous replace is handed no stop (PhysicalFileSystem.WriteAtomic).
     /// </summary>
     [Fact]
@@ -2671,7 +2778,7 @@ public sealed class PhysicalFileSystemTests
                     holders.Add(new FileStream(Assert.Single(Directory.GetFiles(temp.Path, "record.json.tmp-*")), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
                 }
 
-                LetGoAtTheThird(told.Count, stop, holders);
+                LetGoAtTheSecond(told.Count, stop, holders);
             });
 
             ended = Record.Exception(() => files.WriteAtomic(path, stream => stream.Write("new"u8), stop.Token));
@@ -2696,20 +2803,20 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// What a row whose caller stops a wait for a holder does as each wait is told: the stop asked at the first; and the
-    /// holders let go at the third, which only a wait the stop never reached is told - so that wait ends in a rename that
+    /// holders let go at the second, which only a wait the stop never reached is told - so that wait ends in a rename that
     /// went through, which the row reads as red, never in one waited out for ever.
     /// </summary>
     /// <param name="told">How many waits were told so far, this one among them.</param>
     /// <param name="stop">The stop the caller asks.</param>
     /// <param name="holders">What holds the files the rename is refused for.</param>
-    internal static void LetGoAtTheThird(int told, CancellationTokenSource stop, IEnumerable<FileStream> holders)
+    internal static void LetGoAtTheSecond(int told, CancellationTokenSource stop, IEnumerable<FileStream> holders)
     {
         if (told == 1)
         {
             stop.Cancel();
         }
 
-        if (told == 3)
+        if (told == 2)
         {
             foreach (var holder in holders)
             {
@@ -4526,6 +4633,11 @@ public sealed class PhysicalFileSystemTests
         Assert.Equal([Path.Combine(tree, "linked.txt"), own], written.Select(file => file.Path));
         Assert.True(written[0].LastWriteTimeUtc < DateTime.UtcNow.AddHours(1), $"the link was dated {written[0].LastWriteTimeUtc:O}, as what it points at");
         Assert.Equal(ownTime, written[1].LastWriteTimeUtc);
+
+        // One level of the same walk: the link to a file as itself, and no link to a directory among the directories.
+        var level = Create().ListWritten(tree);
+        Assert.Equal([written[0]], level.Files);
+        Assert.Equal([Path.Combine(tree, "sub")], level.Directories);
     }
 
     /// <summary>

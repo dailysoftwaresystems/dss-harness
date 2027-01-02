@@ -49,6 +49,9 @@ public sealed class ClangOptionsTests
     [InlineData(false, "-fplugin=evil.so")]
     [InlineData(false, "-fpass-plugin=evil.so")]
     [InlineData(false, "-Xclang", "-load", "-Xclang", "evil.so")]
+    [InlineData(false, "-Xclang", "--dependent-libraries")]
+    [InlineData(false, "-Xclang", "-gcodeview-command-line")]
+    [InlineData(false, "-Xclang")]
     [InlineData(false, "-load")]
     [InlineData(false, "-Wp,-DA,-fplugin=evil.so")]
     [InlineData(false, "@options.rsp")]
@@ -105,7 +108,7 @@ public sealed class ClangOptionsTests
         var gnu = Of(
             false, "-fmax-errors=5", "-ftemplate-backtrace-limit=0", "-fconstexpr-ops-limit=100000000", "-fno-gnu-unique", "-fno-ipa-sra", "-ftree-vectorize", "-fno-tree-vectorize", "-falign-functions=32",
             "-fno-canonical-system-headers", "-fno-var-tracking-assignments", "-ftls-model=initial-exec", "-ffp-contract=off", "-ftrapv", "-pg", "-static", "-shared", "-Wa,-mbig-obj", "-Wl,-z,now",
-            "-Wp,-D_FORTIFY_SOURCE=2,-MD,a.d", "-fmodules-ts", "-fmodule-mapper=a.modmap", "-fdeps-format=p1689r5", "-fopenmp-simd", "-fno-rtti", "a.cpp");
+            "-Wp,-D_FORTIFY_SOURCE=2,-MD,a.d", "-fmodules-ts", "-fmodule-mapper=a.modmap", "-fdeps-format=p1689r5", "-fmodule-file=shop=shop.pcm", "-fmodule-output=shop.pcm", "-fprebuilt-module-path=made", "-fopenmp-simd", "-fno-rtti", "a.cpp");
 
         Assert.Null(gnu.Refused);
         Assert.Equal(["-D_FORTIFY_SOURCE=2", "-fopenmp-simd", "-fno-rtti"], gnu.Given);
@@ -184,6 +187,19 @@ public sealed class ClangOptionsTests
         var (question, refused) = new ClangCompile(temp.Path, temp.Combine("a.cpp"), [program, specs, "-DA", "a.cpp"]).Question();
 
         Assert.Equal((options, options is null ? specs : null), (question is null ? null : string.Join('|', question.Options), refused));
+    }
+
+    /// <summary>What CMake hands clang's own reading for every compile on Windows - the C runtime's library, the debug data's form, a static one's visibility - says nothing of the code, and leaves no file unread.</summary>
+    [Theory]
+    [InlineData("-O3 -DNDEBUG -std=c++23 -D_DLL -D_MT -Xclang --dependent-lib=msvcrt", "-O3 -DNDEBUG -std=c++23 -D_DLL -D_MT")]
+    [InlineData("-O0 -D_DEBUG -D_DLL -D_MT -Xclang --dependent-lib=msvcrtd -g -Xclang -gcodeview", "-O0 -D_DEBUG -D_DLL -D_MT")]
+    [InlineData("-D_DEBUG -Xclang -flto-visibility-public-std -D_MT -Xclang --dependent-lib=libcmtd", "-D_DEBUG -D_MT")]
+    public void WhatCMakeHandsClangOnWindows_IsLeftOut_AndTheFileRead(string words, string given)
+    {
+        var options = Of(false, [.. words.Split(' '), "-c", "a.cpp"]);
+
+        Assert.Null(options.Refused);
+        Assert.Equal(given.Split(' '), options.Given);
     }
 
     /// <summary>

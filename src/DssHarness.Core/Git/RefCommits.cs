@@ -32,5 +32,5 @@ internal static class RefCommits
     private static List<string> Named(GitCommandResult listed, string where)
         => listed.Succeeded
             ? [.. listed.OutputLines.Where(line => line.Length > 0).Distinct(StringComparer.Ordinal)]
-            : throw GitFailure.Of($"git could not list the refs of '{where}', which keep commits of a repository that borrows its objects: {listed.FailureSentence}");
+            : throw GitFailure.Of($"git could not list the refs of '{where}', which keep commits of a repository that borrows its objects: {listed.FailureSentence}", met: listed);
 }

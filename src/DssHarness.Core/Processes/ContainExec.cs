@@ -60,7 +60,7 @@ public static class ContainExec
 
     /// <summary>
     /// The option naming the Windows job object the program is counted in, joined after <see cref="JobOption"/>'s, whose it
-    /// becomes a part of: what one operation's children take together (<see cref="ChildrenMemory"/>). It ends nothing, and
+    /// becomes a part of: what one operation's children take together (<see cref="ChildrenTake"/>). It ends nothing, and
     /// a program that cannot join it runs uncounted.
     /// </summary>
     public const string CountedOption = "--counted";

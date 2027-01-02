@@ -348,7 +348,8 @@ public sealed class AgentCallRecords : IDisposable
 /// producer that outruns it waiting; an answer abandoned before its end leaves no file. Once every line is written, the
 /// answer is the lines whole where they fit a page (<see cref="Text"/>), else the call's file, which holds every one
 /// (<see cref="File"/>). A line may head a block, and the lines after it belong to it (<see cref="HeadAsync"/>,
-/// <see cref="BlockLineAsync"/>) - a search's hits beneath their declaration's line: an answer past a page whose lines
+/// <see cref="BlockLineAsync"/>), another head among them, one deep (<see cref="InnerHeadAsync"/>) - a search's hits beneath
+/// their declaration's line, beneath their file's: an answer past a page whose lines
 /// headed any keeps its blocks beside its file, in the same pass, each where the file holds it, ended by the digest of
 /// the file's bytes (<see cref="TextBlocks"/>), so a page of it that begins inside one gives its head again first; one
 /// whose lines headed none keeps none.
@@ -386,17 +387,23 @@ public sealed class ResultLines : IAsyncDisposable
     private long _offset;
 
     /// <summary>
-    /// The block the line written last is of: where its head begins, where the line after its head does, and whether a line
-    /// of it came after its head; null where the line written last is of none.
+    /// The block the line written last is of: where its head begins, where the first of its lines does, whether a line of it
+    /// was written there, and where the head of the block it stands inside begins, null where it stands inside none; null
+    /// where the line written last is of none.
     /// </summary>
-    private (long Head, long Body, bool Lines)? _block;
+    private (long Head, long Body, bool Lines, long? Over)? _block;
 
-    /// <summary>What a line of the answer is to its blocks: of none, the head of one, or a line of the block its last head opened.</summary>
+    /// <summary>
+    /// What a line of the answer is to its blocks: of none, the head of one, the head of one inside the outer block open, a
+    /// line of the block its last head opened, or a line of the outer block, whatever stands open inside it.
+    /// </summary>
     private enum Role
     {
         None,
         Head,
+        InnerHead,
         OfBlock,
+        OfOuter,
     }
 
     /// <summary>
@@ -439,12 +446,29 @@ public sealed class ResultLines : IAsyncDisposable
     /// <exception cref="InvalidOperationException">No block is open: the line written last is of none.</exception>
     public ValueTask BlockLineAsync(string line, CancellationToken cancellationToken) => WrittenAsync(line, Role.OfBlock, cancellationToken);
 
+    /// <summary>
+    /// Writes <paramref name="line"/>, masked, as <see cref="LineAsync"/> writes a line, as the head of a block inside the one
+    /// <see cref="HeadAsync"/> opened last, ending the block inside it that was open: the lines written after it by
+    /// <see cref="BlockLineAsync"/> belong to it, and a page that begins among them gives both heads again. One at the least
+    /// is written after it: it is never an answer's last line.
+    /// </summary>
+    /// <param name="line">One line of the answer, with no line ending in it.</param>
+    /// <param name="cancellationToken">Stops a wait for the file's writer.</param>
+    /// <exception cref="InvalidOperationException">No block is open: the line written last is of none.</exception>
+    public ValueTask InnerHeadAsync(string line, CancellationToken cancellationToken) => WrittenAsync(line, Role.InnerHead, cancellationToken);
+
+    /// <summary>Writes <paramref name="line"/>, masked, as <see cref="LineAsync"/> writes a line, as a line of the block <see cref="HeadAsync"/> opened last, ending the block inside it where one is open.</summary>
+    /// <param name="line">One line of the answer, with no line ending in it.</param>
+    /// <param name="cancellationToken">Stops a wait for the file's writer.</param>
+    /// <exception cref="InvalidOperationException">No block is open: the line written last is of none.</exception>
+    public ValueTask OuterLineAsync(string line, CancellationToken cancellationToken) => WrittenAsync(line, Role.OfOuter, cancellationToken);
+
     /// <summary>Writes <paramref name="line"/>, masked, as <paramref name="role"/> says it is to the answer's blocks.</summary>
     private async ValueTask WrittenAsync(string line, Role role, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(line);
 
-        if (role == Role.OfBlock && _block is null)
+        if (role is not (Role.None or Role.Head) && _block is null)
         {
             throw new InvalidOperationException("A line of a block follows its head, and no block is open: the line written last is of none.");
         }
@@ -455,18 +479,33 @@ public sealed class ResultLines : IAsyncDisposable
         Count++;
         _offset += Utf8NoMark.GetByteCount(masked) + 1;
 
-        // A line of no block, or another's head, ends the block open before it: the block ends where the line begins.
-        if (role != Role.OfBlock)
+        // A line of no block, or another's head, ends the block open before it: the block ends where the line begins. So does
+        // a line of the outer block, and the head of another inside it, itself a line of the outer, end the inner one.
+        if (role is Role.None or Role.Head)
         {
             await EndedAsync(begins, cancellationToken).ConfigureAwait(false);
         }
-
-        _block = role switch
+        else if (role is Role.InnerHead or Role.OfOuter && _block!.Value.Over is { } outer)
         {
-            Role.Head => (begins, _offset, false),
-            Role.OfBlock => _block!.Value with { Lines = true },
-            _ => null,
-        };
+            await EndedAsync(begins, cancellationToken).ConfigureAwait(false);
+            _block = (outer, begins, false, null);
+        }
+
+        if (role is not (Role.None or Role.Head))
+        {
+            _block = _block!.Value with { Lines = true };
+        }
+
+        if (role is Role.InnerHead)
+        {
+            var over = _block!.Value.Head;
+            await EndedAsync(_offset, cancellationToken).ConfigureAwait(false);
+            _block = (begins, _offset, false, over);
+        }
+        else if (role is Role.Head)
+        {
+            _block = (begins, _offset, false, null);
+        }
 
         if (_writing is not null)
         {
@@ -506,7 +545,7 @@ public sealed class ResultLines : IAsyncDisposable
     {
         if (_block is { Lines: true } open)
         {
-            var block = new TextBlock(open.Head, open.Body, next);
+            var block = new TextBlock(open.Head, open.Body, next, open.Over);
 
             if (_writing is null)
             {

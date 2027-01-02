@@ -33,8 +33,9 @@ internal static class RealIsolation
         => new(new HostPlatform(), Runner(), self: () => (CliRunner.CliProgram, []));
 
     /// <summary>A real process runner, its contained step this build's own.</summary>
-    public static ProcessRunner Runner()
-        => new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
+    /// <param name="program">This build's own program as the process outside the isolation laid it (<see cref="CliRunner.LaidOnTrial"/>), for one inside, which may lay none beside the build; null for the one this process lays.</param>
+    public static ProcessRunner Runner(string? program = null)
+        => new(new HostPlatform(), FilePermissionsFactory.Create(), program ?? CliRunner.CliProgram);
 
     /// <summary>
     /// The mechanism the probe proved: the test skipped where <paramref name="system"/> is not this one, saying
@@ -234,6 +235,9 @@ internal static class RealIsolation
         {
             var support = WindowsContainerHost.ThisMachine.Support();
             Assert.SkipWhen(support.Unavailable is not null, $"This machine has no container of MXC's: {support.Unavailable}.");
+            Assert.False(
+                WindowsContainerHost.ThisMachine.InsideAContainer(),
+                "This row starts an isolation of its own, and runs itself inside a container of Windows', which makes no container for a program inside one: nothing it asks was tried.");
             platform = new FixedIsolationPlatform(IsolationAvailability.Of(new MxcProcessContainer(support.Version!, (CliRunner.CliProgram, []))));
         }
         else

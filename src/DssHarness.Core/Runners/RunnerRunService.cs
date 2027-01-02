@@ -514,6 +514,7 @@ public sealed class RunnerRunService(
             Detail = decided.Verdict.Detail,
             Named = decided.Verdict.Named,
             Lacks = decided.Verdict.Lacks,
+            Mend = decided.Verdict.Mend,
             Duration = elapsed.Elapsed,
             CommandTime = state.CommandTime,
             Emulated = request.Emulated,
@@ -1733,7 +1734,10 @@ public sealed class RunnerRunService(
             $"git does not ignore this action's {directories} in '{request.TreeRoot}', so what this run "
             + "writes there would show in git status and be committed by the next 'git add -A'. "
             + $"'{Hosts.ToolPackage.Command} init' writes the rule{(uncovered.Count == 1 ? string.Empty : "s")} "
-            + $"into the managed block of .gitignore, or add {rules} by hand. Nothing has run.");
+            + $"into the managed block of .gitignore, or add {rules} by hand. Nothing has run.")
+        {
+            Mend = EndMend.OfFile(".gitignore"),
+        };
     }
 
     /// <summary>Says what the leg's steps are doing: to every reader where the run has other legs, and of its only one to one who watches.</summary>

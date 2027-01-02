@@ -29,9 +29,8 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
     public const string TextDirectory = "tests/affected-arms/texts";
 
     /// <summary>
-    /// The arms by what their changes are of, each group asked by a row of its own that stands alone: a runner that deals the rows out gives
-    /// each its own process. The graph of this tree is made once a process and is the larger part of a row's time, so the groups are few and of
-    /// about as many arms each.
+    /// The arms by what their changes are of, each group asked by a row of its own. The graph of this tree is made once a process and is the
+    /// larger part of what they take, so the deal of the shards keeps the class whole (<c>.github/tests-whole.txt</c>).
     /// </summary>
     private static readonly string[] Topics = ["help-gate-note", "proof-help-miss", "anchor-resource", "gtest-disabled"];
     private static readonly string[] Services = ["sweep-refusal", "proof-only-arm", "jest-red"];

@@ -263,6 +263,10 @@ public sealed record FlowEvent(
 /// raised - what the triage's reporter met the issue after reads, however often that step is run again later; null for
 /// every other record.
 /// </param>
+/// <param name="ReportedTreeIn">
+/// A triage instance's: where the tree its reporter worked in had taken the main tree in last in that order, as the triage was raised, where
+/// that was before the attempt began: a fix that came in since is not in it; null where it was not, and for every other record.
+/// </param>
 /// <param name="Inputs">
 /// The record of the scope a used workflow's members run in - a use's block, one item or iteration of one, a handler
 /// that is one: what its <c>with</c> filled the used workflow's inputs with, as that session read them, which a resume
@@ -346,6 +350,10 @@ public sealed record FlowEvent(
 /// on - its visit took the place of that one's alone - which what is opened inside it reads (<see cref="FlowPlaces"/>).
 /// Null for every other record.
 /// </param>
+/// <param name="AnsweredFor">
+/// A step that mends a test step's red, where the engine gave its answer and no agent was asked: <see cref="ForOlderFailures"/>, or the
+/// item's instance whose folded work mended what was red. Its handler's bound counts no such visit. Null for every other record.
+/// </param>
 /// <param name="InPlaceOf">
 /// A group's visit after the first of its name in its scope: the visit whose place it took, whose work it does again
 /// whole - one retried, sent back over by a redirect, raised again for the ending it was raised for, or run again as an
@@ -402,6 +410,7 @@ public sealed record FlowStepRecord(
     long? AttemptBegan = null,
     long? EndedIn = null,
     long? ReportedIn = null,
+    long? ReportedTreeIn = null,
     JsonObject? Inputs = null,
     FlowLoopDecision? Decided = null,
     FlowStepMeasure? Measure = null,
@@ -414,10 +423,14 @@ public sealed record FlowStepRecord(
     string? CarriesOn = null,
     string? InPlaceOf = null,
     IReadOnlyList<string>? MayCarryOn = null,
-    bool? MayCarryOnAlone = null) : IRecordEntry
+    bool? MayCarryOnAlone = null,
+    string? AnsweredFor = null) : IRecordEntry
 {
     /// <summary>The instance's id, which the run's steps hold its record once under (<see cref="FlowStepsHeld"/>).</summary>
     string IRecordEntry.Id => Instance;
+
+    /// <summary>What <see cref="AnsweredFor"/> says where older failures alone were red, which the engine reported.</summary>
+    public const string ForOlderFailures = "older";
 
     /// <summary>Where a failure can leave the run, as the record names each of <see cref="FlowFailure"/>'s values.</summary>
     public static readonly IReadOnlyList<string> Failures = [.. Enum.GetValues<FlowFailure>().Select(NameOf)];
@@ -537,6 +550,12 @@ public sealed record FlowStepRecord(
     public bool? LeavesItsIssue { get; init; }
 
     /// <summary>
+    /// True for a visit of the recovery taken for an issue that stops a step, or one such an issue is joined to, and for each step made in it, at any depth: it is admitted before every other that waits for a seat, as the
+    /// triage of that issue was (<see cref="FlowAdmissionOrder.Ahead"/>). Null for every other record.
+    /// </summary>
+    public bool? MendsABlocker { get; init; }
+
+    /// <summary>
     /// True for a triage of whose issue a person, or the workflow, chose a workaround or a plan, and which the run has solved all
     /// the same since that report was made, whichever triage had it built. What a person is told such a choice leaves them is read
     /// of it (<see cref="FlowReports.LeftForAPerson"/>). Null for every other record: one whose solution is not built, or was given up, among them.
@@ -550,6 +569,26 @@ public sealed record FlowStepRecord(
     /// there is none.
     /// </summary>
     public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>
+    /// The id of each triage of its own whose issue a step of a remedy waits for no more, for each is of an older failure that does not
+    /// hide whether what the remedy is there to fix is gone: its tests run again beside what the other fixes still have to put right. Each of those triages holds its issue still. Null where
+    /// there is none.
+    /// </summary>
+    public IReadOnlyList<string>? WaitsLetGo { get; init; }
+
+    /// <summary>
+    /// How many visits of the recovery stand one behind the other in what brought this instance about: the one it is, or is in, and those that sent
+    /// the run back to it, to what raised it or to the visit before it. No step alone tells it, for each fix may be of an issue of its own;
+    /// the recovery is given nothing past its bound of them without a person's answer. Null where none does.
+    /// </summary>
+    public FlowFixesBehind? Behind { get; init; }
+
+    /// <summary>
+    /// A test step's: each failure its tests showed in an attempt before the one it answered last, once. What an agent tells of in its own words is
+    /// looked for among what any test step showed, by every session of the run alike. Null where there is none.
+    /// </summary>
+    public IReadOnlyList<FlowShownFailure>? ShownBefore { get; init; }
 
     /// <summary>
     /// A triage's whose visit checks other small issues too: the id of each one's triage, in the order asked. Null where it
@@ -684,6 +723,7 @@ public sealed record FlowStepRecord(
             : MayCarryOn?.Contains(Instance, StringComparer.Ordinal) == true ? "it names its own work item among those it may carry on"
             : MayCarryOn?.GroupBy(may => may, StringComparer.Ordinal).FirstOrDefault(may => may.Count() > 1) is { } named ? $"it names '{named.Key}' twice among the work items it may carry on"
             : MayCarryOnAlone is not null && MayCarryOn is not [_] ? "it says whether it alone may carry on a work item, and names no one work item it may carry on"
+            : AnsweredFor is not null && AnsweredFor != ForOlderFailures && !FlowInstanceId.IsId(AnsweredFor) ? $"it was answered for '{AnsweredFor}', which is no item's instance"
             : InPlaceOf is not null && !Group ? "it says whose place it took, and only a group's visit does"
             : InPlaceOf is not null && !FlowInstanceId.IsId(InPlaceOf) ? $"it took the place of '{InPlaceOf}', which is not an instance id"
             : Handoff?.Problem() is { } handoff ? $"its handoff: {handoff}"
@@ -719,9 +759,13 @@ public sealed record FlowStepRecord(
             : SkippedOverItsFailure is not null && State != nameof(FlowInstanceState.Skipped) ? "it says a person's answer to its failure skipped it, and only a skipped visit does"
             : LeavesItsIssue == false ? "it says its issue is not left there, which a record says by saying nothing"
             : LeavesItsIssue is not null && (State != nameof(FlowInstanceState.Skipped) || Issue is null) ? "it says its issue is there still, given up, and only a skipped triage's does"
+            : MendsABlocker == false ? "it says it mends no issue that stops a step, which a record says by saying nothing"
             : SolvedSince == false ? "it says its issue was not solved since, which a record says by saying nothing"
             : SolvedSince is not null && Issue is null ? "it says its issue was solved since it was decided on, and only a triage's record does"
             : WaitsCut is not null && (Group || WaitsCut.Count == 0) ? "it says which issues it waits for no more, and names none, or is a group, which waits for none"
+            : WaitsLetGo is not null && (Group || WaitsLetGo.Count == 0) ? "it says which issues it went on without, and names none, or is a group, which waits for none"
+            : Behind is { } behind && (behind.Count < 1 || behind.Answers < 0 || string.IsNullOrEmpty(behind.Last)) ? "it says how many fixes it stands behind, and counts or names none"
+            : ShownBefore is not null && (Group || ShownBefore.Count == 0 || ShownBefore.Any(shown => shown?.IsWhole != true)) ? "it says what its earlier tests showed, and names none, or one without its leg, title or place, or is a group, which runs none"
             : ChecksToo is not null && (Issue is null || ChecksToo.Count == 0) ? "it says which issues its visit checks too, and names none, or is no triage's"
             : Verdicts is not null && ChecksToo is null ? "it holds what its visit answered of other issues, and names none it checks"
             : CheckedIn is not null && (Issue is null || CheckedAlone is not null || ChecksToo is not null) ? "it says another's visit checks its issue, and is no triage's, has a visit of its own, or checks others"
@@ -827,6 +871,13 @@ public sealed record FlowStepRecord(
 /// <param name="Exit">The code it ends with.</param>
 /// <param name="Error">Why, in the words it ends with; null where the code alone says it.</param>
 public sealed record FlowGroupFailing(int Exit, string? Error);
+
+/// <summary>The visits of the recovery that stand one behind the other in what brought an instance about (<see cref="FlowStepRecord.Behind"/>).</summary>
+/// <param name="Count">How many.</param>
+/// <param name="Last">The id of the last of them, whose own record says the one before it.</param>
+/// <param name="Answers">How many answers a configuration gave at the recovery's bound for them, each letting one more of them be made: counted on from one to the next, as they are.</param>
+/// <param name="Before">In the record of the last itself, the id of the one it stands behind in its turn, as it was made: what it was made for stands behind it since. Null in every other, and where it is the first.</param>
+public sealed record FlowFixesBehind(int Count, string Last, int Answers = 0, string? Before = null);
 
 /// <summary>
 /// Where a repeat's own bound counts from, once a plan update was planned in one of its iterations: the update opens a
@@ -1357,6 +1408,10 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 /// of them the run's, for the log's line is on the disk before this names its end. Null
 /// alone in one a session or a reader holds in memory that is not written yet.
 /// </param>
+/// <param name="Turns">
+/// How much of the log of what the run's turns spend this state counts (<see cref="FlowSpendLog"/>): what stands after it is
+/// spent since this was written. Null in a run a build that kept no such log wrote last.
+/// </param>
 public record FlowState(
     int Schema,
     string Run,
@@ -1377,7 +1432,8 @@ public record FlowState(
     FlowStopFile? Closed = null,
     FlowActed? Acted = null,
     FlowStopFile? TakenBack = null,
-    FlowStepsAt? Log = null)
+    FlowStepsAt? Log = null,
+    FlowSpendAt? Turns = null)
 {
     /// <summary>The schema this build writes: the facts alone, and the log that holds the run's inputs and steps (<see cref="Log"/>).</summary>
     public const int CurrentSchema = 2;
@@ -1463,6 +1519,7 @@ public record FlowState(
     protected string? FactsProblem()
         => new SchemaAlone(Schema).Problem(CurrentSchema) is { } schema ? schema
             : Log?.Problem() is { } log ? $"the log of the run's steps it names: {log}"
+            : Turns?.Problem() is { } turns ? $"the log of its turns' spend: {turns}"
             : string.IsNullOrWhiteSpace(Run) ? "it names no run"
             : string.IsNullOrWhiteSpace(Definition) ? "it names no definition"
             : string.IsNullOrWhiteSpace(DefinitionDigest) ? "it names no digest of its definition"
@@ -1530,6 +1587,7 @@ public sealed record FlowStepsAt(string File, long Through)
 /// <param name="Acted">As <see cref="FlowState.Acted"/>.</param>
 /// <param name="TakenBack">As <see cref="FlowState.TakenBack"/>.</param>
 /// <param name="Log">As <see cref="FlowState.Log"/>.</param>
+/// <param name="Turns">As <see cref="FlowState.Turns"/>.</param>
 public sealed record FlowFile(
     int Schema,
     string Run,
@@ -1554,8 +1612,9 @@ public sealed record FlowFile(
     FlowStopFile? Closed = null,
     FlowActed? Acted = null,
     FlowStopFile? TakenBack = null,
-    FlowStepsAt? Log = null)
-    : FlowState(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log)
+    FlowStepsAt? Log = null,
+    FlowSpendAt? Turns = null)
+    : FlowState(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log, Turns)
 {
     /// <summary>
     /// Where the values its records carry on came from, by the numbers they name them by (<see cref="FlowOrigin"/>), as the
@@ -1597,12 +1656,13 @@ public sealed record FlowFile(
             facts.Closed,
             facts.Acted,
             facts.TakenBack,
-            facts.Log);
+            facts.Log,
+            facts.Turns);
     }
 
     /// <summary>The facts of this state alone, as <c>flow.json</c> holds them.</summary>
     public FlowState Facts()
-        => new(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log);
+        => new(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log, Turns);
 
     /// <summary>
     /// The steps the file holds running that are no group's own record nor an agent's, each by its whole spelling as every listing
@@ -1705,8 +1765,8 @@ public sealed record FlowHoldRecord(string Update, [property: JsonConverter(type
 /// left out where every part's was, as a record written before a part could go uncounted is read.
 /// </param>
 /// <param name="ReserveMetAt">
-/// The grant of the budget under which the run's dollars reached its reserve whatever their count says - a launch the
-/// run's share ended, or a part whose cost could not be counted in a run budgeted in dollars - written with the change
+/// The grant of the budget under which the run's dollars reached its reserve whatever their count says - by a part
+/// whose cost could not be counted in a run budgeted in dollars - written with the change
 /// that met it, so a resume after a crash asks as the session would have, and a grant of more recorded since goes on;
 /// left out where none did, as a record written before the mark was kept is read.
 /// </param>
@@ -2680,7 +2740,7 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
             }
             else if (entry.Chosen && chosen is not null)
             {
-                units.AddRange(chosen.Units.Where(unit => unit.Source is not (Testing.Affected.AffectedSources.Named or Testing.Affected.AffectedSources.Filter)).Select(unit => unit.Name));
+                units.AddRange(chosen.Units.Where(unit => unit.Source is not (Testing.Affected.AffectedSources.Named or Testing.Affected.AffectedSources.Filter)).SelectMany(unit => unit.Naming));
             }
         }
 
@@ -3293,7 +3353,8 @@ public sealed record FlowAffectedTests(
     /// <summary>
     /// One leg's choice of an earlier visit joined to a later one's, never smaller: whole where either ran it whole - why
     /// the newest whole one ran it so, the union of a whole leg with anything being the whole leg - and otherwise every unit
-    /// either chose, each once, the newest's own account of each it chose; its doubts each once; what each name named for
+    /// either chose, each once, the newest's own account of each it chose, with the tests either ran of one run in part
+    /// (<see cref="Testing.Affected.AffectedUnit.With"/>); its doubts each once; what each name named for
     /// the item chose, each name the newest's; the filters as a person wrote them either listed under, each once; owed no
     /// more, for the later one chose; what was listed, and the rest, the newest's - and how many units that one was given,
     /// where the joined choice says another count (<see cref="Testing.Affected.AffectedLeg.Newest"/>).
@@ -3309,7 +3370,7 @@ public sealed record FlowAffectedTests(
 
         var joined = later with
         {
-            Units = [.. later.Units.Concat(earlier.Units).DistinctBy(unit => unit.Name, StringComparer.Ordinal)],
+            Units = [.. later.Units.Concat(earlier.Units).GroupBy(unit => unit.Name, StringComparer.Ordinal).Select(same => same.Aggregate((one, before) => one.With(before)))],
             Doubts = [.. later.Doubts.Concat(earlier.Doubts).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id, doubt.Why))],
             Whole = whole,
             WholeBecause = !whole ? null : later.Whole ? later.WholeBecause : earlier.WholeBecause,
@@ -3491,11 +3552,11 @@ public sealed record FlowAffectedRan(
 
     /// <summary>
     /// Whether this run or an earlier one of the item's named a test of it red that may be the item's to answer for: not where the
-    /// proof found every one of them red without its change, or coming out now one way and now another.
+    /// proof found every one of them red without its change, coming out now one way and now another, or red by what its machine carried alone.
     /// </summary>
     [JsonIgnore]
     public bool WasRed => RedBefore
-        || (Came == Testing.Affected.AgainOutcomes.Red && (Red.Count == 0 || Red.Any(red => red.Verdict is not (FlowProofVerdicts.Before or FlowProofVerdicts.Changing))));
+        || (Came == Testing.Affected.AgainOutcomes.Red && (Red.Count == 0 || Red.Any(red => red.Verdict is not (FlowProofVerdicts.Before or FlowProofVerdicts.Changing or FlowProofVerdicts.Load))));
 
     /// <summary>How it is said: of a unit, of the leg run whole, or of the leg run under a filter as a person wrote it.</summary>
     [JsonIgnore]
@@ -4666,13 +4727,18 @@ public static class FlowClosureRecords
             .Where(arm => arm.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)];
 
-    /// <summary>What the newest check of <paramref name="item"/> could not tell of its classes' searches, a sentence each; none where no check judged it, or one an earlier release stored.</summary>
+    /// <summary>Each test an item's change took out, had skipped or took an assertion of, with its item, as its newest check told it (<see cref="TestsKept.Shown"/>).</summary>
+    /// <param name="steps">The run's steps, in the order they were made.</param>
+    public static IReadOnlyList<(string Item, string Said)> TestsChangedOf(IEnumerable<Step> steps)
+        => [.. NewestOfEach(steps, CheckType).SelectMany(check => (check.Output["testsChanged"] as JsonArray ?? []).Select(said => (check.Item, TextOf(said))))];
+
+    /// <summary>What the newest check of <paramref name="item"/> could not tell of its classes' searches, and each test its change took out, had skipped or loosened, a sentence each; none where no check judged it, or one an earlier release stored.</summary>
     /// <param name="steps">The run's steps, in the order they were made.</param>
     /// <param name="item">The item, as the steps name it.</param>
     public static IReadOnlyList<string> UntoldOf(IEnumerable<Step> steps, string item)
         => [.. NewestOfEach(steps, CheckType)
             .Where(check => string.Equals(check.Item, item, StringComparison.Ordinal))
-            .SelectMany(check => check.Output["untold"] as JsonArray ?? [])
+            .SelectMany(check => (check.Output["untold"] as JsonArray ?? []).Concat(check.Output["testsChanged"] as JsonArray ?? []))
             .Select(TextOf)
             .Where(said => said.Length > 0)];
 
@@ -5233,6 +5299,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="AttemptBegan">Where its latest attempt began in the run's own order (<see cref="FlowStepRecord.AttemptBegan"/>); null where none began.</param>
 /// <param name="EndedIn">Where it ended in that order (<see cref="FlowStepRecord.EndedIn"/>); null where it has not ended.</param>
 /// <param name="ReportedIn">A triage instance's: where the attempt that reported its issue began (<see cref="FlowStepRecord.ReportedIn"/>); null for every other.</param>
+/// <param name="ReportedTreeIn">A triage instance's: where its reporter's tree had taken the main tree in last (<see cref="FlowStepRecord.ReportedTreeIn"/>); null for every other.</param>
 /// <param name="Inputs">A use's scope's own record: what its with filled the used workflow's inputs with (<see cref="FlowStepRecord.Inputs"/>); null for every other.</param>
 /// <param name="Decided">An iteration's of a repeat that says decideAfter: the decision read at its deciding step (<see cref="FlowStepRecord.Decided"/>); null for every other.</param>
 /// <param name="Measure">What the instance's work measured (<see cref="FlowStepRecord.Measure"/>); null until the engine draws it.</param>
@@ -5246,6 +5313,7 @@ public sealed record FlowStartsStanding(DateTimeOffset At, FlowPauseRequest? Pau
 /// <param name="InPlaceOf">A group's visit after its first: the visit whose place it took, or itself (<see cref="FlowStepRecord.InPlaceOf"/>); null otherwise.</param>
 /// <param name="MayCarryOn">An item's own, where which work item it carries on cannot be told: each instance whose work item it may carry on (<see cref="FlowStepRecord.MayCarryOn"/>); null otherwise.</param>
 /// <param name="MayCarryOnAlone">Where <paramref name="MayCarryOn"/> names one: whether no other item may carry that one on (<see cref="FlowStepRecord.MayCarryOnAlone"/>), written only where it is so; null otherwise.</param>
+/// <param name="AnsweredFor">What the engine answered it for, asking no agent (<see cref="FlowStepRecord.AnsweredFor"/>); null otherwise.</param>
 public sealed record FlowSnapshotStep(
     string Instance,
     FlowScope.Placed Place,
@@ -5296,6 +5364,7 @@ public sealed record FlowSnapshotStep(
     long? AttemptBegan = null,
     long? EndedIn = null,
     long? ReportedIn = null,
+    long? ReportedTreeIn = null,
     JsonObject? Inputs = null,
     FlowLoopDecision? Decided = null,
     FlowStepMeasure? Measure = null,
@@ -5308,7 +5377,8 @@ public sealed record FlowSnapshotStep(
     string? CarriesOn = null,
     string? InPlaceOf = null,
     IReadOnlyList<string>? MayCarryOn = null,
-    bool? MayCarryOnAlone = null) : IRecordEntry
+    bool? MayCarryOnAlone = null,
+    string? AnsweredFor = null) : IRecordEntry
 {
     /// <summary>
     /// How far the step's log of tellings read as the session took the run up (<see cref="FlowStepRecord.ToldKept"/>): where
@@ -5367,11 +5437,23 @@ public sealed record FlowSnapshotStep(
     /// <summary>A triage given up whose issue is there still (<see cref="FlowStepRecord.LeavesItsIssue"/>); null for every other.</summary>
     public bool? LeavesItsIssue { get; init; }
 
+    /// <summary>A visit of the recovery that mends an issue that stops a step, or a step of one (<see cref="FlowStepRecord.MendsABlocker"/>); null for every other.</summary>
+    public bool? MendsABlocker { get; init; }
+
     /// <summary>A triage whose issue was solved though a workaround or a plan of it was chosen (<see cref="FlowStepRecord.SolvedSince"/>); null for every other.</summary>
     public bool? SolvedSince { get; init; }
 
     /// <summary>The triages whose issues a step waits for no more (<see cref="FlowStepRecord.WaitsCut"/>); null where there is none.</summary>
     public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>The triages whose issues a step went on without (<see cref="FlowStepRecord.WaitsLetGo"/>); null where there is none.</summary>
+    public IReadOnlyList<string>? WaitsLetGo { get; init; }
+
+    /// <summary>How many visits of the recovery stand one behind the other in what brought it about (<see cref="FlowStepRecord.Behind"/>); null where none does.</summary>
+    public FlowFixesBehind? Behind { get; init; }
+
+    /// <summary>What a test step's earlier attempts showed (<see cref="FlowStepRecord.ShownBefore"/>); null where there is none.</summary>
+    public IReadOnlyList<FlowShownFailure>? ShownBefore { get; init; }
 
     /// <summary>The triages whose issues a triage's visit checks too (<see cref="FlowStepRecord.ChecksToo"/>); null where there is none.</summary>
     public IReadOnlyList<string>? ChecksToo { get; init; }

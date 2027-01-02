@@ -782,6 +782,29 @@ public sealed class ResultParsersTests
     }
 
     /// <summary>
+    /// A project or a task of one spells its code as it will, and may say before the word what its error is of: each is a diagnostic, and a sentence that holds the word is none. The lines are the .NET SDK 11.0.101's own.
+    /// </summary>
+    [Fact]
+    public void TheCanonicalForm_ReadsACodeOfAnySpelling_AndWhatATaskSaysItsErrorIsOf()
+    {
+        var digest = Digested(
+            [
+                "a.txt(3,4): shop gate warning GATE1: with a subcategory [/t/e.proj]",
+                "/t/e.proj(12,20): shop gate error : no code",
+                "a.txt : error my-gate: a code of words [/t/e.proj]",
+                "a.txt : shop gate error my-gate: both [/t/e.proj]",
+                "/t/e.proj(12,50): error X_1: of Error",
+                "note : there was an error reading: it",
+                "log : error parsing: it",
+            ],
+            PhaseParsers.ForBuild(new HarnessConfig(), "cmake", null))!;
+
+        Assert.Equal(
+            [("GATE1", "with a subcategory"), (null, "no code"), ("my-gate", "a code of words"), ("my-gate", "both"), ("X_1", "of Error")],
+            digest.Diagnostics.Select(diagnostic => (diagnostic.Code, diagnostic.Message)));
+    }
+
+    /// <summary>
     /// clang-cl - CMake's <c>Clang</c> where it is the compiler on Windows - writes its place as MSVC does and no code, and
     /// is read as clang, its flag its code and its notes its chain, while link's lines beside it are read in the canonical
     /// form; where the toolchain declares no compiler, the same lines are the C compiler's, never MSBuild's with a flag for

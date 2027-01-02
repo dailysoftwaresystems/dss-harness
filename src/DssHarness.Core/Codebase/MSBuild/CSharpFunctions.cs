@@ -44,6 +44,19 @@ internal enum CSharpCall
     Culture,
 }
 
+/// <summary>What can move the answer of a call of the machine that is kept from one sync to the next (<see cref="CSharpFunctions.MovedBy"/>), beside the SDK that answers it and the environment it is asked in, which move each.</summary>
+internal enum CSharpMovedBy
+{
+    /// <summary>Nothing more: the system this process runs on.</summary>
+    Sdk,
+
+    /// <summary>The culture the system keeps for the user.</summary>
+    Culture,
+
+    /// <summary>The platform SDKs installed, which their folders and the registry name.</summary>
+    PlatformSdks,
+}
+
 /// <summary>
 /// A function of a list's that looks at the disk, or a metadata of a time of an item's, as a text calls it
 /// (<see cref="CSharpFunctions.Read"/>).
@@ -1034,6 +1047,57 @@ internal static class CSharpFunctions
     /// </summary>
     /// <param name="member">The function's name, its case ignored.</param>
     internal static IReadOnlyList<string>? Whatever(string member) => MemberCalls.TryGetValue($"{Environment}::{member}", out var function) ? function.Variables : null;
+
+    /// <summary>
+    /// The calls of the machine whose answer is kept from one sync to the next, by what moves it. Any other is asked at each sync: what
+    /// moves it is not known here, and an answer kept past its time would bind code as no build compiles it.
+    /// </summary>
+    private static readonly Dictionary<string, CSharpMovedBy> Kept = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [$"{Build}::GetToolsDirectory32"] = CSharpMovedBy.Sdk,
+        [$"{Build}::GetToolsDirectory64"] = CSharpMovedBy.Sdk,
+        [$"{Build}::GetCurrentToolsDirectory"] = CSharpMovedBy.Sdk,
+        [$"{Build}::GetMSBuildSDKsPath"] = CSharpMovedBy.Sdk,
+        [$"{Build}::GetMSBuildExtensionsPath"] = CSharpMovedBy.Sdk,
+        [$"{Build}::IsRunningFromVisualStudio"] = CSharpMovedBy.Sdk,
+        [$"{Build}::IsOSPlatform"] = CSharpMovedBy.Sdk,
+        [$"{Build}::IsOSUnixLike"] = CSharpMovedBy.Sdk,
+        [$"System.Runtime.InteropServices.RuntimeInformation::{Any}"] = CSharpMovedBy.Sdk,
+        [$"System.OperatingSystem::{Any}"] = CSharpMovedBy.Sdk,
+        [$"{Environment}::Is64BitOperatingSystem"] = CSharpMovedBy.Sdk,
+        [$"{Environment}::Is64BitProcess"] = CSharpMovedBy.Sdk,
+        [$"{Environment}::OSVersion"] = CSharpMovedBy.Sdk,
+        [$"{Environment}::Version"] = CSharpMovedBy.Sdk,
+        ["System.Globalization.CultureInfo::CurrentCulture"] = CSharpMovedBy.Culture,
+        ["System.Globalization.CultureInfo::CurrentUICulture"] = CSharpMovedBy.Culture,
+        ["Microsoft.Build.Utilities.ToolLocationHelper::GetPlatformSDKLocation"] = CSharpMovedBy.PlatformSdks,
+        ["Microsoft.Build.Utilities.ToolLocationHelper::GetPlatformSDKDisplayName"] = CSharpMovedBy.PlatformSdks,
+    };
+
+    /// <summary>
+    /// What moves the answer of <paramref name="value"/>, a whole value a call of the machine stands in as a listing keeps it, beside its
+    /// SDK and its environment; <see langword="null"/> where that is not known, and it is asked each time: a value that is more than one call of the
+    /// table's kept ones, given properties and texts, and at most a name read of its answer.
+    /// </summary>
+    /// <param name="value">The value, as written.</param>
+    public static CSharpMovedBy? MovedBy(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+
+        const string Calls = "]::";
+
+        if (!value.StartsWith("$(", StringComparison.Ordinal) || PropertyCall(value, 0) is not { } of
+            || value.IndexOf(Calls, StringComparison.Ordinal) != value.LastIndexOf(Calls, StringComparison.Ordinal)
+            || value.Contains(Comparing, StringComparison.OrdinalIgnoreCase) || value.Contains("@(", StringComparison.Ordinal) || value.Contains("%(", StringComparison.Ordinal)
+            || !(Kept.TryGetValue($"{of.Type}::{of.Member}", out var moves) || Kept.TryGetValue($"{of.Type}::{Any}", out moves)))
+        {
+            return null;
+        }
+
+        var closes = of.Open < 0 ? of.End - 1 : MSBuildArguments.Walks.Whole(value).Close(of.Open + 1);
+
+        return closes >= 0 && value[(closes + 1)..] is ")" or ".Name)" ? moves : null;
+    }
 
     /// <summary>A row of the function table (<see cref="Table"/>).</summary>
     /// <param name="Type">The type, by its full name; none for a condition's own, <see cref="List"/> for a list's.</param>

@@ -450,6 +450,13 @@ public sealed class TestService(
     private readonly IReadOnlyList<ITestShardStrategy> _strategies = strategies ?? TestShardStrategies.All;
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
+    /// <summary>
+    /// What a leg's runner is given to leave out as it runs inside the operating system's isolation (<see cref="PhaseIsolation"/>): the tests that start an isolation of
+    /// their own, which the system makes none of there. Nothing where the leg runs in none. What of its tests they are is asked of its runner
+    /// (<see cref="LeftToOwnIsolationAsync"/>).
+    /// </summary>
+    internal static IReadOnlyList<string> NotRunIsolated(ResolvedTestInvocation invocation) => PhaseIsolation.Current is null ? [] : invocation.OwnIsolation ?? [];
+
     /// <summary>The legs whose count was said to go unread (<see cref="Ctest.CountUnread"/>): said once a run, however often it runs a leg's tests, as a proof of the affected tests does.</summary>
     private readonly ConcurrentDictionary<string, byte> _countUnread = new(StringComparer.OrdinalIgnoreCase);
 
@@ -462,7 +469,7 @@ public sealed class TestService(
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(request);
 
-        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, listed, under) = Command(config, request, built: true);
+        var (settings, invocation, cores, command, counter, paths, resultsIn, sharded, listed, unisolated, under) = Command(config, request, built: true);
 
         if (request.Build is not null && DotnetTest.IsNotHeld(invocation))
         {
@@ -589,6 +596,9 @@ public sealed class TestService(
             JsonStateFile.Write(_fileSystem, records.Affected, affected, cancellationToken);
             request.Chose(affected);
         }
+
+        // Before any test runs, for what it lists is written where their results go.
+        var leftIsolated = await LeftToOwnIsolationAsync(sharding, request, invocation, affected, listing ?? chosen?.Listed, listed, unisolated, Sharded, cancellationToken).ConfigureAwait(false);
 
         // The leg's tests whole, as written, in one process: where nothing chooses among them, and where a choice left them
         // whole and no shards were asked, or nothing serves their runner to deal them.
@@ -952,6 +962,7 @@ public sealed class TestService(
                 listing,
                 Filtered(request).Count > 0,
                 affected is not { Whole: false },
+                (affected?.Units ?? []).Where(unit => unit.Only is not null).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal),
                 () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, Asked(listed()))
                 {
                     Variables = Variables(request.LegEnvironment.Whole)(command),
@@ -1020,6 +1031,7 @@ public sealed class TestService(
             Detail = reached.Detail,
             Named = reached.Named,
             Lacks = reached.Lacks,
+            Mend = reached.Mend,
             Duration = elapsed.Elapsed,
             CommandTime = took,
             Emulated = request.Emulated,
@@ -1032,6 +1044,7 @@ public sealed class TestService(
             Again = againTests,
             Asked = askedTests,
             Reported = reportedTests,
+            NotRunIsolated = leftIsolated,
             Listed = listedUnits,
 
             // What the count belongs to, decided here with the invocation that made it: the report
@@ -1085,6 +1098,7 @@ public sealed class TestService(
     /// <param name="listing">What its runner listed of it before it ran; <see langword="null"/> where nothing did.</param>
     /// <param name="filtered">Whether it ran under a filter given as written.</param>
     /// <param name="whole">Whether nothing chose among its tests.</param>
+    /// <param name="inPart">The units chosen that ran in part, by name.</param>
     /// <param name="ended">
     /// How its one process ended, and what it was started as, which tests it was dealt not listed: whether its reports hold an
     /// outcome of each test it was to run is told by how many tests they name, each once by its name, beside as many as the
@@ -1103,11 +1117,12 @@ public sealed class TestService(
         TestListing? listing,
         bool filtered,
         bool whole,
+        IReadOnlySet<string> inPart,
         Func<RedRunEnded> ended,
         CancellationToken cancellationToken)
     {
         var red = new List<LegRedTest>();
-        var listed = eachName && strategy is not null ? new NamesCame(strategy, listing is null ? null : ShardedTests.UnitsOf(listing), filtered) : null;
+        var listed = eachName && strategy is not null ? new NamesCame(strategy, listing is null ? null : ShardedTests.UnitsOf(listing), filtered, inPart) : null;
         var came = new Dictionary<string, string>(StringComparer.Ordinal);
         var sources = new SourceFiles(_fileSystem, start);
         var named = false;
@@ -1193,7 +1208,7 @@ public sealed class TestService(
         {
             var run = ended();
 
-            return run with { Reported = strategy?.Collected(run.Output) is { } collected ? collected == reportedOnce.Tests.Count : null };
+            return run with { Reports = () => reports, Reported = strategy?.Collected(run.Output) is { } collected ? collected == reportedOnce.Tests.Count : null };
         }
     }
 
@@ -1556,7 +1571,7 @@ public sealed class TestService(
         return own.Match<(AffectedLeg, ShardedLeg?, string?, LegShards?, bool)>(
             (leg, listing) =>
             {
-                var affected = AffectedTests.Asked(request.Leg, asked, listing);
+                var affected = AffectedTests.Asked(request.Leg, asked, leg.Strategy, listing);
 
                 if (affected.NamedRanNone)
                 {
@@ -1638,6 +1653,104 @@ public sealed class TestService(
         {
             return OwnListing.Unlisted($"{leg.Strategy.Runner} could not list its tests{unlisted}: {refused.Message}");
         }
+    }
+
+    /// <summary>
+    /// The tests <paramref name="request"/>'s leg does not run for the isolation it runs inside (<see cref="NotRunIsolated"/>), by the names its runner lists them by: those it
+    /// lists where it is given nothing to leave out for it, and not as its command runs. Of a leg run whole, each; of one that runs a choice of its tests, those the choice
+    /// would have run - what the changes reach, and what is named - for no other is owed by it. None where the settings name no test the leg has. A unit left out
+    /// whole is named once, by its own name. Where its tests cannot be listed, what the settings name is said instead, as they name it.
+    /// </summary>
+    /// <param name="sharding">Lists the leg.</param>
+    /// <param name="request">The leg.</param>
+    /// <param name="invocation">Its tests' settings.</param>
+    /// <param name="affected">What is chosen of its tests; null where nothing chooses.</param>
+    /// <param name="within">Its listing as its command runs them, where the choice made one.</param>
+    /// <param name="listed">Its tests as its command runs them.</param>
+    /// <param name="unisolated">Its tests given nothing to leave out for the isolation.</param>
+    /// <param name="sharded">Makes the leg as its strategy deals it.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    private async Task<IReadOnlyList<string>> LeftToOwnIsolationAsync(
+        ShardedTests sharding,
+        TestRequest request,
+        ResolvedTestInvocation invocation,
+        AffectedLeg? affected,
+        TestListing? within,
+        Func<SplitTests> listed,
+        Func<SplitTests> unisolated,
+        Func<SplitTests, ITestShardStrategy, ShardSplit, ShardedLeg> sharded,
+        CancellationToken cancellationToken)
+    {
+        // A listing asked for runs nothing, a run again asks of tests that ran, and a choice of nothing leaves nothing out.
+        if (NotRunIsolated(invocation) is not { Count: > 0 } named || request.ListTests || request.Again is not null || affected is { ReachedNothing: true })
+        {
+            return [];
+        }
+
+        IReadOnlyList<string> Untold(string why) => [.. named.Select(name => $"what ownIsolation names '{name}' ({why})")];
+
+        var whole = unisolated();
+
+        if (TestShardStrategies.Serving(_strategies, whole) is not [var strategy] || Unnamable(whole) is not null)
+        {
+            return Untold("its runner's tests cannot be listed");
+        }
+
+        TestListing every;
+
+        try
+        {
+            var leg = sharded(whole, strategy, request.Split ?? new ShardSplit(1));
+
+            async Task<TestListing> ListAsync(SplitTests tests)
+            {
+                // Its own directory alone: what a choice listed before stays for the shards that run it.
+                TestResults.MakeEmpty(_fileSystem, leg.Root, tests.Results);
+                return await sharding.ListAsync(leg, tests, "to name those its isolation keeps from running", cancellationToken).ConfigureAwait(false);
+            }
+
+            every = await ListAsync(whole).ConfigureAwait(false);
+            within ??= await ListAsync(listed()).ConfigureAwait(false);
+        }
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
+        {
+            return Untold($"{strategy.Runner} could not list its tests: {refused.Message}");
+        }
+
+        var runs = within.Units.SelectMany(unit => unit.Tests.Select(test => (unit.Name, test.Name)).Append((unit.Name, string.Empty))).ToHashSet();
+        var left = new List<(TestUnit Unit, IReadOnlyList<string> Tests)>();
+
+        foreach (var unit in every.Units)
+        {
+            Work.Step();
+
+            if (!runs.Contains((unit.Name, string.Empty)))
+            {
+                left.Add((unit, [unit.Name]));
+            }
+            else if (unit.Tests.Select(test => test.Name).Distinct(StringComparer.Ordinal).Where(test => !runs.Contains((unit.Name, test))).ToList() is { Count: > 0 } some)
+            {
+                left.Add((unit, some));
+            }
+        }
+
+        if (affected is { Whole: false })
+        {
+            // By what chose: the changes' tests as the strategy finds each in the listing, and each name given, a unit's or a test's.
+            var reached = (request.Affected?.Answer.Tests ?? []).SelectMany(reach => strategy.Holding(every, reach.Test)).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
+            var given = (request.Affected?.Named.Select(one => one.Unit) ?? [])
+                .Concat(request.Tests?.Tests ?? [])
+                .Concat(ByName(request) is { } kept ? [.. kept.Units, .. kept.Named] : [])
+                .ToHashSet(StringComparer.Ordinal);
+
+            left = [.. left
+                .Select(each => (each.Unit, Tests: reached.Contains(each.Unit) || given.Contains(each.Unit.Name)
+                    ? each.Tests
+                    : [.. each.Unit.Tests.Select(test => test.Name).Where(test => given.Contains(test) && !runs.Contains((each.Unit.Name, test))).Distinct(StringComparer.Ordinal)]))
+                .Where(each => each.Tests.Count > 0)];
+        }
+
+        return [.. left.SelectMany(each => each.Tests).Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -1783,7 +1896,7 @@ public sealed class TestService(
                 listing = await CtestShards.OfItsBuildAsync(tests, listing!, cancellationToken).ConfigureAwait(false);
             }
 
-            var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
+            var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 }) || NotRunIsolated(tests.Invocation).Count > 0;
             var affected = ask is null
                 ? AffectedTests.Kept(request.Leg, kept!, strategy, listing!, asRan, filtered)
                 : AffectedTests.Units(request.Leg, ask, strategy, listing, narrowed, collectsBy, filtered) with
@@ -1903,7 +2016,7 @@ public sealed class TestService(
     /// is refused where none ever does; the command made then is never started.
     /// </param>
     /// <exception cref="HarnessException">The tests could not be run as asked.</exception>
-    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests> Listed, SplitTests? Under) Command(
+    private (TestConfig Settings, ResolvedTestInvocation Invocation, CoreCount Cores, TestCommand Command, Regex? Counter, LegPaths Paths, Func<string, int, TestCommand> ResultsIn, SplitTests? Sharded, Func<SplitTests> Listed, Func<SplitTests> Unisolated, SplitTests? Under) Command(
         HarnessConfig config,
         TestRequest request,
         bool built)
@@ -1925,11 +2038,14 @@ public sealed class TestService(
                 ? build with { Arguments = [.. build.Arguments, MSBuildWitness.TestedArgument(build.Project, request.PhaseName)] }
                 : null,
             BuildProblem = request.BuildProblem,
+            BuildType = request.Identity is { } leg && request.Project is { } tested ? BuildAdapters.Find(tested.Type)?.BuildTypeOf(config, leg.Config) : null,
+            BuiltConfiguration = built ? CMakeCache.BuiltIn(_fileSystem, request.BuildDirectory) : null,
             Compilers = built ? request.Compilers : CMakeToolchainReader.BeforeTheBuild(request.Project),
             ResultsDirectory = TestResults.DirectoryFor(request.RunDirectory, request.Leg, request.PhaseName),
             Committed = request.Committed,
         };
         IReadOnlyList<string> remote = request.InCopy ? invocation.RemoteExcludes ?? [] : [];
+        var isolated = NotRunIsolated(invocation);
 
         // A process whose results go to a directory of their own - a listing's, a shard's, of the whole command's - says what
         // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go. Each as it is started: on
@@ -1974,7 +2090,10 @@ public sealed class TestService(
         // The leg's command as its tests run - with the step's filters, or those given, and with what the leg's settings leave
         // out: its excludes, a host's own, its labels - its results going where given, on as many cores as given. The one
         // spelling of it: the plain run's, a listing's, a shard's.
-        TestCommand AsRun(int? on = null, string? results = null, IReadOnlyList<string>? filters = null) => Given([.. request.Excludes, .. remote], on, results, filters);
+        TestCommand AsRun(int? on = null, string? results = null, IReadOnlyList<string>? filters = null) => Given([.. request.Excludes, .. remote, .. isolated], on, results, filters);
+
+        // The same, given nothing to leave out for the isolation the leg runs inside: only ever listed, to tell which tests those are.
+        TestCommand Unisolated(int? on, string? results, IReadOnlyList<string>? filters) => Given([.. request.Excludes, .. remote], on, results, filters);
 
         TestCommand command;
 
@@ -1982,13 +2101,23 @@ public sealed class TestService(
         {
             command = AsRun();
         }
-        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && remote.Count > 0)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && remote.Count + isolated.Count > 0)
         {
             // Asked here, never in the filter: what making the command again raises - a place it cannot see past among
             // it - would be swallowed there, and the refusal raised in its stead.
             if (!Holds(() => Given(request.Excludes)))
             {
                 throw;
+            }
+
+            // Refused over what the leg leaves out only as it runs inside an isolation, which nobody typed either.
+            if (remote.Count == 0 || Holds(() => Given([.. request.Excludes, .. remote])))
+            {
+                throw new HarnessException(
+                    refused.ExitCode,
+                    $"{refused.Message} It is refused over the test settings' ownIsolation - {string.Join(", ", isolated)} - "
+                    + $"which leg '{request.Leg}' is given beside what --exclude gives, for it runs inside the operating system's isolation.",
+                    refused);
             }
 
             // Refused over what a host's leg leaves out beside what was asked, which nobody typed: said so, and of
@@ -2017,7 +2146,7 @@ public sealed class TestService(
 
         // What a strategy reads of the tests: their command as it runs them, as a listing of them would give it, its results
         // going to a directory of its own, named for what it lists - with the step's filters, or those given.
-        SplitTests Listing(string name, IReadOnlyList<string> filters)
+        SplitTests Listing(string name, IReadOnlyList<string> filters, bool whole = false)
         {
             var results = Path.Combine(paths.ResultsDirectory!, name);
             var start = TestInvocationResolver.StartDirectory(command.WorkingDirectory, request.TreeRoot);
@@ -2026,7 +2155,7 @@ public sealed class TestService(
             {
                 Invocation = invocation,
                 BuildDirectory = request.BuildDirectory,
-                Command = AsRun(cores.Value, results, filters),
+                Command = whole ? Unisolated(cores.Value, results, filters) : AsRun(cores.Value, results, filters),
                 Results = results,
                 Root = new LegRecords(request.RunDirectory, request.Leg).Directory,
                 Start = start,
@@ -2067,7 +2196,7 @@ public sealed class TestService(
         // the build.
         var written = PersonsFilters(request);
         var under = choosing && written.Count > 0 ? Listing(ShardedTests.FilterListing, written) with { ForSelection = true } : null;
-        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, () => sharded ?? Listing(ShardedTests.Listing, Filtered(request)), under);
+        return (settings, invocation, cores, command, counter, paths, ResultsIn, sharded, () => sharded ?? Listing(ShardedTests.Listing, Filtered(request)), () => Listing(ShardedTests.UnisolatedListing, Filtered(request), whole: true), under);
     }
 
     /// <summary>

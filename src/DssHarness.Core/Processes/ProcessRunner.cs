@@ -269,6 +269,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         // What this process was handed goes first, and what the request gives on purpose stands.
         Give(startInfo.Environment, steering.Append(HandedStreamsVariable).Select(name => new KeyValuePair<string, string?>(name, null)));
+        Give(startInfo.Environment, request.Withheld.Select(name => new KeyValuePair<string, string?>(name, null)));
         Give(startInfo.Environment, request.Environment);
 
         if (ChildrenTold.Current is { } told)
@@ -329,7 +330,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // What an operation under a process scope starts - a run's machine step's legs - is apart from the terminal, and a
         // bound child of it recorded while it runs, as the scope says. A contained child has a session of its own already.
         var scoped = request.Contained ? null : ProcessScope.Current;
-        var counted = ChildrenMemory.Current;
+        var counted = ChildrenTake.Current;
         var apart = request.ApartFromTerminal || scoped is not null;
 
         // Through this tool's own step where a container is asked for: every contained child, on Windows
@@ -425,7 +426,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             }
 
             // Counted beside it, where the operation counts what its children take: a job of its own, which ends nothing.
-            if (bound && counted?.Job() is { } counting)
+            if (windows && (bound || request.Contained) && counted?.Job() is { } counting)
             {
                 startInfo.ArgumentList.Add(ContainExec.CountedOption);
                 startInfo.ArgumentList.Add(counting);
@@ -533,7 +534,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw;
         }
 
-        // On Linux and macOS a child's memory is that of its tree, read while it stands: counted by its id until it has ended.
+        // On Linux and macOS what a child takes is what its tree does, read while it stands: counted by its id until it has ended.
         using var counts = windows ? null : counted?.Counts(process.Id);
 
         var limitFrom = Clock.GetTimestamp();
@@ -1275,10 +1276,16 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         => StatusListener(name, OperatingSystem.IsWindows() ? new ProcessView().Own : null);
 
     /// <summary>
+    /// What a program of the container may do with the start channel: read it, write it, and read whose it is, which the
+    /// step asks before it trusts it. Not make another of its name, nor change who may open it.
+    /// </summary>
+    internal const PipeAccessRights InContainer = PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize;
+
+    /// <summary>
     /// The listening end of the start channel by <paramref name="name"/>, open to this user alone - and on Windows, where
     /// <paramref name="container"/> names one, to that container too. Windows admits a process inside a container only where
     /// the access list names the container, or a group it is in, beside its user: a list of the user alone refuses the step
-    /// there. No group is named, so no other container is admitted.
+    /// there. No group is named, so no other container is admitted, and it is given no more than the step needs (<see cref="InContainer"/>).
     /// </summary>
     /// <param name="name">The channel's name.</param>
     /// <param name="container">The identifier of the Windows container it is opened to; <see langword="null"/> for none. Read on Windows alone.</param>
@@ -1297,7 +1304,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.SetOwner(owner);
         security.AddAccessRule(new PipeAccessRule(owner, PipeAccessRights.FullControl, AccessControlType.Allow));
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(container), PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(container), InContainer, AccessControlType.Allow));
 
         return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, inBufferSize: 0, outBufferSize: 0, security);
     }
@@ -1394,8 +1401,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         => StartAsync(start, !OperatingSystem.IsWindows(), CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>
-    /// Runs <paramref name="start"/>, and again - the waits doubling from <see cref="BusyPause"/>, told every five minutes
-    /// - for as long as it fails as a program being written does and <paramref name="busyPasses"/> says that passes on this
+    /// Runs <paramref name="start"/>, and again - the waits doubling from <see cref="BusyPause"/>, told as every wait
+    /// for what is held here is (<see cref="RetryWatch.Held"/>) - for as long as it fails as a program being written does and <paramref name="busyPasses"/> says that passes on this
     /// system: a cause that passes by nature, never counted against a number of tries or seconds (<see cref="Retrying"/>).
     /// Any other failure is the start's own, at once.
     /// </summary>
@@ -1421,7 +1428,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                     return Task.FromResult<RetryTry<bool>>(new RetryTry<bool>.Passing($"the program is being written ({ex.Message})", After: null));
                 }
             },
-            new RetryWatch("a program being written to start", Waits.Told, BusyPause, null, TimeProvider.System),
+            new RetryWatch("a program being written to start", Waits.Told, BusyPause, null, TimeProvider.System) { Held = true },
             cancellationToken).ConfigureAwait(false);
 
         if (ended.Kind != RetryEndKind.Done)
@@ -2762,7 +2769,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
             while (true)
             {
-                string line;
+                ChildLine line;
 
                 if (next is not null && (due is null || await Task.WhenAny(next, due).ConfigureAwait(false) == next))
                 {
@@ -2778,7 +2785,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 else
                 {
                     await due!.ConfigureAwait(false);
-                    line = beat!.Line;
+                    line = new ChildLine(beat!.Line, null);
                     due = Task.Delay(beat.Every, exited);
                 }
 
@@ -2786,7 +2793,15 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 {
                     // What the input took of a line whose write was cut short is ended first, by a space and the line's end:
                     // a line of its own, which no reader of whole lines takes for the one lost, or runs into the next.
-                    await input.WriteAsync(Utf8NoBom.GetBytes((cut ? " \n" : string.Empty) + line + "\n"), exited).ConfigureAwait(false);
+                    await input.WriteAsync(Utf8NoBom.GetBytes((cut ? " \n" : string.Empty) + (line.Text is { } text ? text + "\n" : string.Empty)), exited).ConfigureAwait(false);
+
+                    // Written as it is made, on a thread of its own, as the child's first input is: for as long as the child takes
+                    // to read it, which is what holds back whoever writes the next.
+                    if (line.Input is { } made)
+                    {
+                        await Task.Run(() => made.WriteTo(input, exited), CancellationToken.None).ConfigureAwait(false);
+                    }
+
                     await input.FlushAsync(exited).ConfigureAwait(false);
                     cut = false;
                 }

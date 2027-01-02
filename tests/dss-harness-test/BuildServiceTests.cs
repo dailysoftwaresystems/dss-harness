@@ -349,6 +349,9 @@ public sealed partial class BuildServiceTests
 
         Assert.Equal(warned, said.Contains("worktrees.pathBudgetReserve declares", StringComparison.Ordinal));
 
+        // And recorded, as long as it was, whatever is declared: what a build of the variant in another tree is counted by.
+        Assert.Equal(deepest.Length, BuildRecord.DeepestIn(factory.FileSystem, request.BuildDirectory));
+
         if (warned)
         {
             Assert.Contains($"{deepest.Length} characters long", said, StringComparison.Ordinal);
@@ -780,7 +783,8 @@ public sealed partial class BuildServiceTests
     /// project or its host sets, or in its developer environment, set, changed or no longer given - starts from clean,
     /// saying what is not what it was: its build system would take some of what that build made for this one's. One given
     /// the same keeps the directory, and what else its host gives it, which changes with where the command was started, is
-    /// none of it. The record holds none of what it was given but its hash.
+    /// none of it. The record holds none of what it was given but its hash, and the name of the configuration it was told,
+    /// which the build's own directories and cache are named by.
     /// </summary>
     [Theory]
     [InlineData("dotnet")]
@@ -838,7 +842,7 @@ public sealed partial class BuildServiceTests
             developer = value is null ? null : new DeveloperEnvironmentFact("vs", "D:/VS", "17.1", value, "amd64");
             await ExpectAsync("its developer environment");
 
-            config.BuildConfigs[request.Variant.Config] = new BuildConfiguration { CmakeBuildType = value, DotnetConfiguration = value };
+            config.BuildConfigs[request.Variant.Config] = new BuildConfiguration { CmakeBuildType = value is null ? null : $"Kind{value.Length}{value[^1]}", DotnetConfiguration = value };
             await ExpectAsync("what its arguments choose");
 
             Assert.DoesNotContain("secret", await File.ReadAllTextAsync(RecordOf(request, temp), token), StringComparison.Ordinal);
@@ -2061,6 +2065,58 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A build in a tree isolated work writes has nobody look at another machine a <c>.git</c> of the tree names, as its inputs are told -
+    /// by its name, by way of a link in the tree, or by the common directory a git directory names. What stands beside it is an input.
+    /// </summary>
+    /// <param name="form">How it is named.</param>
+    [Theory]
+    [InlineData("a record there")]
+    [InlineData("a link to a record there")]
+    [InlineData("a common directory there")]
+    public async Task AGitNamingAShare_HasNobodyLookThere_AsABuildsInputsAreTold(string form)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows takes such a name for a share.");
+
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (_, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var pins = new Core.Git.GitDirectoryPins();
+        var factory = new HarnessFactory(pins: pins);
+        var root = request.TreeRoot;
+
+        pins.Pin(root, Path.Combine(root, ".git"), Path.Combine(root, ".git"), written: [root]);
+
+        var made = Directory.CreateDirectory(temp.Combine("made")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(made, "new.props"), "<Project />", token);
+
+        switch (form)
+        {
+            case "a record there":
+                await File.WriteAllTextAsync(Path.Combine(made, ".git"), $"gitdir: {ShareListener.Name}/worktrees/a\n", token);
+                break;
+
+            case "a link to a record there":
+                TestLinks.OrSkip(() => Directory.CreateSymbolicLink(Path.Combine(made, "led"), @"\\localhost\pipe"));
+                await File.WriteAllTextAsync(Path.Combine(made, ".git"), "gitdir: led/worktrees/a\n", token);
+                break;
+
+            default:
+                Directory.CreateDirectory(Path.Combine(made, ".git", "objects"));
+                Directory.CreateDirectory(Path.Combine(made, ".git", "refs"));
+                await File.WriteAllTextAsync(Path.Combine(made, ".git", "HEAD"), "ref: refs/heads/x\n", token);
+                await File.WriteAllTextAsync(Path.Combine(made, ".git", "commondir"), ShareListener.Name + "\n", token);
+                break;
+        }
+
+        using var share = await ShareListener.StartAsync(token);
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.Contains("made/new.props", BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys);
+        Assert.Empty(await share.HeardAsync(token));
+    }
+
+    /// <summary>
     /// git is asked of a tree alone where no repository is in it, as often as it was before one could be: where one is, it is
     /// asked twice more for each, and once for the person's rules, each time the tree is listed.
     /// </summary>
@@ -2106,12 +2162,12 @@ public sealed partial class BuildServiceTests
     /// <summary>
     /// The files of another worktree of the tree's own repository are that worktree's, though it is in the tree, as an agent
     /// can keep one there: what is built or written in it is nothing to a build here. So it is from a worktree that another
-    /// is in; and one of another repository is the tree's, as the repository itself would be.
+    /// is in, and of one of another repository, which is that one's.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnotherWorktreeOfTheTreesOwnRepository_IsNoneOfTheTree(bool fromAWorktree)
+    public async Task AWorktreeInTheTree_OfItsOwnRepositoryOrAnother_IsNoneOfTheTree(bool fromAWorktree)
     {
         using var temp = new TempDirectory();
         using var outside = new TempDirectory();
@@ -2140,13 +2196,13 @@ public sealed partial class BuildServiceTests
 
         Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
         Assert.DoesNotContain(BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys, path => path.StartsWith("agents/", StringComparison.Ordinal));
-        Assert.Contains("theirs/README.md", BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys);
+        Assert.DoesNotContain(BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys, path => path.StartsWith("theirs/", StringComparison.Ordinal));
 
         await File.WriteAllTextAsync(Path.Combine(within, "Directory.Build.props"), "<Project />", token);
         Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
 
         await File.WriteAllTextAsync(Path.Combine(root, "theirs", "Directory.Build.props"), "<Project />", token);
-        Assert.Equal(SaidOtherwise("theirs/Directory.Build.props"), (await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
     }
 
     /// <summary>A directory whose <c>.git</c> file names the record of a worktree elsewhere is none of the repository's worktrees: what is in it is the tree's.</summary>
@@ -2374,6 +2430,9 @@ public sealed partial class BuildServiceTests
     [InlineData("exited", 137, "", LegVerdict.Stopped, Stopped)]
     [InlineData("exited", -1, "", LegVerdict.Stopped, Stopped)]
     [InlineData("exited", 1, "", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", 1, "log : error handling: a sentence a tool printed", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", 1, "x.c: note: an error code: what it means", LegVerdict.Stopped, Stopped)]
+    [InlineData("exited", 1, "a.txt(3,4): shop gate error my-gate: of a kind [/t/p.csproj]", LegVerdict.Failed, Stopped)]
     [InlineData("exited", 139, "", LegVerdict.Failed, Stopped)]
     [InlineData("exited", unchecked((int)0xC0000005), "", LegVerdict.Failed, Stopped)]
     [InlineData("exited", 1, "/t/a.cs(1,1): error CS0029: no", LegVerdict.Failed, Stopped)]
@@ -9574,6 +9633,62 @@ public sealed partial class BuildServiceTests
         Assert.Null(changes.Why);
         Assert.Null(changes.NotRead);
         Assert.Equal(made, changes.Made.Keys.Select(file => Path.GetRelativePath(build, file).Replace('\\', '/')).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>What a leg makes otherwise by Visual Studio's own generator is told of its own configuration, though a build of another left its records and its program beside them.</summary>
+    [Fact]
+    public async Task WhatACommandTakesIn_OfALegVisualStudioBuilds_IsOfTheLegsOwnConfiguration()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." } };
+        var build = request.BuildDirectory;
+        Directory.CreateDirectory(build);
+        LeaveCache(request, "Visual Studio 18 2026");
+
+        // What the build was told, and not what a project set in the cache for itself.
+        await File.AppendAllTextAsync(Path.Combine(build, BuildDirectoryGuard.CMakeCacheFileName), "\nCMAKE_BUILD_TYPE:STRING=Debug\n", token);
+        await File.WriteAllTextAsync(Path.Combine(build, BuildRecord.FileName), new BuildRecord(null, "v", null, new Dictionary<string, string>(), new Dictionary<string, DateTime>()) { Configuration = "Release" }.Write(), token);
+        string At(string path) => Path.Combine([build, .. path.Split('/')]);
+        var source = temp.Combine("src", "one.c");
+
+        void Write(string path, string text, Encoding? encoding = null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(At(path))!);
+            File.WriteAllText(At(path), text, encoding ?? new UTF8Encoding(false));
+        }
+
+        string Each(string name, Func<string, string> value)
+            => string.Concat(new[] { "Debug", "Release" }.Select(built => $"<{name} Condition=\"'$(Configuration)|$(Platform)'=='{built}|x64'\">{value(built)}</{name}>"));
+
+        Write("CMakeFiles/TargetDirectories.txt", $"{build}/CMakeFiles/one.dir\n");
+        Write("one.h", "1");
+        Write("one.vcxproj", $"""
+            <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup><ConfigurationType>Application</ConfigurationType></PropertyGroup>
+              <PropertyGroup>{Each("OutDir", built => At(built) + Path.DirectorySeparatorChar)}{Each("IntDir", built => $"one.dir/{built}/")}{Each("TargetName", _ => "one")}{Each("TargetExt", _ => ".exe")}</PropertyGroup>
+              <ItemGroup><CustomBuild Include='{At("CMakeFiles/ed/one.h.rule")}'><Command>tool -o one.h</Command><AdditionalInputs>{temp.Combine("schema", "one.schema")}</AdditionalInputs><Outputs>{At("one.h")}</Outputs></CustomBuild></ItemGroup>
+            </Project>
+            """);
+
+        foreach (var built in new[] { "Debug", "Release" })
+        {
+            var made = At($"one.dir/{built}/one.obj");
+            void Record(string record, params string[] lines) => Write($"one.dir/{built}/one.tlog/{record}.1.tlog", string.Concat(lines.Select(line => line + "\r\n")).ToUpperInvariant(), Encoding.Unicode);
+
+            Write($"{built}/one.exe", "made");
+            Write($"one.dir/{built}/one.obj", "an object");
+            Write($"one.dir/{built}/one.tlog/Cl.items.tlog", $"{source};{made}\r\n");
+            Record("CL.read", $"^{source}", At("one.h"));
+            Record("CL.write", $"^{source}", made);
+            Record("link.read", $"^{made}", made);
+            Record("link.write", $"^{made}", At($"{built}/one.exe"));
+        }
+
+        var changes = await Service(new HarnessFactory(), exitCode: 0).ChangedAsync(Config(), request, [FileBefore.Of("schema/one.schema", "before\n"u8.ToArray())], _ => [], token);
+
+        Assert.Null(changes.Why);
+        Assert.Equal(["Release/one.exe", "one.dir/Release/one.obj", "one.h"], changes.Made.Keys.Select(file => Path.GetRelativePath(build, file).Replace('\\', '/')).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

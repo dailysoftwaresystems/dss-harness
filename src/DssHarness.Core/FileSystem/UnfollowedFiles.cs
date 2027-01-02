@@ -325,7 +325,7 @@ public static class UnfollowedFiles
     /// on Linux and macOS where it is given, in place of the mode of the file it replaces, and read back by
     /// <paramref name="check"/> before it is put in place where that is given; and, where <paramref name="executable"/> is
     /// given, made one that can be run, or one that cannot, on a file system that keeps it (<see cref="HeldDirectory.Write"/>),
-    /// which says what <paramref name="stop"/> and <paramref name="over"/> do too.
+    /// which says what <paramref name="stop"/>, <paramref name="over"/>, <paramref name="written"/> and <paramref name="waits"/> do too.
     /// </summary>
     internal static void Written(
         IFileSystem fileSystem,
@@ -336,7 +336,9 @@ public static class UnfollowedFiles
         Action<Stream>? check = null,
         bool? executable = null,
         CancellationToken? stop = null,
-        HeldBaseline? over = null)
+        HeldBaseline? over = null,
+        DateTime? written = null,
+        bool waits = true)
     {
         ArgumentNullException.ThrowIfNull(write);
 
@@ -344,7 +346,7 @@ public static class UnfollowedFiles
 
         using var held = Held(fileSystem, root, directory, make: true, path);
 
-        held.Write(name, write, mode, check, executable: executable, stop: stop, over: over);
+        held.Write(name, write, mode, check, written: written, executable: executable, stop: stop, over: over, waits: waits);
     }
 
     /// <summary>
@@ -383,7 +385,8 @@ public static class UnfollowedFiles
     /// <param name="path">The directory.</param>
     /// <exception cref="LinkOnTheWayException">A link stands on the way.</exception>
     /// <exception cref="IOException">An entry could not be removed; what was removed before it stays removed.</exception>
-    public static void DeleteDirectory(IFileSystem fileSystem, string root, string path)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    public static void DeleteDirectory(IFileSystem fileSystem, string root, string path, HeldFreed? freed = null)
     {
         var (directory, name) = Split(root, path);
 
@@ -391,7 +394,14 @@ public static class UnfollowedFiles
         {
             using var held = Held(fileSystem, root, directory, make: false, path);
 
-            held.DeleteDirectory(name);
+            if (freed is null)
+            {
+                held.DeleteDirectory(name);
+            }
+            else
+            {
+                held.DeleteDirectory(new HeldName(name, held.KindOf(name)), CancellationToken.None, freed);
+            }
         }
         catch (DirectoryNotFoundException)
         {

@@ -209,21 +209,47 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
-    /// The runner that holds every test runner is given mypy and pytest, by the variable the suite reads: each package at one
-    /// version held to a checksum, its installer told to take none that is not.
+    /// Linux and Windows on x86_64 are given mypy and pytest, by the variable the suite reads: each package at one version for both,
+    /// held to a checksum - a compiled one's to each system's own -, its installer told to take none that is not. What only Windows needs is named as Windows'.
     /// </summary>
     [Fact]
-    public void TheRunnerOfTheTestRunners_IsGivenPythonsCheckers_EachHeldToItsChecksum()
+    public void LinuxAndWindows_AreGivenPythonsCheckers_EachHeldToItsChecksum()
     {
-        var step = WorkflowFiles.StepNamed("test.yml", "Test runners");
+        const string Where = "if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'";
+        var step = WorkflowFiles.StepNamed("test.yml", "Python's checkers");
+        var runners = WorkflowFiles.StepNamed("test.yml", "Test runners");
+        var test = WorkflowFiles.Job("test.yml", WorkflowFiles.Shards).ToList();
         var packages = File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "test-runners", "python.txt")).Where(line => !line.StartsWith('#')).ToList();
 
-        Assert.Contains("if: matrix.os == 'ubuntu-latest'", WorkflowFiles.StepNamed("test.yml", "Python"));
-        Assert.Contains("\"$runners/python/bin/python\" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt", step);
-        Assert.Contains("echo \"DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python\" >> \"$GITHUB_ENV\"", step);
-        Assert.All(new[] { ShardProjects.DoctestVariable, ShardProjects.BoostVariable }, name => Assert.Contains($"echo \"{name}=$runners/headers\" >> \"$GITHUB_ENV\"", step));
-        Assert.All(packages, line => Assert.Matches("^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$", line));
+        Assert.All(["Python", "Python's checkers"], name => Assert.Contains(Where, WorkflowFiles.StepNamed("test.yml", name)));
+        Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("windows-latest ", StringComparison.Ordinal));
+        Assert.InRange(test.IndexOf("- name: Python's checkers"), test.IndexOf("- name: Python"), test.IndexOf("- name: Test"));
+        Assert.Contains("\"$python\" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt", step);
+        Assert.Contains($"echo \"{PythonTools.Variable}=$python\" >> \"$GITHUB_ENV\"", step);
+        Assert.All(new[] { ShardProjects.DoctestVariable, ShardProjects.BoostVariable }, name => Assert.Contains($"echo \"{name}=$runners/headers\" >> \"$GITHUB_ENV\"", runners));
+        Assert.All(packages, line => Assert.Matches("^[a-z_]+==[0-9.]+( ; sys_platform == \"win32\")?( --hash=sha256:[0-9a-f]{64}){1,2}$", line));
+        Assert.Equal(["ast_serialize", "librt", "mypy"], packages.Where(line => line.Split("--hash=").Length == 3).Select(line => line.Split('=')[0]));
+        Assert.Equal(["colorama"], packages.Where(line => line.Contains("win32", StringComparison.Ordinal)).Select(line => line.Split('=')[0]));
         Assert.Equal(["mypy", "pytest"], packages.Select(line => line.Split('=')[0]).Where(name => name is "mypy" or "pytest"));
+    }
+
+    /// <summary>
+    /// A machine that names an interpreter or a folder of pyright is meant to hold them: one that lacks the module, the package or its Node.js fails the test
+    /// that needs it, never skipping it green; one that names none fails nothing here.
+    /// </summary>
+    [Fact]
+    public void AMachineThatNamesPythonsCheckers_FailsATestThatLacksOne_AndNoOtherDoes()
+    {
+        using var temp = new TempDirectory();
+
+        Assert.StartsWith("DSSHARNESS_TESTS_PYTHON names 'here/python', which has no mypy.", Failure(Raised(() => PythonTools.NamedHolds("here/python", "mypy"))).Message, StringComparison.Ordinal);
+        Assert.StartsWith($"DSSHARNESS_TESTS_PYRIGHT names '{temp.Path}', which holds no pyright.", Failure(Raised(() => PythonTools.HoldsPyright(temp.Path, "node"))).Message, StringComparison.Ordinal);
+
+        temp.WriteFile("node_modules/pyright/package.json", "{}");
+        Assert.StartsWith($"DSSHARNESS_TESTS_PYRIGHT names '{temp.Path}', and this machine has no Node.js", Failure(Raised(() => PythonTools.HoldsPyright(temp.Path, node: null))).Message, StringComparison.Ordinal);
+        PythonTools.HoldsPyright(temp.Path, "node");
+        PythonTools.HoldsPyright(folder: null, node: null);
+        PythonTools.NamedHolds(string.Empty, "mypy");
     }
 
     /// <summary>
@@ -237,12 +263,12 @@ public sealed class BuildToolsTests
         Assert.Contains("if: matrix.os == 'ubuntu-latest'", step);
         Assert.Contains("cp tests/*/fixtures/shards/pest/composer.json tests/*/fixtures/shards/pest/composer.lock \"$RUNNER_TEMP/pest\"", step);
         Assert.Contains("composer install --working-dir \"$RUNNER_TEMP/pest\" --no-scripts --no-plugins --no-interaction --no-progress", step);
-        Assert.Single(WorkflowFiles.Job("test.yml", "test"), line => line.Contains("COMPOSER_AUTH", StringComparison.Ordinal));
+        Assert.Single(WorkflowFiles.Job("test.yml", WorkflowFiles.Shards), line => line.Contains("COMPOSER_AUTH", StringComparison.Ordinal));
     }
 
     /// <summary>
-    /// Linux and Windows on x86_64 are given TypeScript's two compilers, the one of 7 with that system's own program of the same
-    /// release, and Linux pyright and Vue with its tools, by the variables the suite reads: each is set whatever was laid out, and the tests of a
+    /// Linux and Windows on x86_64 are given pyright and TypeScript's two compilers, the one of 7 with that system's own program of the same
+    /// release, and Linux Vue with its tools, by the variables the suite reads: each is set whatever was laid out, and the tests of a
     /// compiler whose variable names none fail, on Windows too, which holds not every test runner.
     /// </summary>
     [Fact]
@@ -255,12 +281,12 @@ public sealed class BuildToolsTests
         Assert.Contains("if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'", step);
         Assert.All(packages, line => Assert.Matches("^(both|Linux|Windows) [a-z0-9@/-]+ [0-9.]+ [0-9a-f]{128} [a-z0-9-]+$", line));
         Assert.Equal(
-            ["Linux pyright pyright", "both typescript typescript-6", "both typescript typescript-7", "Linux @typescript/typescript-linux-x64 typescript-7", "Windows @typescript/typescript-win32-x64 typescript-7"],
+            ["both pyright pyright", "both typescript typescript-6", "both typescript typescript-7", "Linux @typescript/typescript-linux-x64 typescript-7", "Windows @typescript/typescript-win32-x64 typescript-7"],
             others.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}"));
         Assert.Contains(step, line => line.Contains("\"$GITHUB_WORKSPACE/.github/test-runners/npm.txt\"", StringComparison.Ordinal));
         Assert.Single(packages.Where(line => line.EndsWith(" typescript-7", StringComparison.Ordinal)).Select(line => line.Split(' ')[2]).Distinct(StringComparer.Ordinal));
         Assert.Contains("if [ \"$RUNNER_OS\" = Linux ]; then", step);
-        Assert.Contains("echo \"DSSHARNESS_TESTS_PYRIGHT=$at/pyright\"", step);
+        Assert.Contains($"echo \"{PythonTools.PyrightVariable}=$at/pyright\" >> \"$GITHUB_ENV\"", step);
         Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules\" >> \"$GITHUB_ENV\"", step);
         Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules\" >> \"$GITHUB_ENV\"", step);
 
@@ -281,7 +307,7 @@ public sealed class BuildToolsTests
     public void AWindowsAndALinuxRunner_AreGivenALibclang_AndEveryDownloadIsHeldToItsChecksum()
     {
         var step = WorkflowFiles.StepNamed("test.yml", "libclang").ToList();
-        var test = WorkflowFiles.Job("test.yml", "test").ToList();
+        var test = WorkflowFiles.Job("test.yml", WorkflowFiles.Shards).ToList();
 
         Assert.Contains("if: matrix.os == 'windows-latest'", step);
         Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("windows-latest ", StringComparison.Ordinal));
@@ -309,7 +335,7 @@ public sealed class BuildToolsTests
     /// variable is for. A job that only lists the suite - the matrix's deal - runs none of its tests.
     /// </summary>
     [Theory]
-    [InlineData("test.yml", "test")]
+    [InlineData("test.yml", WorkflowFiles.Shards)]
     public void EachWorkflowRunningThisSuite_SaysItsRunnerHoldsEveryBuildTool(string workflow, string job)
     {
         var step = WorkflowFiles.StepRunning(workflow, typeof(WorkflowFiles).Assembly.GetName().Name!, job).ToList();

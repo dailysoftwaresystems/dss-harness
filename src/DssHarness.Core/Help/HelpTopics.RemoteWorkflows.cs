@@ -123,7 +123,7 @@ public static partial class HelpTopics
             + "pruning makes, is made under one lock, held for one record or one batch of blobs at a time - a fetch's blobs are "
             + "written before its entry, outside it, and the entry only once every blob it names is there - so a pruning never "
             + "takes a blob an entry holds and never holds a fetch off for longer than a moment; a wait for the lock lasts while "
-            + "the process holding it lives, told every five minutes, and a lock that could not be opened ends a fetch, which "
+            + "the process holding it lives, told after five seconds and then every five minutes, and a lock that could not be opened ends a fetch, which "
             + "writes the cache, in the code its opening gives, never said as a problem of the use's, while a use the cache "
             + "already holds is warned of, its date and resolution unkept, and the use stands; "
             + $"a cache that could not be named ends incomplete ({WorkflowCache.FailedExit}), as a record of its own "

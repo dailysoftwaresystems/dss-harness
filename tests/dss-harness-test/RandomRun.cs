@@ -70,8 +70,9 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// <summary>
     /// The attempt of each reasoning step a session ended, or git did not answer, since an answer let it go on, and whether a
     /// launch of it began since: what its next run is held to - that very attempt where none did, a later one where one did.
+    /// Steps asked for their handoffs each write theirs on a thread of the pool, side by side.
     /// </summary>
-    private readonly Dictionary<string, (int Attempt, bool Began, string How)> _leftGoing = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Attempt, bool Began, string How)> _leftGoing = new(StringComparer.Ordinal);
 
     /// <summary>When a launch of each attempt last began, as its stream would say it.</summary>
     private readonly Dictionary<(string Instance, int Attempt), DateTimeOffset> _launched = [];
@@ -840,7 +841,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             answer = FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true };
         }
 
-        if (_leftGoing.Remove(run.Instance, out var left))
+        if (_leftGoing.TryRemove(run.Instance, out var left))
         {
             // Said as the session ends (DriveAsync): what a runner raises is the engine's to end the step with.
             if (!(left.Began ? run.Attempt > left.Attempt : (run.Attempt == left.Attempt || run.GoesOnFrom <= left.Attempt) && run.Answers.Any(run.Holds)))

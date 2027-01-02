@@ -201,6 +201,9 @@ internal sealed class DotNetTestParser : IBuiltInParser
     /// <summary>What tells that a test still runs, as it runs long: Microsoft's testing platform's own, and xUnit's.</summary>
     private static readonly Regex Slow = LinearRegex.Compile(@"^(?:\[slow\] still running after (?<for>[^:]+): (?<id>.+) \([^()]*\)|\s*\[Long Running Test\] '(?<id>.+)', Elapsed: (?<for>[\d:.]+))$");
 
+    /// <summary>What Microsoft's testing platform says from time to time of a run whose output is no terminal: how many tests ended, and how many of those failed.</summary>
+    private static readonly Regex SoFar = LinearRegex.Compile(@"^running\.\.\. (?<ended>\d+) completed, (?<failed>\d+) failed \| active: .+$");
+
     /// <summary>The code of the note that names a test last said to be running, of a run that ended with no word of its own end.</summary>
     internal const string RunningCode = "still-running";
 
@@ -413,6 +416,12 @@ internal sealed class DotNetTestParser : IBuiltInParser
             if (Slow.Match(text) is { Success: true } slow)
             {
                 _running[slow.Groups["id"].Value] = (slow.Groups["for"].Value, line);
+                return LineTaken.Took;
+            }
+
+            if (SoFar.Match(text) is { Success: true } far)
+            {
+                sink.Tally.HeardSoFar(ConsoleText.CountOf(far.Groups["ended"]), ConsoleText.CountOf(far.Groups["failed"]));
                 return LineTaken.Took;
             }
 

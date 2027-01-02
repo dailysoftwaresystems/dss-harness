@@ -28,7 +28,7 @@ public sealed class SyncSubmoduleTests
     public async Task ASubmodule_IsARepositoryOfItsOwnInACopy_AndGitThereAnswersOfItAsHere(bool agent)
     {
         using var scene = await SceneAsync();
-        var transport = agent ? (ISyncTransport)SyncKit.AgentHere(scene.Harness) : SyncKit.Transport(scene.Harness);
+        await using var transport = agent ? (ISyncTransport)SyncKit.AgentHere(scene.Harness) : SyncKit.Transport(scene.Harness);
 
         await scene.SyncAsync(transport);
 
@@ -209,7 +209,7 @@ public sealed class SyncSubmoduleTests
     public async Task ARepositoryNoIndexRecords_IsOneOfItsOwnInACopy_AndGitThereAnswersForItAsHere(bool agent)
     {
         using var scene = await SceneAsync(submodule: false);
-        var transport = agent ? (ISyncTransport)SyncKit.AgentHere(scene.Harness) : SyncKit.Transport(scene.Harness);
+        await using var transport = agent ? (ISyncTransport)SyncKit.AgentHere(scene.Harness) : SyncKit.Transport(scene.Harness);
 
         await scene.MakeRepositoryAsync("vendor/x");
         await scene.MakeRepositoryAsync("vendor/x/in");
@@ -996,6 +996,39 @@ public sealed class SyncSubmoduleTests
     }
 
     /// <summary>
+    /// The repository a clone keeps for its submodule is looked through as that submodule's own: one whose hooks are linked, as a template links them, is synced as any other, and
+    /// one that holds another link, which git writes through, is refused naming it, nothing written where it leads.
+    /// </summary>
+    [Theory]
+    [InlineData("hooks/sample", false)]
+    [InlineData("logs", true)]
+    public async Task ACloneTakenOverWhoseSubmodulesRepositoryHoldsALink_IsRefused_ButForOneAmongItsHooks(string way, bool refused)
+    {
+        using var scene = await SceneAsync();
+        using var elsewhere = new TempDirectory();
+
+        await scene.TreeGitAsync("-c", "protocol.file.allow=always", "clone", "--quiet", "--recurse-submodules", scene.Tree, scene.Copy);
+
+        var link = Path.Combine([scene.Copy, ".git", "modules", "tool", .. way.Split('/')]);
+
+        if (Directory.Exists(link))
+        {
+            scene.Harness.FileSystem.DeleteDirectory(link);
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        TestLinks.DirectoryLink(link, elsewhere.Path);
+        await scene.CommitInToolAsync("more.sh");
+
+        var raised = await Record.ExceptionAsync(() => scene.SyncAsync(options: new SyncOptions(Adopt: ["local"])));
+
+        Assert.Equal(refused ? HarnessExit.Refused : null, (raised as HarnessException)?.ExitCode);
+        Assert.Equal(refused, raised?.Message.Contains($"'{link}'", StringComparison.Ordinal) == true);
+        Assert.Equal(refused, raised is not null);
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere.Path));
+    }
+
+    /// <summary>
     /// A <c>.git</c> file of a copy's submodule that names a repository anywhere but among the copy's own modules leads git
     /// out of the copy, and is refused with nothing done in the repository it names.
     /// </summary>
@@ -1359,6 +1392,6 @@ public sealed class SyncSubmoduleTests
         return scene;
 
         Task AddAsync(string into, string from, string at)
-            => harness.RunGitAsync(into, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, at], Token);
+            => harness.AddSubmoduleAsync(into, from, at, Token);
     }
 }

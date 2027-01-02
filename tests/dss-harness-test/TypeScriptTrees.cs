@@ -133,11 +133,18 @@ internal sealed class TypeScriptTrees : IDisposable
 
     private CodeGraphMadeFrom? From => View is null ? null : new(Tree.Combine(".resolved"), Stays: true);
 
+    /// <summary>Whether the tree lists each file read by the blob it was read by still, asked once a bind was made; every one where null.</summary>
+    public Func<IReadOnlyList<(string Path, Core.FileSystem.FileStanding? Seen)>, bool>? ListedStill { get; set; }
+
     /// <summary>Binds the tree: whole, or - where <paramref name="changed"/> names paths - as a sync that follows them does, from what the last bind left.</summary>
     public async Task BindAsync(params string[] changed)
     {
         var entries = _texts.ToDictionary(file => file.Key, file => EntryOf(file.Key, file.Value) is var now && _before?.GetValueOrDefault(file.Key) is { } was && was.Blob == now.Blob ? was : now, StringComparer.Ordinal);
-        var tree = new CodeGraphTree(Root, Place, entries) { MadeFrom = From };
+        var tree = new CodeGraphTree(Root, Place, entries)
+        {
+            MadeFrom = From,
+            ListedStillAsync = ListedStill is { } still ? (files, _) => Task.FromResult(still(files)) : null,
+        };
 
         if (changed.Length > 0)
         {

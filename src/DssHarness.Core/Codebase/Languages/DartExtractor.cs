@@ -17,7 +17,10 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public string Language => Name;
 
     /// <inheritdoc/>
-    public int Version => 11;
+    public int Version => 12;
+
+    /// <inheritdoc/>
+    public bool GivingMeets(ExtractNode variable) => variable.Modifiers.Contains("late", StringComparer.Ordinal) && variable.Modifiers.Contains("final", StringComparer.Ordinal);
 
     /// <inheritdoc/>
     public IReadOnlyList<string> RootTypes { get; } = [DartReading.ObjectType];
@@ -27,6 +30,9 @@ public sealed class DartExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public bool RunsUnnamed(ExtractNode node) => DartReading.RunsUnnamed(node);
 
     /// <inheritdoc/>
     public string? UnnamedConstructor => DartReading.Unnamed;

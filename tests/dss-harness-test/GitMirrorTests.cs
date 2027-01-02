@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -2091,14 +2092,13 @@ public sealed class GitMirrorTests
     /// <summary>
     /// A place's lock is kept in the directory of locks the pins name (<see cref="GitDirectoryPins.LocksIn"/>), which every
     /// launch's isolation hides, never in the place - where the work of a launch whose ground does not hold the tree could
-    /// open it - and a git of the tool's that finds it held waits for it, said through the running operation's teller as the
-    /// tool's other waits on a holder are: here held by an open of the file alone, as any program's would hold it, and let go.
+    /// open it - and a git of the tool's that finds it held waits for it, nothing said of a wait that has not lasted: here held by an open of the file alone, as any program's would hold it, and let go.
     /// The question meets the place once (<see cref="GitMirrors.Between"/>, a counted step): a second round, where its hold
     /// read a stamp not its own though no other holder wrote the place, stops it at once, never going round for ever.
     /// </summary>
     [Fact]
     [UnsupportedOSPlatform("windows")]
-    public async Task AMirrorsLock_IsKeptWhereEveryLaunchHidesIt_AndAWaitForItsHolderIsSaid_OverTheRealGit()
+    public async Task AMirrorsLock_IsKeptWhereEveryLaunchHidesIt_AndItsHolderIsWaitedFor_OverTheRealGit()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
 
@@ -2144,7 +2144,7 @@ public sealed class GitMirrorTests
             }
 
             Assert.Same(blocking.Task, await Task.WhenAny(blocking.Task, asked));
-            Assert.Equal([$"waits for another git of the tool's to let go of the mirror at '{locked}'"], said);
+            Assert.Empty(said);
         }
 
         var answered = await asked;
@@ -3991,7 +3991,7 @@ public sealed class GitMirrorTests
 
         foreach (var startedIn in new[] { within, apart.Path })
         {
-            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), (_, _) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>()), (_, _, _) => Task.FromResult(GitRemoteReach.NotKnown("not asked")), _ => { });
+            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), (_, _) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>()), (_, _) => Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>()), (_, _, _) => Task.FromResult(GitRemoteReach.NotKnown("not asked")), _ => { });
 
             Assert.Null(met.Over);
             Assert.Equal(
@@ -5157,12 +5157,14 @@ public sealed class GitMirrorTests
         var client = new GitClient(harness.ProcessRunner, output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
         var said = $"'git worktree prune' is refused in '{tree}', in a repository whose git directory the work writes, which an isolated "
             + "agent works over: the tool mirrors no linked worktree of it, and the records of its linked worktrees are the work's, which "
-            + "its mirror leaves out";
+            + "its mirror leaves out - so while the work of a dssharness command (pid 101), since ";
 
         var answered = await client.RunAsync(tree, ["worktree", "prune"], cancellationToken: token);
 
-        Assert.Equal((128, said), (answered.ExitCode, answered.StandardError));
-        output.Received(1).Warn("git", said);
+        Assert.Equal(128, answered.ExitCode);
+        Assert.StartsWith(said, answered.StandardError, StringComparison.Ordinal);
+        Assert.EndsWith("Z may write there, and no longer than it runs", answered.StandardError, StringComparison.Ordinal);
+        output.Received(1).Warn("git", answered.StandardError);
 
         running.Remove(101);
 
@@ -5314,12 +5316,14 @@ public sealed class GitMirrorTests
         var client = new GitClient(harness.ProcessRunner, output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
         var said = $"'git worktree prune' is refused in '{tree}', in a repository whose git directory the work writes, which an isolated "
             + "agent works over: the tool mirrors no linked worktree of it, and the records of its linked worktrees are the work's, which "
-            + "its mirror leaves out";
+            + "its mirror leaves out - so while the work of a dssharness command (pid 202), since ";
 
         var answered = await client.RunAsync(tree, ["worktree", "prune"], cancellationToken: token);
 
-        Assert.Equal((128, said), (answered.ExitCode, answered.StandardError));
-        output.Received(1).Warn("git", said);
+        Assert.Equal(128, answered.ExitCode);
+        Assert.StartsWith(said, answered.StandardError, StringComparison.Ordinal);
+        Assert.EndsWith("Z may write there, and no longer than it runs", answered.StandardError, StringComparison.Ordinal);
+        output.Received(1).Warn("git", answered.StandardError);
 
         running.Remove(202);
 
@@ -5739,7 +5743,7 @@ public sealed class GitMirrorTests
         library.WriteFile(".gitattributes", "c.txt filter=c\np.txt filter=p\n");
         await harness.CommitAllAsync(library.Path, "library", token);
         var main = await CommittedAsync(harness, temp, token);
-        await harness.RunGitAsync(main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "lib"], token);
+        await harness.AddSubmoduleAsync(main, library.Path, "lib", token);
         await harness.CommitAllAsync(main, "submodule", token);
         var git = Path.Combine(main, ".git");
         var lib = Path.Combine(main, "lib");
@@ -6147,7 +6151,7 @@ public sealed class GitMirrorTests
 
         if (submodule is not null)
         {
-            await harness.RunGitAsync(at, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", submodule, Path.GetFileName(submodule)], token);
+            await harness.AddSubmoduleAsync(at, submodule, Path.GetFileName(submodule), token);
         }
 
         foreach (var (text, said) in new[] { ("1\n", "first"), ("2\n", "second") })
@@ -6158,6 +6162,56 @@ public sealed class GitMirrorTests
         }
 
         return at;
+    }
+
+    /// <summary>
+    /// The files the isolation itself puts in a git directory the work writes - an empty <c>config.worktree</c>, a <c>commondir</c> that names its own
+    /// directory - are left out of the mirror and no news to anyone, asked or written; what a person or an agent put in the same names is said, though it was
+    /// written in the file already there, which changes nothing the directory shows. Red where the names alone are judged, and where what the last sync
+    /// knew is.
+    /// </summary>
+    [Fact]
+    public async Task WhatTheIsolationPutInAGitDirectory_IsNoNews_AndWhatAnotherPutThereIsSaid_OverTheRealGit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var (common, configured) = (Path.Combine(git, AgentIsolation.CommonDirectoryFile), Path.Combine(git, "config.worktree"));
+        File.WriteAllText(common, AgentIsolation.ItsOwnDirectory);
+        File.WriteAllText(configured, string.Empty);
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git, written: [tree], writesGitDirectory: true);
+        var said = new List<string>();
+        var output = Substitute.For<IHarnessOutput>();
+        output.When(told => told.Warn("git", Arg.Any<string>())).Do(call => said.Add(call.ArgAt<string>(1)));
+        var pinned = new GitClient(harness.ProcessRunner, output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
+
+        async Task AskAndWriteAsync()
+        {
+            var asked = await pinned.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token);
+            Assert.True(asked.Succeeded, asked.StandardError);
+            var wrote = await pinned.RunAsync(tree, ["commit", "-q", "--allow-empty", "-m", "x"], cancellationToken: token);
+            Assert.True(wrote.Succeeded, wrote.StandardError);
+        }
+
+        await AskAndWriteAsync();
+
+        Assert.Empty(said);
+
+        File.WriteAllText(configured, "[core]\n\tfsmonitor = run-me\n");
+        await AskAndWriteAsync();
+
+        Assert.Equal(2, said.Count);
+        Assert.All(said, line => Assert.Contains("'.git/config.worktree' (", line, StringComparison.Ordinal));
+        Assert.All(said, line => Assert.DoesNotContain("'.git/commondir'", line, StringComparison.Ordinal));
+
+        File.WriteAllText(common, "elsewhere");
+        await AskAndWriteAsync();
+
+        Assert.Equal(4, said.Count);
+        Assert.All(said[2..], line => Assert.Contains("'.git/commondir' (", line, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -6298,7 +6352,7 @@ public sealed class GitMirrorTests
 
         Assert.Equal(["origin"], (await pinned.RunAsync(own, ["remote"], cancellationToken: token)).OutputLines);
         Assert.Equal(["https://example.invalid/r.git"], (await pinned.RunAsync(own, ["remote", "get-url", "origin"], cancellationToken: token)).OutputLines);
-        Assert.Equal("origin", await pinned.TrackedRemoteAsync(own, "main", token));
+        Assert.Equal("origin", (await pinned.RemotesAsync(own, token)).Tracked["main"]);
         Assert.Equal(1, (await pinned.RunAsync(own, ["config", "--local", "--get", "core.sshCommand"], cancellationToken: token)).ExitCode);
         await pinned.CredentialAsync(own, "https://example.invalid/r.git", token);
         Assert.False(File.Exists(marker), "a credential helper the work configured ran over the mirror");
@@ -6751,7 +6805,7 @@ public sealed class GitMirrorTests
         var records = new GitWorkRecords(harness.FileSystem, new Launching(202, [202]), file);
         var before = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         var told = new List<string>();
-        using var telling = PowerCuts.TellingTo(told.Add);
+        using var telling = PowerCuts.TellingTo(told.Add, PowerCutsTests.WindowsStarted);
 
         File.WriteAllBytes(file, new byte[length]);
         Assert.Throws<HarnessException>(() => records.Pinned());
@@ -6762,13 +6816,6 @@ public sealed class GitMirrorTests
 
         File.WriteAllBytes(file, new byte[length]);
         File.SetLastWriteTimeUtc(file, before);
-
-        if (PowerCuts.Started(harness.FileSystem, file) is null)
-        {
-            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, harness.FileSystem));
-            Assert.Throws<HarnessException>(() => records.Pinned());
-            return;
-        }
 
         Assert.Empty(records.Pinned());
         Assert.Empty(records.Writes());
@@ -6932,9 +6979,12 @@ public sealed class GitMirrorTests
     /// <summary>What <see cref="AsksGit"/> runs.</summary>
     internal static int AskGitStatus(TextWriter output, string[] arguments)
     {
-        var harness = new HarnessFactory();
-        var pins = new GitDirectoryPins(new GitWorkRecords(harness.FileSystem, new ProcessIdentity(new HostPlatform()), arguments[0]));
-        var client = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
+        // It starts git alone, so no build of the CLI is laid for it to contain a start with: laying one would write where the isolation lets nothing be written.
+        var platform = new HostPlatform();
+        var permissions = FilePermissionsFactory.Create();
+        var files = new IsolatedFiles(new PhysicalFileSystem(permissions));
+        var pins = new GitDirectoryPins(new GitWorkRecords(files, new ProcessIdentity(platform), arguments[0]));
+        var client = new GitClient(new ProcessRunner(platform, permissions), new ConsoleHarnessOutput(TextWriter.Null, TextWriter.Null, verbose: false), WindowsDouble.Disks(), pins: pins, mirrors: new GitMirrors(files, WindowsDouble.Disks()));
 
         try
         {

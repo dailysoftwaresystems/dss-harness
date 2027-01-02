@@ -140,6 +140,22 @@ internal static class WindowsProcesses
         return characters == 0 ? null : Marshal.PtrToStringUni(Marshal.ReadIntPtr(room, IntPtr.Size), characters);
     }
 
+    /// <summary><see cref="ProgramOf(SafeProcessHandle, IntPtr)"/>, its answer read into room of its own.</summary>
+    /// <param name="handle">The process, held with the right to ask what it is.</param>
+    internal static string? ProgramOf(SafeProcessHandle handle)
+    {
+        var room = Marshal.AllocHGlobal(Room);
+
+        try
+        {
+            return ProgramOf(handle, room);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(room);
+        }
+    }
+
     /// <summary>
     /// The name the system kept of the file the process <paramref name="handle"/> holds was started from, its device first;
     /// <see langword="null"/> where it runs no file. One that has ended, and is held still, keeps it.

@@ -27,6 +27,16 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
         Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
     }
 
+    /// <summary>Given <c>--duration=true</c>, its report says what each case that ran took, both runs of one of two subcases together: of a case of 2.5.3 that slept a quarter of a second each time.</summary>
+    [Fact]
+    public void ItsReport_SaysWhatEachCaseTook()
+    {
+        var reported = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(ShardFixtures.Text("doctest", "timed-report.xml"))), reported.Add));
+        Assert.Equal([("slow", 0.524303, true, false), ("red", 0.000937, true, true), ("left", null, false, false)], reported.Where(test => !test.Loaded || test.Name == "left").Select(test => (test.Name, test.Seconds, test.Ran, test.Red)));
+    }
+
     private const string List = "doctest-list.xml";
 
     /// <summary>The names doctest's listing gives its test cases, in their order; <c>twice</c> is in two suites and is one unit.</summary>

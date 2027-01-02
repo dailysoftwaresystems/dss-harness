@@ -494,7 +494,7 @@ internal static class MakeCompiles
         => Values.Matches(set.Groups["values"].Value).Select(value => Escaped.Replace(value.Groups["value"].Value, "${character}"));
 
     /// <summary>The names that <paramref name="rules"/>, as a makefile spells them, says something is made from.</summary>
-    private static List<string> Listed(string rules)
+    internal static List<string> Listed(string rules)
         => [.. Lines(LineJoins.Replace(rules, " ")).SelectMany(rule => NamesIn(Split(rule).From))];
 
     private static IEnumerable<string> NamesIn(string listed)

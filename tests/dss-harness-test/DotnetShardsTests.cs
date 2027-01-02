@@ -44,23 +44,113 @@ public sealed class DotnetShardsTests : IDisposable
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
+    /// <summary>What dotnet test on VSTest says first of a run that ended 1 that may have failed beyond its red tests.</summary>
+    private const string Vsted = "dotnet test on VSTest ends 1 wherever its run failed, and ";
+
+    /// <summary>The lines xUnit's adapter tells of two red tests, as errors of the run: as measured.</summary>
+    private const string RedLines = "Error:[xUnit.net 00:00:00.35]     A.Rows(i: 2) [FAIL]\nError:[xUnit.net 00:00:00.36]     A.Red [FAIL]";
+
     /// <summary>
-    /// dotnet test on VSTest leaves untold whether a failed run's failure is its red tests' alone, whatever it ended with: it
-    /// ends 1 wherever its run failed, its report's run information repeating its adapter's word of each.
+    /// dotnet test on VSTest says a failed run's failure is its red tests' alone only where it ended 1, every test it was dealt reported an outcome, each test project it started wrote a report, no report of them
+    /// names an error but the line xUnit's adapter tells of a red test, or a run that failed with none red, and MSBuild printed no error of a project: each word as xUnit, NUnit and MSTest were measured to leave it.
     /// </summary>
-    /// <param name="exitCode">What the run ended with; none where it ended otherwise.</param>
+    /// <param name="exitCode">What the run ended with.</param>
+    /// <param name="outcome">What its one report says its run came to.</param>
+    /// <param name="red">Its red tests, apart by <c>|</c>.</param>
+    /// <param name="infos">What its run information says, a line each, its outcome before its text.</param>
+    /// <param name="printed">What it printed.</param>
+    /// <param name="given">What its command is given beside.</param>
+    /// <param name="why">Why it may have failed beyond them; none where it did not.</param>
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(null)]
-    public async Task Vstest_LeavesItUntold_WhetherAFailureIsItsRedTestsAlone(int? exitCode)
+    [InlineData(1, "Failed", "A.Red|A.Rows(i: 2)", RedLines, "", "", null)]
+    [InlineData(1, "Failed", "Red", "", "  Failed Red\n  error: what a test wrote [of it]\n", "", null)]
+    [InlineData(1, "Failed", "Red", "Warning:Data collection : Could not find data collector 'x'", "", "", null)]
+    [InlineData(2, "Failed", "Red", "", "", "", "dotnet test on VSTest ended 2, and it ends 1 where a test failed")]
+    [InlineData(null, "Failed", "Red", "", "", "", "dotnet test on VSTest ended otherwise than with a code of its own, and it ends 1 where a test failed")]
+    [InlineData(1, "Failed", "A.Red|A.Rows(i: 2)", RedLines + "\nError:[xUnit.net 00:00:00.27]     [Test Class Cleanup Failure (A)] System.InvalidOperationException", "", "",
+        Vsted + "its report 'a.trx' names 1 error(s) beside its tests, the first '[xUnit.net 00:00:00.27]     [Test Class Cleanup Failure (A)] System.InvalidOperationException'")]
+    [InlineData(1, "Failed", "A.Red", RedLines, "", "", Vsted + "its report 'a.trx' names 1 error(s) beside its tests, the first '[xUnit.net 00:00:00.35]     A.Rows(i: 2) [FAIL]'")]
+    [InlineData(1, "Failed", "Red", "Error:TearDown failed for test fixture A\nError:TearDown : System.InvalidOperationException : the clean-up", "", "",
+        Vsted + "its report 'a.trx' names 2 error(s) beside its tests, the first 'TearDown failed for test fixture A'")]
+    [InlineData(1, "Failed", "Red", "Error:The active test run was aborted. Reason: Test host process crashed", "", "",
+        Vsted + "its report 'a.trx' names 1 error(s) beside its tests, the first 'The active test run was aborted. Reason: Test host process crashed'")]
+    [InlineData(1, "Failed", "", "Warning:No test matches the given testcase filter", "", "", Vsted + "its report 'a.trx' says its run failed, and holds no red test")]
+    [InlineData(1, "", "Red", "", "", "", Vsted + "its report 'a.trx' does not say how its run came out")]
+    [InlineData(1, "Failed", "Red", "", "/p/coverlet.msbuild.targets(73,5): error : The minimum line coverage is below the specified 100 [/t/C.csproj]\n", "",
+        Vsted + "MSBuild printed an error: '/p/coverlet.msbuild.targets(73,5): error : The minimum line coverage is below the specified 100 [/t/C.csproj]'")]
+    [InlineData(1, "Failed", "Red", "", "/t/p.csproj(1,32): error : of the project\n", "", Vsted + "MSBuild printed an error: '/t/p.csproj(1,32): error : of the project'")]
+    [InlineData(1, "Failed", "Red", "", "/t/Directory.Solution.targets(1,2): error GATE1: no [/t/x.slnx]\n", "", Vsted + "MSBuild printed an error: '/t/Directory.Solution.targets(1,2): error GATE1: no [/t/x.slnx]'")]
+    [InlineData(1, "Failed", "Red", "", "MSBUILD : error MSB1025: an internal failure\n", "", Vsted + "MSBuild printed an error: 'MSBUILD : error MSB1025: an internal failure'")]
+    [InlineData(1, "Failed", "Red", "", "a.txt(3,4): shop gate error GATE1: of a kind [/t/p.csproj]\n", "", Vsted + "MSBuild printed an error: 'a.txt(3,4): shop gate error GATE1: of a kind [/t/p.csproj]'")]
+    [InlineData(1, "Failed", "Red", "", "/t/p.csproj(12,50): error my-gate: of Error\n", "", Vsted + "MSBuild printed an error: '/t/p.csproj(12,50): error my-gate: of Error'")]
+    [InlineData(1, "Failed", "Red", "", "", "-tl:off", null)]
+    [InlineData(1, "Failed", "Red", "", "", "--tl:on", Vsted + "it is given '--tl:on', by which MSBuild may print no error, or not as it is read")]
+    [InlineData(1, "Failed", "Red", "", "", "-terminallogger", Vsted + "it is given '-terminallogger', by which MSBuild may print no error, or not as it is read")]
+    [InlineData(1, "Failed", "Red", "", "", "-clp:WarningsOnly", Vsted + "it is given '-clp:WarningsOnly', by which MSBuild may print no error, or not as it is read")]
+    public async Task Vstest_SaysAFailureIsItsRedTestsAlone_WhereItsReportsAndMSBuildNameNoOtherError(int? exitCode, string outcome, string red, string infos, string printed, string given, string? why)
     {
         ITestShardStrategy vstest = new VstestShards();
+        var report = Trx("a.trx", outcome, red, infos);
+        var tests = Shards.Tests(_temp.Path, "dotnet", _ => ["test", "x.sln", "--no-build", .. given.Length == 0 ? Array.Empty<string>() : [given]], Unasked, "--filter-class") with { Root = _temp.Path };
+        var ended = Shards.Ended(exitCode, printed, tests) with { Reported = true, Reports = () => [report], Started = Projects("a.dll") };
 
-        Assert.Null(vstest.Tells);
-        Assert.Equal(
-            "dotnet test on VSTest ends 1 wherever its run failed, and its report's run information repeats its adapter's messages, each failed test's among them, so neither tells a run that failed by its red tests alone from one that failed beside them too",
-            await vstest.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken));
+        Assert.NotNull(vstest.Tells);
+        Assert.Null(vstest.Untold);
+        Assert.Equal(why, await vstest.BeyondAsync(ended, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// A project it started that wrote no report, none it is known to have started, a test that reported no outcome, a report that is no TRX, and a switch in a response file MSBuild reads unasked each leave it untold;
+    /// a report of a project that ran no test, its run completed, does not.
+    /// </summary>
+    [Fact]
+    public async Task Vstest_LeavesItUntold_WhereAProjectsReportIsMissing()
+    {
+        ITestShardStrategy vstest = new VstestShards();
+        var (red, none, torn) = (Trx("a.trx", "Failed", "Red", string.Empty), Trx("b.trx", "Completed", string.Empty, "Warning:No test matches the given testcase filter"), _temp.WriteFile("c.trx", "<TestRun><Results>"));
+        var tests = Shards.Tests(_temp.Path, "dotnet", _ => ["test", "x.sln", "--no-build"], Unasked, "--filter-class") with { Root = _temp.Path };
+
+        Assert.Null(await BeyondAsync([red, none], Projects("a.dll", "b.dll"), true));
+        Assert.Equal(Vsted + "it started 2 test project(s) and wrote 1 report(s)", await BeyondAsync([red], Projects("a.dll", "b.dll"), true));
+        Assert.Equal(Vsted + "MSBuild said nothing of the test projects it was about to start, so whether each wrote a report is not read", await BeyondAsync([red], null, true));
+        Assert.StartsWith(Vsted + "its reports do not hold an outcome of each test it was dealt", await BeyondAsync([red], Projects("a.dll"), false), StringComparison.Ordinal);
+        Assert.StartsWith(Vsted + "what its report says of its run could not be read: ", await BeyondAsync([torn], Projects("a.dll"), true), StringComparison.Ordinal);
+
+        Assert.Equal(Vsted + "it is given 'MSBUILDTERMINALLOGGER=on', by which MSBuild may print no error, or not as it is read", await vstest.BeyondAsync(
+            Shards.Ended(1, string.Empty, tests) with { Reported = true, Reports = () => [red], Started = Projects("a.dll"), Variables = new Dictionary<string, string?> { ["MSBuildTerminalLogger"] = "on" } },
+            TestContext.Current.CancellationToken));
+
+        _temp.WriteFile("Directory.Build.rsp", "\"-clp:ErrorsOnly\"\n");
+        Assert.Equal(Vsted + "it is given '-clp:ErrorsOnly', by which MSBuild may print no error, or not as it is read", await BeyondAsync([red], Projects("a.dll"), true));
+
+        _temp.WriteFile("Directory.Build.rsp", "-noconlog\n");
+        Assert.Equal(Vsted + "it is given '-noconlog', by which MSBuild may print no error, or not as it is read", await BeyondAsync([red], Projects("a.dll"), true));
+
+        Task<string?> BeyondAsync(IReadOnlyList<string> reports, IReadOnlyDictionary<string, BuiltApplication?>? started, bool reported)
+            => vstest.BeyondAsync(Shards.Ended(1, string.Empty, tests) with { Reported = reported, Reports = () => reports, Started = started }, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Test projects on VSTest as MSBuild said them, which register nothing it knows.</summary>
+    private static Dictionary<string, BuiltApplication?> Projects(params string[] assemblies) => assemblies.ToDictionary(assembly => assembly, _ => (BuiltApplication?)null, StringComparer.Ordinal);
+
+    /// <summary>A TRX of one passed test and <paramref name="red"/>, whose run says <paramref name="outcome"/> and <paramref name="infos"/>; answers where it is.</summary>
+    private string Trx(string name, string outcome, string red, string infos)
+    {
+        System.Xml.Linq.XNamespace of = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+
+        return _temp.WriteFile(name, new System.Xml.Linq.XElement(
+            of + "TestRun",
+            new System.Xml.Linq.XElement(
+                of + "Results",
+                red.Split('|', StringSplitOptions.RemoveEmptyEntries).Select(test => (Test: test, Outcome: "Failed")).Append((Test: "Green", Outcome: "Passed"))
+                    .Select(test => new System.Xml.Linq.XElement(of + "UnitTestResult", new System.Xml.Linq.XAttribute("testName", test.Test), new System.Xml.Linq.XAttribute("outcome", test.Outcome)))),
+            new System.Xml.Linq.XElement(
+                of + "ResultSummary",
+                new System.Xml.Linq.XAttribute("outcome", outcome),
+                new System.Xml.Linq.XElement(
+                    of + "RunInfos",
+                    infos.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(info => info.Split(':', 2))
+                        .Select(info => new System.Xml.Linq.XElement(of + "RunInfo", new System.Xml.Linq.XAttribute("outcome", info[0]), new System.Xml.Linq.XElement(of + "Text", info[1])))))).ToString());
     }
 
     /// <summary>What dotnet test on Microsoft.Testing.Platform says first of a run that ended 2 that may have failed beyond its red tests.</summary>
@@ -553,7 +643,7 @@ public sealed class DotnetShardsTests : IDisposable
             ["Ns.A name of its own of Ns.Named", "Ns.Cases.Empty of Ns.Cases", "Ns.Cases.Renamed of Ns.Cases", .. Enumerable.Repeat("Ns.More.Built of Ns.More.Base", 3), "Ns.More.Built.Renamed of Ns.More.Base", .. Enumerable.Repeat("Ns.More.BuiltGiven of Ns.More.Base", 4)],
             names.Select(name => (Read: DotnetClasses.Declared(VstestShards.ClassOf(name)), Type: types[name])).Where(name => name.Read != name.Type).Select(name => $"{name.Read} of {name.Type}").Order(StringComparer.Ordinal));
 
-        var units = TestApplications.UnitsOf(TestApplications.ReadPlatform(platform, "Listing.dll").Listed!, TestApplications.ById);
+        var units = TestApplications.UnitsOf(TestApplications.ReadPlatform(platform, "Listing.dll").Listed!, TestApplications.ById, TestApplications.ById);
         Assert.Equal(["Ns.More.Built.A case", "Ns.More.Built.Cased(3)", "Ns.More.Built.Kept", "Ns.More.Built.One", "Ns.More.Built.Renamed.kept"], Assert.Single(units, unit => unit.Name == "Ns.More.Built").Tests.Select(test => test.Given).Order(StringComparer.Ordinal));
         Assert.Equal(["Ns.Cases.Empty.Of", "Ns.Cases.Of(1,\"a.b(c)\")", "Ns.Cases.Renamed.case"], Assert.Single(units, unit => unit.Name == "Ns.Cases").Tests.Select(test => test.Given).Order(StringComparer.Ordinal));
 
@@ -700,7 +790,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             ["Alpha.Plain.Four", "Alpha.Plain.One", "Alpha.Plain.Two"],
             listing.Units.Single(unit => unit.Name == "Alpha.Plain").Tests.Select(test => test.Name).Order(StringComparer.Ordinal));
-        Assert.Equal(["--filter-uid", "--report-xunit-trx"], listing.About);
+        Assert.Equal(["--filter-uid", "--filter-uid", "--report-xunit-trx"], listing.About);
         Assert.Equal(["--config-file=my.json", "--max-parallel-test-modules", "2", "--list-tests", "--", "--filter-not-class", "X"], answers.Asked[0].Arguments.TakeLast(7));
 
         string[] given = ["--filter-trait", "a=b", "c=d", "--config-file=my.json", "--filter-not-class", "X"];
@@ -748,7 +838,7 @@ public sealed class DotnetShardsTests : IDisposable
 
         Assert.Equal(["test", "--no-build", "--filter-trait", "a=b", "--list-tests", "--", "--filter-not-class", "X"], answers.Asked[0].Arguments);
         Assert.Equal(["--filter-trait", "a=b", "--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
-        Assert.Equal(["--filter-uid"], listing.About);
+        Assert.Equal(["--filter-uid", "--filter-uid"], listing.About);
         Assert.Equal(
             ["--report-xunit-trx", "--report-xunit-trx-filename", "r.trx", "--report-junit"],
             run.Command.Arguments.Where(argument => argument.StartsWith("--report", StringComparison.Ordinal) || argument == "r.trx"));
@@ -766,7 +856,7 @@ public sealed class DotnetShardsTests : IDisposable
         var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(["--filter-not-class", "X", "--list-tests", "json"], answers.Asked[1].Arguments.Skip(1));
-        Assert.Equal(["--filter-uid"], listing.About);
+        Assert.Equal(["--filter-uid", "--filter-uid"], listing.About);
     }
 
     /// <summary>
@@ -792,7 +882,7 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             ["--filter-not-class", "Y", "--filter-not-class", "X", "@plain.rsp", "--list-tests", "json"],
             answers.Asked[1].Arguments.Skip(1));
-        Assert.Equal(["--filter-uid"], listing.About);
+        Assert.Equal(["--filter-uid", "--filter-uid"], listing.About);
     }
 
     /// <summary>
@@ -1095,19 +1185,22 @@ public sealed class DotnetShardsTests : IDisposable
     /// <summary>
     /// The applications are given their tests by class, else by method, where each of them takes that, and else by id: never
     /// by an option the command gives, beside which it would have them run more, nor beside a filter that goes with neither.
-    /// By a name, nothing depends on a theory's data, so nothing is listed again.
+    /// By a name, nothing depends on a theory's data, so nothing is listed again. A class run in part is given by its tests'
+    /// methods where classes are the way, and by what all are given by otherwise; where no method can be given, none is a part.
     /// </summary>
     [Theory]
-    [InlineData("--filter-class --filter-method", "--filter-not-class X", "--filter-class", "Alpha.Rows")]
-    [InlineData("--filter-class --filter-method", "--filter-class Alpha.*", "--filter-method", "Alpha.Rows.Each")]
-    [InlineData("--filter-class --filter-method", "--filter-class=A --filter-method B", "--filter-uid", null)]
-    [InlineData("--filter-class --filter-method", "--filter-query /*", "--filter-uid", null)]
-    [InlineData("--filter-class --filter-method", "--filter Category=x", "--filter-uid", null)]
-    [InlineData("--filter-class --filter-method", "-- -Filter-Query /*", "--filter-uid", null)]
-    [InlineData("--filter-class --filter-method", "-- -FILTER-CLASS Alpha.*", "--filter-method", "Alpha.Rows.Each")]
-    [InlineData("--filter-method", "", "--filter-method", "Alpha.Rows.Each")]
-    [InlineData("", "", "--filter-uid", null)]
-    public async Task Applications_are_given_classes_or_methods_where_they_take_them(string offered, string args, string by, string? given)
+    [InlineData("--filter-class --filter-method", "--filter-not-class X", "--filter-class", "Alpha.Rows", "--filter-method")]
+    [InlineData("--filter-class", "", "--filter-class", "Alpha.Rows", null)]
+    [InlineData("--filter-class --filter-method", "--filter-method Alpha.*", "--filter-class", "Alpha.Rows", null)]
+    [InlineData("--filter-class --filter-method", "--filter-class Alpha.*", "--filter-method", "Alpha.Rows.Each", "--filter-method")]
+    [InlineData("--filter-class --filter-method", "--filter-class=A --filter-method B", "--filter-uid", null, "--filter-uid")]
+    [InlineData("--filter-class --filter-method", "--filter-query /*", "--filter-uid", null, "--filter-uid")]
+    [InlineData("--filter-class --filter-method", "--filter Category=x", "--filter-uid", null, "--filter-uid")]
+    [InlineData("--filter-class --filter-method", "-- -Filter-Query /*", "--filter-uid", null, "--filter-uid")]
+    [InlineData("--filter-class --filter-method", "-- -FILTER-CLASS Alpha.*", "--filter-method", "Alpha.Rows.Each", "--filter-method")]
+    [InlineData("--filter-method", "", "--filter-method", "Alpha.Rows.Each", "--filter-method")]
+    [InlineData("", "", "--filter-uid", null, "--filter-uid")]
+    public async Task Applications_are_given_classes_or_methods_where_they_take_them(string offered, string args, string by, string? given, string? alone)
     {
         var help = string.Concat(offered.Split(' ').Append("--report-xunit-trx").Select(option => $"    {option}\n        what it does\n"));
         var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"), help: help);
@@ -1116,7 +1209,22 @@ public sealed class DotnetShardsTests : IDisposable
             TestContext.Current.CancellationToken))!;
         var rows = listing.Units.Single(unit => unit.Name == "Alpha.Rows").Tests;
 
-        Assert.Equal([by, "--report-xunit-trx"], listing.About);
+        Assert.Equal([by, alone ?? by, "--report-xunit-trx"], listing.About);
+        Assert.Equal(alone is null ? [null] : alone == "--filter-method" ? ["Alpha.Rows.Each"] : rows.Select(test => (string?)test.Given), rows.Select(test => test.Alone).Distinct());
+
+        if (alone is not null)
+        {
+            // A part among whole units: all go by what gives one test, for two of its options would choose only what both do.
+            var tests = PlatformTests(answers, ["--no-build"]);
+            var part = listing.Units.Single(unit => unit.Name == "Alpha.Rows").Of(new HashSet<string>(["Alpha.Rows.Each"]));
+            var run = Assert.Single(new TestingPlatformShards().Give(tests, listing, [part, .. listing.Units.Where(unit => unit.Name != part.Name)], Shards.Next(tests)));
+
+            Assert.Equal(alone, File.ReadLines(run.Given).First());
+            Assert.Equal(alone == "--filter-method", File.ReadLines(run.Given).Contains("Alpha.Rows.Each"));
+            Assert.DoesNotContain("Alpha.Rows", File.ReadLines(run.Given));
+            Assert.Contains("--report-xunit-trx", run.Command.Arguments);
+        }
+
         Assert.Equal(given is null ? 4 : 1, rows.Select(test => test.Given).Distinct().Count());
         Assert.Contains(given ?? rows[0].Given, rows.Select(test => test.Given));
         Assert.Equal(given is null ? 4 : 2, answers.Asked.Count(command => command.Arguments.Contains("json")));
@@ -1678,7 +1786,7 @@ public sealed class DotnetShardsTests : IDisposable
                 ["--no-build"]),
             TestContext.Current.CancellationToken);
 
-        Assert.Equal([["--filter-uid", "--report-trx"], ["--filter-uid", "--report-trx"], ["--filter-uid"]], new[] { extension!.About, mixed!.About, own!.About });
+        Assert.Equal([["--filter-uid", "--filter-uid", "--report-trx"], ["--filter-uid", "--filter-uid", "--report-trx"], ["--filter-uid", "--filter-uid"]], new[] { extension!.About, mixed!.About, own!.About });
     }
 
     /// <summary>
@@ -1714,7 +1822,7 @@ public sealed class DotnetShardsTests : IDisposable
         string[] ids = [.. Enumerable.Range(0, 5000).Select(at => $"{at:x64}")];
         var run = Assert.Single(new TestingPlatformShards().Give(
             tests,
-            new TestListing([], "--filter-uid", "--report-xunit-trx"),
+            new TestListing([], "--filter-uid", "--filter-uid", "--report-xunit-trx"),
             [new TestUnit("A", [.. ids.Select(id => new ListedTest("A.B", id))])],
             Shards.Next(tests)));
         var after = run.Command.Arguments.SkipWhile(argument => argument != "--").ToList();

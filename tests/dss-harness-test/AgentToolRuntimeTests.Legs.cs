@@ -410,14 +410,17 @@ public sealed partial class AgentToolRuntimeTests
                 ["bench"] = [Kinded("token", InputKind.Name), Kinded("size", InputKind.Integer), Kinded("names", InputKind.List) with { ItemKind = InputKind.Choice, Values = ["a", "b c"] }],
             },
         };
-        var runtime = Open(
-            mask: new Masking("s3cr3t-value", "***"),
-            legs: legs,
-            graph: new AgentGraphSupport(Tool: null, AfterWriteAsync: (write, _) =>
+        using var behind = new GraphBehindWrites(
+            (write, _) =>
             {
                 followed.Add(write);
                 return Task.FromResult<string?>(null);
-            }));
+            },
+            new TimerClock());
+        var runtime = Open(
+            mask: new Masking("s3cr3t-value", "***"),
+            legs: legs,
+            graph: new AgentGraphSupport(Tool: null, Behind: behind));
 
         var split = await Call(runtime, AgentLegCalls.RunRunnerToolName, "call_1", ("runner", "bench"), ("inputs", new { names = new[] { "a", "b c" } }));
 
@@ -445,9 +448,10 @@ public sealed partial class AgentToolRuntimeTests
 
         _ = await Call(runtime, AgentLegCalls.RunRunnerToolName, "call_3", ("runner", "bench"));
 
-        Assert.Empty(followed);
+        Assert.False(behind.Owes);
 
         _ = await Call(runtime, AgentLegCalls.RunRunnerToolName, "call_4", ("runner", "writer"));
+        await behind.UpToDateAsync(Token);
 
         Assert.Equal(AgentLegCalls.RunRunnerToolName, Assert.Single(followed).Tool);
         Assert.Null(followed[0].Paths);
@@ -672,7 +676,7 @@ public sealed partial class AgentToolRuntimeTests
         var editing = runtime.ServeAsync(Request("e1", AgentTools.ReplaceInFile, ("path", "a.txt"), ("old_string", "before"), ("new_string", "after")), Token);
         var after = runtime.ServeAsync(Request("v2", AgentTools.ViewFile, ("path", "a.txt")), Token);
 
-        Assert.Equal(("1\tbefore", "a.txt:1: before"), (viewed.Text, searched.Text));
+        Assert.Equal(("1\tbefore", "a.txt\n 1: before"), (viewed.Text, searched.Text));
         Assert.Equal((false, false, false, false), (measuring.IsCompleted, second.IsCompleted, editing.IsCompleted, after.IsCompleted));
 
         goOn.SetResult();

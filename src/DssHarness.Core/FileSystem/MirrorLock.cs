@@ -77,8 +77,8 @@ internal sealed class MirrorLock : IDisposable
     /// <summary>
     /// Takes the lock of <paramref name="place"/>, its file made in <paramref name="locks"/> where neither is there - the
     /// directory alone, below the one it stands in, which must stand (<see cref="MadeHeld"/>): at once where it can be, else
-    /// said through <paramref name="tell"/> as the wait begins and every so often while it lasts, and
-    /// waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
+    /// said through <paramref name="tell"/> each time <see cref="Waits.SaidEvery"/> has passed while it lasts, never as it
+    /// begins - most last a moment, and a run's gits make many -, and waited for, on a thread of its own, for as long as its holders hold it - a holder that ends lets go by the system's own
     /// hand. The token ends the wait, never a hold taken: one taken after it is let go at once. A file swept between its open
     /// and its hold (<see cref="Sweep"/>) - its name gone, or another file there - is let go once held, and the one the name
     /// holds then taken, as many times as a sweep comes between: each needs a sweep between its open and its hold, and a sweep
@@ -90,13 +90,17 @@ internal sealed class MirrorLock : IDisposable
     /// <param name="place">The mirror's place, whole.</param>
     /// <param name="shared">Whether to hold it beside other shared holds, or alone.</param>
     /// <param name="tell">Told where a wait for another's hold stands; nothing is told where it is taken at once.</param>
-    /// <param name="waiting">Told before it waits, after the wait is said: the seam a test orders holders by; none where null.</param>
+    /// <param name="waiting">Told before it waits: the seam a test orders holders by; none where null.</param>
     /// <param name="cancellationToken">Ends the wait.</param>
     /// <exception cref="DirectoryNotFoundException">The directory <paramref name="locks"/> stands in is not there: nothing is made.</exception>
     /// <exception cref="IOException">The directory or the file could not be made or opened, or the lock not taken.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not open the file.</exception>
     /// <exception cref="OperationCanceledException">The wait was ended; nothing is held.</exception>
-    public static async Task<MirrorLock> TakeAsync(IHeldNative native, string locks, string place, bool shared, Action<WaitTold> tell, Action? waiting, CancellationToken cancellationToken)
+    public static Task<MirrorLock> TakeAsync(IHeldNative native, string locks, string place, bool shared, Action<WaitTold> tell, Action? waiting, CancellationToken cancellationToken)
+        => TakeTimedAsync(native, locks, place, shared, tell, waiting, TimeProvider.System, cancellationToken);
+
+    /// <summary>Takes the lock as <see cref="TakeAsync"/> does, its wait measured on <paramref name="clock"/>.</summary>
+    internal static async Task<MirrorLock> TakeTimedAsync(IHeldNative native, string locks, string place, bool shared, Action<WaitTold> tell, Action? waiting, TimeProvider clock, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(tell);
@@ -107,7 +111,7 @@ internal sealed class MirrorLock : IDisposable
 
         while (true)
         {
-            var file = await HeldAsync(native, locks, place, path, shared, tell, waiting, cancellationToken).ConfigureAwait(false);
+            var file = await HeldAsync(native, locks, place, path, shared, tell, waiting, clock, cancellationToken).ConfigureAwait(false);
 
             try
             {
@@ -130,7 +134,7 @@ internal sealed class MirrorLock : IDisposable
     /// Opens the file the name <paramref name="path"/> holds, made where none is there, and takes its lock: at once where it
     /// can be, else waited for as <see cref="TakeAsync"/> says.
     /// </summary>
-    private static async Task<SafeFileHandle> HeldAsync(IHeldNative native, string locks, string place, string path, bool shared, Action<WaitTold> tell, Action? waiting, CancellationToken cancellationToken)
+    private static async Task<SafeFileHandle> HeldAsync(IHeldNative native, string locks, string place, string path, bool shared, Action<WaitTold> tell, Action? waiting, TimeProvider clock, CancellationToken cancellationToken)
     {
         SafeFileHandle file;
 
@@ -150,8 +154,7 @@ internal sealed class MirrorLock : IDisposable
                 return file;
             }
 
-            var watch = new WaitWatch($"another git of the tool's to let go of the mirror at '{place}'", tell, Bound: null, TimeProvider.System);
-            tell(new WaitTold(watch.Subject, TimeSpan.Zero, null, null));
+            var watch = new WaitWatch($"another git of the tool's to let go of the mirror at '{place}'", tell, Bound: null, clock);
             waiting?.Invoke();
 
             var waited = taken = LockWait.Begin(native, file, shared, path);

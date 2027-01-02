@@ -93,6 +93,12 @@ public sealed partial class HelpTests
 
         foreach (var text in new[]
         {
+            "A project's packages. 'dssharness prebuild --dry-run' says of each project whether the packages it needs stand on this machine, and "
+                + "changes nothing: done; due, with why and the command that installs them; or cannot be done, with what is in the way. A project is "
+                + "each lock file of npm, pnpm and Yarn 2 and later that git lists beside a package.json, and each .NET project config.json declares. What makes one due is "
+                + "its lock file, what its package.json files say an install goes by - never a script - its manager's settings, the manager's version "
+                + "or Node's, and a part of an install that has gone. It exits 14 where a manager is not here and 13 where the project's own files "
+                + "are in the way, by the first such project.",
             "The package manager an install runs is started the same way, where the search found it - brew in /opt/homebrew/bin, "
                 + "which no login-free PATH on macOS names - save one run through sudo, which sudo looks up on a PATH of its own.",
             "A copy is started by its bare name only where the PATH of a command run there names that same copy, never in place of the one "

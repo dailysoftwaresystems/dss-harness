@@ -2498,6 +2498,158 @@ public sealed class CSharpProjectsTests
     }
 
     /// <summary>
+    /// An answer of the machine is kept only of a call whose movers are known: one call of those, given texts and properties, and at most the
+    /// name read of its answer. Any other is asked each time.
+    /// </summary>
+    [Theory]
+    [InlineData("$([MSBuild]::IsOSPlatform('windows'))", "Sdk")]
+    [InlineData("$([MSBuild]::IsOsPlatform(`Windows`))", "Sdk")]
+    [InlineData("$([MSBuild]::GetToolsDirectory32())", "Sdk")]
+    [InlineData("$([System.OperatingSystem]::IsLinux())", "Sdk")]
+    [InlineData("$([System.Globalization.CultureInfo]::CurrentUICulture.Name)", "Culture")]
+    [InlineData("$([Microsoft.Build.Utilities.ToolLocationHelper]::GetPlatformSDKLocation($(Id), $(Ver)))", "PlatformSdks")]
+    [InlineData("$([Microsoft.Build.Utilities.ToolLocationHelper]::GetPathToDotNetFramework('4.8'))", null)]
+    [InlineData("$([MSBuild]::GetVsInstallRoot())", null)]
+    [InlineData("$([System.Environment]::ProcessorCount)", null)]
+    [InlineData("$([System.Environment]::GetFolderPath(SpecialFolder.UserProfile))", null)]
+    [InlineData("$([System.Environment]::GetEnvironmentVariable('X', 'User'))", null)]
+    [InlineData("$([MSBuild]::IsOSPlatform($([System.Environment]::MachineName)))", null)]
+    [InlineData("$([MSBuild]::IsOSPlatform('a').ToString())", null)]
+    [InlineData("$([MSBuild]::IsOSPlatform('a')", null)]
+    [InlineData("a$([MSBuild]::IsOSPlatform('a'))", null)]
+    public void AnAnswerOfTheMachine_IsKeptOnlyWhereWhatMovesItIsKnown(string value, string? moves)
+        => Assert.Equal(moves, CSharpFunctions.MovedBy(value)?.ToString());
+
+    /// <summary>
+    /// What an answer of the machine stands on is the same while nothing of it moved, and another once any one thing did: the SDK
+    /// chosen, the SDK's folder, the dotnet beside it, an environment variable; for the platform SDKs what stands in their folders and what
+    /// the registry names; for the culture what the system keeps of it - and none, so the answer is asked, where any of it cannot be told.
+    /// </summary>
+    /// <param name="moved">What moves.</param>
+    /// <param name="of">The answers it moves: every one, or those of one kind.</param>
+    [Theory]
+    [InlineData("nothing", "")]
+    [InlineData("the SDK chosen", "Sdk Culture PlatformSdks")]
+    [InlineData("the SDK's files", "Sdk Culture PlatformSdks")]
+    [InlineData("the dotnet that starts it", "Sdk Culture PlatformSdks")]
+    [InlineData("an SDK beside it", "Sdk Culture PlatformSdks")]
+    [InlineData("a runtime beside it", "Sdk Culture PlatformSdks")]
+    [InlineData("a variable", "Sdk Culture PlatformSdks")]
+    [InlineData("a platform SDK installed", "PlatformSdks")]
+    [InlineData("a platform installed in the one the registry names", "PlatformSdks")]
+    [InlineData("what the registry names", "PlatformSdks")]
+    [InlineData("the user's culture", "Culture")]
+    [InlineData("the user's language", "Culture")]
+    [InlineData("the registry unread", "Culture PlatformSdks")]
+    [InlineData("a link among the platform SDKs", "PlatformSdks")]
+    [InlineData("a variable naming where platform SDKs are", "Sdk Culture PlatformSdks")]
+    [InlineData("the SDK untold", "Sdk Culture PlatformSdks")]
+    public async Task WhatAnAnswerOfTheMachineStandsOn_IsAnotherOnceAnyOfItMoves(string moved, string of)
+    {
+        using var temp = new TempDirectory();
+        using var runner = new MsbuildDouble();
+        const string Sdks = @"SOFTWARE\Microsoft\Microsoft SDKs";
+        var token = TestContext.Current.CancellationToken;
+        var kits = Directory.CreateDirectory(temp.Combine("kits", "Platforms", "UAP", "10.0.1")).Parent!.Parent!.Parent!.FullName;
+        var roots = Directory.CreateDirectory(temp.Combine("sdks", "Windows", "v10.0")).Parent!.Parent!.FullName;
+        var sdk = Directory.CreateDirectory(temp.Combine("dotnet", "sdk", "10.0.1")).FullName;
+        var other = Directory.CreateDirectory(temp.Combine("elsewhere", "sdk", "10.0.2")).FullName;
+        var dotnet = temp.Combine("dotnet", "dotnet.exe");
+        Directory.CreateDirectory(temp.Combine("dotnet", "shared", "Microsoft.NETCore.App", "10.0.1"));
+        File.WriteAllText(dotnet, "one");
+        File.WriteAllText(Path.Combine(sdk, "MSBuild.dll"), "one");
+        runner.LocatedAs = command => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, dotnet);
+        runner.Variables["ROW"] = "one";
+        string? chosen = sdk;
+        var registry = new Dictionary<string, IReadOnlyList<(string Place, string Name, string Text)>?>(StringComparer.Ordinal)
+        {
+            [Sdks] = [("a", "InstallationFolder", kits)],
+            [@"Control Panel\International"] = [("a", "LocaleName", "en-US")],
+            [@"Control Panel\Desktop"] = [("a", "PreferredUILanguages", "en-US"), ("a", "Wallpaper", "one")],
+        };
+        var projects = new CSharpProjects(runner, Files, TestHost.System, [])
+        {
+            PlatformSdkRoots = [roots],
+            RegistryBelow = key => registry.TryGetValue(key, out var held) ? held : [],
+        };
+        projects.AskThrough("program", (_, _) => Task.FromResult<(string? Folder, string? Why)>((chosen, null)));
+        var before = await StandsAsync();
+        Assert.All(before.Values, Assert.NotNull);
+
+        switch (moved)
+        {
+            case "nothing":
+                registry[@"Control Panel\Desktop"] = [("a", "PreferredUILanguages", "en-US"), ("a", "Wallpaper", "two")];
+                break;
+            case "the SDK chosen":
+                chosen = other;
+                break;
+            case "the SDK's files":
+                File.WriteAllText(Path.Combine(sdk, "MSBuild.dll"), "another");
+                break;
+            case "the dotnet that starts it":
+                File.WriteAllText(dotnet, "another");
+                break;
+            case "an SDK beside it":
+                Directory.CreateDirectory(temp.Combine("dotnet", "sdk-manifests"));
+                break;
+            case "a runtime beside it":
+                Directory.CreateDirectory(temp.Combine("dotnet", "shared", "Microsoft.NETCore.App", "10.0.2"));
+                break;
+            case "a variable":
+                runner.Variables["ROW"] = "two";
+                break;
+            case "a platform SDK installed":
+                File.WriteAllText(Path.Combine(roots, "Windows", "v10.0", "SDKManifest.xml"), "<FileList />");
+                break;
+            case "a platform installed in the one the registry names":
+                File.WriteAllText(Path.Combine(kits, "Platforms", "UAP", "10.0.1", "Platform.xml"), "<ApplicationPlatform />");
+                break;
+            case "what the registry names":
+                registry[Sdks] = [("a", "InstallationFolder", temp.Combine("gone"))];
+                break;
+            case "the user's culture":
+                registry[@"Control Panel\International"] = [("a", "LocaleName", "de-DE")];
+                break;
+            case "the user's language":
+                registry[@"Control Panel\Desktop"] = [("a", "PreferredUILanguages", "de-DE"), ("a", "Wallpaper", "one")];
+                break;
+            case "the registry unread":
+                registry[Sdks] = null;
+                registry[@"Control Panel\International"] = null;
+                break;
+            case "a link among the platform SDKs":
+                TestLinks.DirectoryLink(Path.Combine(roots, "Linked"), other);
+                break;
+            case "a variable naming where platform SDKs are":
+                runner.Variables["MSBUILDSDKREFERENCEDIRECTORY"] = other;
+                break;
+            case "the SDK untold":
+                chosen = null;
+                break;
+        }
+
+        var after = await StandsAsync();
+
+        Assert.Equal(of.Split(' ', StringSplitOptions.RemoveEmptyEntries), before.Keys.Where(kind => before[kind] != after[kind]).Select(kind => kind.ToString()));
+        Assert.Equal(
+            moved switch { "the registry unread" => 2, "a link among the platform SDKs" or "a variable naming where platform SDKs are" => 1, "the SDK untold" => 3, _ => 0 },
+            after.Values.Count(stands => stands is null));
+
+        async Task<SortedDictionary<CSharpMovedBy, string?>> StandsAsync()
+        {
+            var stands = new SortedDictionary<CSharpMovedBy, string?>();
+
+            foreach (var kind in Enum.GetValues<CSharpMovedBy>())
+            {
+                stands[kind] = await projects.StandsOnAsync(temp.Path, kind, token);
+            }
+
+            return stands;
+        }
+    }
+
+    /// <summary>
     /// What the machine answers of each call asked is the build tool's evaluation of one plain project, started from a folder
     /// of the toolset: each property a call reads one of the project's own, holding the value it was made of written so the
     /// build tool reads it back as it is, read in its stead - a member called on it or not, its case ignored - and each call

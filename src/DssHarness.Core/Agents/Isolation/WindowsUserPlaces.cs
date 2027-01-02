@@ -80,7 +80,7 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
     }
 
     /// <summary>
-    /// The credential slots of that user's checkouts: near the profile and each drive's root, and wherever a record of this tool's in the profile names one, each by every path
+    /// The Claude Code directories that user's checkouts sign in from, as this tool's record in the profile names them, and the credential slots of those checkouts: near the profile and each drive's root, and wherever a record of this tool's in the profile names one, each by every path
     /// a mount here reaches it at.
     /// </summary>
     private async Task<IEnumerable<HiddenPlace>> SlotsAsync(WindowsMountTable table, IReadOnlyList<string> homes, CancellationToken cancellationToken)
@@ -99,8 +99,9 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
                 cancellationToken).ConfigureAwait(false);
 
         return found
-            .SelectMany(slot => table.PlaceOf(slot.Path) is { } place ? table.PathsOf(place).Append(slot.Path) : [slot.Path])
-            .Select(path => new HiddenPlace(path, Directory: true));
+            .SelectMany(
+                place => table.PlaceOf(place.Path) is { } there ? table.PathsOf(there).Append(place.Path) : [place.Path],
+                (place, path) => place with { Path = path });
     }
 
     /// <summary>The one list's places in the profile <paramref name="home"/>, as Windows declares them with no variable set, its Claude Code directory and this tool's folder for sign-ins.</summary>

@@ -36,8 +36,8 @@ public sealed partial class CliEndToEndTests
             "init", "verify-git", "create-worktree", "delete-worktree", "list-worktree",
             "create-orchestrator", "delete-orchestrator", "list-orchestrator",
             "create-agent", "seed-agent", "refresh-agent", "rebase-agent", "fold-agent", "delete-agent",
-            "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs", "read-ci-failures", "follow-submodules",
-            "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help", "prove-affected-tests",
+            "check", "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs", "read-ci-failures", "follow-submodules",
+            "legs", "install-missing-tools", "prebuild", "update-tool", "sync", "build", "test", "run", "host-exec", "help", "prove-affected-tests",
         ];
 
         foreach (var command in commands)
@@ -70,6 +70,35 @@ public sealed partial class CliEndToEndTests
 
         Assert.Contains("DssHarness.Core", names);
         Assert.Empty(names.Intersect(["DssHarness.CSharp", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp", "YamlDotNet", "AngleSharp", "Microsoft.Mxc.Sdk"]));
+    }
+
+    /// <summary>
+    /// A command that reads the repository's configuration loads neither the C# language nor its compiler: a check of what the
+    /// configuration names - a parser of results, a runner whose tests are split - asks the core alone. Red where every contract is
+    /// looked for in the C# part too.
+    /// </summary>
+    [Fact]
+    public async Task ACommandThatReadsTheConfiguration_LoadsNoCompiler()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            Projects = { new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.csproj" } },
+            Legs = { ["native"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Project = "main", Config = "Release" } },
+        });
+        var loaded = temp.Combine("loaded.txt");
+
+        var legs = await CliRunner.RunAsync(
+            ["legs", "--json", "-C", temp.Path],
+            token,
+            environment: new Dictionary<string, string?> { ["DOTNET_STARTUP_HOOKS"] = typeof(StartupHook).Assembly.Location, [StartupHook.Variable] = loaded });
+        var names = await File.ReadAllLinesAsync(loaded, token);
+
+        Assert.True(legs.StandardOutput.Contains("native", StringComparison.Ordinal), legs.StandardError + legs.StandardOutput);
+        Assert.Contains("DssHarness.Core", names);
+        Assert.Empty(names.Intersect(["DssHarness.CSharp", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp"]));
     }
 
     /// <summary>
@@ -1372,6 +1401,101 @@ public sealed partial class CliEndToEndTests
         Assert.True(admission.GetProperty("admitted").GetBoolean());
         Assert.Equal(record, admission.GetProperty("record").GetString());
         Assert.Equal("[]", File.ReadAllText(record).Trim());
+    }
+
+    /// <summary>
+    /// A CLI a test starts reads the record of what launches write in git directories, which no variable moves, in its own folder - never the machine user's, where a
+    /// run of theirs would redden the row, and the row's a run of theirs: a record nothing can read there is the one it names.
+    /// </summary>
+    [Fact]
+    public async Task ACliATestStarts_ReadsTheRecordOfGitDirectories_InItsOwnFolder()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        await PrepareRunnerAsync(temp);
+        var cli = CliRunner.LaidOnTrial($"{Environment.ProcessId:x}-record");
+        var account = OwnBuildPlace.TrialAccountOf(cli)!;
+        var record = Path.Combine(Directory.CreateDirectory(account).FullName, GitWorkRecords.FileName);
+        await File.WriteAllTextAsync(record, "{ \"ofANewerBuild\": true }", token);
+
+        var refused = await LegsAsync();
+        File.Delete(record);
+        var listed = await LegsAsync();
+
+        Assert.NotEqual(HarnessExit.Success, refused.ExitCode);
+        Assert.Contains(record, refused.StandardError, StringComparison.Ordinal);
+        CliRunner.ExitedWith(HarnessExit.Success, listed);
+
+        Task<ProcessResult> LegsAsync()
+            => new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()).RunAsync(
+                CliRunner.Request([]) with { Arguments = ["exec", cli, "legs", "-C", temp.Path] },
+                token);
+    }
+
+    /// <summary>
+    /// A build handed to a host beside the release runs a heavy leg there though the release's records hold what it cannot read, and leaves each of them byte for
+    /// byte as it was: its own are in its own folder, though the variable names the release's place. The settings file a person wrote is read by both.
+    /// </summary>
+    [Fact]
+    public async Task ABuildHandedToAHost_LeavesTheReleasesRecordsAsTheyAre_AndReadsTheMachinesSettings()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (environment, holds) = OwnUserState(temp);
+        var state = Path.GetDirectoryName(holds)!;
+        using var home = new TempDirectory();
+        // Below a build on trial, whose account's folder is its own: the build handed over shares the account's locks.
+        var trial = home.Combine(OwnBuildPlace.Directories[0], OwnBuildPlace.TrialDirectory, "t");
+        await PrepareRunnerAsync(temp, heavy: true);
+
+        var machine = new HostPlatform().MachineId.Id;
+        var slots = Path.Combine(state, MachineDispatchQueue.FileNameFor(machine));
+        Directory.CreateDirectory(state);
+
+        foreach (var record in new[] { ".json", ".queue.json", ".room.json", ".starts.json", ".process.json" }.Select(end => Path.ChangeExtension(slots, end)))
+        {
+            await File.WriteAllTextAsync(record, "[{ \"ofANewerBuild\": true }]", token);
+        }
+
+        var before = Held();
+        var build = Path.Combine(trial, ".dotnet", "dssharness-own", "1.2.0-aaaaaaaaaaaa-bbbbbbbbbbbb");
+        var from = Path.GetDirectoryName(CliRunner.BuiltAssemblyPath)!;
+
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var to = Path.Combine(build, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(file, to);
+        }
+
+        var ran = await RunAsync();
+
+        CliRunner.ExitedWith(HarnessExit.Success, ran);
+
+        using var document = JsonDocument.Parse(ran.StandardOutput);
+        var admission = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("admission");
+
+        Assert.Equal(Path.Combine(build, OwnBuildPlace.RecordsDirectory, Path.GetFileName(slots)), admission.GetProperty("record").GetString());
+        var after = Held();
+        Assert.All(before, record => Assert.Equal(record.Value, after[record.Key]));
+
+        var settings = Path.Combine(state, MachineSettingsFile.FileNameFor(machine));
+        await File.WriteAllTextAsync(settings, "{ \"noSuchKey\": 1 }", token);
+
+        var refused = await RunAsync();
+
+        Assert.NotEqual(HarnessExit.Success, refused.ExitCode);
+        Assert.Contains(Path.GetFileName(settings), refused.StandardError, StringComparison.Ordinal);
+
+        Dictionary<string, string> Held() => Directory.EnumerateFiles(state, "*", SearchOption.AllDirectories).ToDictionary(file => file, file => Convert.ToHexString(File.ReadAllBytes(file)));
+
+        Task<ProcessResult> RunAsync()
+            => new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()).RunAsync(
+                CliRunner.Request([], environment: environment) with
+                {
+                    Arguments = ["exec", Path.Combine(build, Path.GetFileName(CliRunner.CliAssemblyPath)), "run", "probe", "--legs", "native", "--json", "-C", temp.Path],
+                },
+                token);
     }
 
     [Fact]

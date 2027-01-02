@@ -1007,6 +1007,9 @@ public sealed record ClassClosureJudged(
     /// </summary>
     public IReadOnlyList<string> Untold { get; init; } = [];
 
+    /// <summary>Each test the change took out, had skipped or took an assertion of, with its builder's reason (<see cref="TestsKept.Shown"/>).</summary>
+    public IReadOnlyList<string> TestsChanged { get; init; } = [];
+
     /// <summary>Whether the record closed every class: no problem, and no audit it lacks.</summary>
     public bool Passed => Problems.Count == 0 && Audits.Count == 0;
 }

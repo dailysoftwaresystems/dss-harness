@@ -114,6 +114,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
     /// <inheritdoc/>
     public string Runner => "PHPUnit";
 
+    /// <inheritdoc/>
+    public string? TakesWhole => "PHPUnit is given classes here, never one test of them";
+
     /// <summary>The releases of PHPUnit whose own code was read for what a run of it ends with.</summary>
     private static readonly RunnerReleases Releases = RunnerReleases.Lines("PHPUnit", new Version(11, 5), new Version(12, 5), new Version(13, 4));
 

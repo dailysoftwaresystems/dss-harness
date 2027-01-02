@@ -1280,7 +1280,7 @@ public sealed class FlowIdeasTests
         Assert.All(kinds, kind => Assert.False(FlowQuestions.TakesAPlan(kind, FlowQuestions.YesNo), kind));
         Assert.Equal(
             [],
-            WorkflowValidator.AnswersOf.Keys.Except(kinds).Concat([FlowQuestions.BuildOutputs, FlowQuestions.CompilerId, FlowQuestions.Submodule, FlowQuestions.SubmoduleKept]).Where(kind => FlowQuestions.TakesAPlan(kind, FlowQuestions.How)));
+            WorkflowValidator.AnswersOf.Keys.Except(kinds).Concat([FlowQuestions.BuildOutputs, FlowQuestions.CompilerId, FlowQuestions.Submodule, FlowQuestions.SubmoduleKept, FlowQuestions.PathTooLong, FlowQuestions.LaunchElsewhere]).Where(kind => FlowQuestions.TakesAPlan(kind, FlowQuestions.How)));
 
         string Offered(string kind, params string[] answers)
             => string.Join(' ', FlowQuestions.WithAPlan(kind, [.. answers.Select(answer => new FlowQuestionOption(answer, "it does"))]).Select(option => option.Answer));

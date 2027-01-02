@@ -140,13 +140,16 @@ public sealed class WebPageTextTests
     }
 
     /// <summary>A page's headings are read in the one walk of it, each node once, however deep its markup nests them.</summary>
-    [Fact(Timeout = 30_000)]
+    [Fact]
     public async Task APagesHeadings_AreReadOnce_HoweverDeepTheyNest()
     {
         const int Deep = 60_000;
-        var html = string.Concat(Enumerable.Repeat("<table><tr><td><h2>x</h2>", Deep));
+        static string Nested(int depth) => string.Concat(Enumerable.Repeat("<table><tr><td><h2>x</h2>", depth));
 
-        var parts = await WebPageText.PartsAsync(html, TestContext.Current.CancellationToken);
+        // Each mark of the page walked is a step, however deep it nests: linear in the page, never by a clock.
+        LinearWork.Holds(depth => () => WebPageText.PartsAsync(Nested(depth), TestContext.Current.CancellationToken).GetAwaiter().GetResult(), 200, "a page's nested headings");
+
+        var parts = await WebPageText.PartsAsync(Nested(Deep), TestContext.Current.CancellationToken);
 
         Assert.Equal(Deep, parts.Headings.Count);
     }

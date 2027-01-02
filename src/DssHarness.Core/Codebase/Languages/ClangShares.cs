@@ -432,7 +432,8 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         // The line of a header is none of this file's.
         var first = uses.Where(use => use.Use.File == file).Select(use => use.Use.Line).DefaultIfEmpty(1).Min();
         var nodes = new Dictionary<int, IReadOnlyList<(string Node, string Kind)>>();
-        var instances = new ClangInstances(unit.Read.Instances, uses.Select(use => use.Use.Instance), instance => instance.Runs.SelectMany(run => nodes.TryGetValue(run, out var known) ? known : nodes[run] = Run(run)));
+        var instances = new ClangInstances(unit.Read.Instances, uses.Select(use => use.Use.Instance), instance => instance.Runs.SelectMany(run => nodes.TryGetValue(run, out var known) ? known : nodes[run] = Run(run))
+            .Concat(instance.Measures.SelectMany(type => Nodes(unit, type, first, marks)).Where(node => !CodeGraphOutside.Is(node)).Select(node => (node, CodeEdgeKinds.Measures))));
 
         foreach (var (standing, from, use) in uses)
         {
@@ -495,9 +496,12 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         // What a test framework's macro writes for itself - its class, what registers it - is the macro's own, and no link of the test's.
         if (IsMacros(from))
         {
+            // What no node stands for here may have its body in another file, as a function a class declares as its friend alone: it is asked for by its symbol, as from any other code.
+            var isElsewhere = targets.Count == 0 && IsOpen(unit, named);
             targets = [.. targets.Where(id => id != own && !CodeGraphOutside.Is(id))];
 
-            if (link.Kind == ClangLinkKind.Override || targets.Count == 0)
+            // How a value of that class lies, the fixture it is built on in it, no code of the test goes by.
+            if (link.Kind == ClangLinkKind.Override || (targets.Count == 0 && !isElsewhere) || (link.Kind == ClangLinkKind.Layout && link.Within >= 0 && unit.Read.Symbols[link.Within].Kind == ClangSymbolKind.Type))
             {
                 return;
             }
@@ -520,6 +524,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             ClangLinkKind.Override => CodeEdgeKinds.Overrides,
             ClangLinkKind.Call or ClangLinkKind.DispatchedCall => made ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls,
             ClangLinkKind.Macro => CodeEdgeKinds.Uses,
+            ClangLinkKind.Layout => CodeEdgeKinds.Measures,
             _ => symbol.Kind == ClangSymbolKind.Type ? CodeEdgeKinds.References : CodeEdgeKinds.Uses,
         };
 
@@ -531,7 +536,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         {
             bound.Constructor ??= new(StringComparer.Ordinal);
 
-            if (unit.Of[link.Symbol].Count > 0)
+            if (unit.Of[link.Symbol].Count > 0 || OfModule(unit, link.Symbol) is { Kind: not CodeNodeKinds.Type })
             {
                 Take(link.Symbol, Nodes(unit, link.Symbol, link.Line, marks), constructor: true);
             }
@@ -545,7 +550,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         {
             var said = unit.Read.Symbols[of];
 
-            if (said.Shared != ClangSharing.None && unit.Of[of] is { Count: > 0 } declared && !declared.Any(declaration => declaration.Defines))
+            if (IsOpen(unit, of))
             {
                 bound.Open[(said.Id, constructor)] = nodes;
             }
@@ -555,6 +560,10 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             }
         }
     }
+
+    /// <summary>Whether the body of the symbol <paramref name="at"/>, which <paramref name="unit"/> declares or a module it takes in does, is one another unit may hold, and this one does not. Of what a module declares, the module's own unit says whether that is its body.</summary>
+    private bool IsOpen(Unit unit, int at)
+        => unit.Read.Symbols[at].Shared != ClangSharing.None && !unit.Of[at].Any(declaration => declaration.Defines) && (unit.Of[at].Count > 0 || OfModule(unit, at) is not null);
 
     /// <summary>
     /// The nodes the symbol <paramref name="at"/> of <paramref name="unit"/> is declared at: its body's where the unit holds it, else each
@@ -576,6 +585,11 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             if (unit.Read.Trees[symbol.File] is not { Length: > 0 } path)
             {
                 return [CodeGraphOutside.Of(Path.GetFileName(unit.Read.Files[symbol.File]), Offsets.Replace(symbol.Id, "@@"))];
+            }
+
+            if (OfModule(unit, at) is { } given)
+            {
+                return [given.Id.Whole()];
             }
 
             Unplaced(path, symbol.Line);
@@ -629,8 +643,14 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
 
         var start = holding.Max(node => node.Start);
         var alike = holding.Where(node => node.Start == start).ToList();
-        return alike.Count == 1 ? alike[0] : unit.Nth(declared) is var nth && nth <= alike.Count ? alike[nth - 1] : null;
+        return alike.Count == 1 ? alike[0] : unit.Nth(declared) is var nth and > 0 && nth <= alike.Count ? alike[nth - 1] : null;
     }
+
+    /// <summary>
+    /// The node of what <paramref name="unit"/> names and declares nowhere, where the graph's file clang says it is of holds one: what a module gives, whose file clang takes in as it is made, none of its declarations walked. Null of any the unit declares.
+    /// </summary>
+    private ExtractNode? OfModule(Unit unit, int at)
+        => unit.Of[at].Count == 0 && unit.Read.Symbols[at] is { File: >= 0 } symbol && unit.Read.Trees[symbol.File].Length > 0 ? NodeOf(unit, new ClangDeclaration(at, symbol.File, symbol.Line, Column: 0, symbol.Line, Defines: false)) : null;
 
     /// <summary>
     /// The node at <paramref name="line"/> that was read as the use of a macro named <paramref name="name"/>, where clang says a declaration of that name stands: a function, then, and no macro -
@@ -859,8 +879,8 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         /// <summary>The macros it defines, by name.</summary>
         internal ILookup<string, int> Macros => _macros.Value;
 
-        /// <summary>Which of its name on its line <paramref name="declaration"/> is, from 1.</summary>
-        internal int Nth(ClangDeclaration declaration) => _nth.Value[(declaration.File, declaration.Line, declaration.Column, Read.Symbols[declaration.Symbol].Name)];
+        /// <summary>Which of its name on its line <paramref name="declaration"/> is, from 1; 0 of one the unit does not declare.</summary>
+        internal int Nth(ClangDeclaration declaration) => _nth.Value.GetValueOrDefault((declaration.File, declaration.Line, declaration.Column, Read.Symbols[declaration.Symbol].Name));
     }
 
     /// <summary>

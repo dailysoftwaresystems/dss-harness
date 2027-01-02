@@ -49,6 +49,21 @@ public enum OutcomeCause
     /// code puts it right, so a run asks its person and starts no recovery.
     /// </summary>
     Configuration,
+
+    /// <summary>
+    /// A path in the worktree asked for would be too long for this machine, and nothing else refused it (13): set by create-worktree, and by what makes an agent's. Nothing of the request or
+    /// the code is wrong, and no trying again mends it: a run asks its person, who puts right what the line names.
+    /// </summary>
+    PathTooLong,
+
+    /// <summary>What stopped it goes by itself, as the mark it was met with says (<see cref="EndMend"/>): a git not run for the launch of another process, a file another program holds, a question the machine did not answer. The same request goes through then.</summary>
+    Passes,
+
+    /// <summary>A person alone puts it right, as the mark it was met with says (<see cref="EndMend"/>), whatever its code: a git this tool runs for nobody there, a build stopped for the room it left. No change of the code alters it.</summary>
+    APersons,
+
+    /// <summary>A file the work item itself changed was refused, whatever the code of the refusal (<see cref="EndMend.File"/>): the code puts it right.</summary>
+    OfTheWork,
 }
 
 /// <summary>What a typed cause is to whoever met it.</summary>
@@ -56,9 +71,9 @@ public static class OutcomeCauses
 {
     /// <summary>
     /// Whether <paramref name="cause"/> ends by itself, the request sound as it is: a lock another run holds, files
-    /// another program holds open, or a fold its run writes the rest of. The one rule of when a stop is a wait, for a deletion's checks, the dry run and the answer
+    /// another program holds open, a fold its run writes the rest of, or what its mark says passes. The one rule of when a stop is a wait, for a deletion's checks, the dry run and the answer
     /// of an agent's verb, and the retries of a run's step alike.
     /// </summary>
     /// <param name="cause">Why the outcome ended as it did.</param>
-    public static bool IsWaited(this OutcomeCause cause) => cause is OutcomeCause.LockHeld or OutcomeCause.FilesHeld or OutcomeCause.FoldUnfinished;
+    public static bool IsWaited(this OutcomeCause cause) => cause is OutcomeCause.LockHeld or OutcomeCause.FilesHeld or OutcomeCause.FoldUnfinished or OutcomeCause.Passes;
 }

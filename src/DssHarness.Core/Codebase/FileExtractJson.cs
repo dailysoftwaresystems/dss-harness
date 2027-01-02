@@ -97,6 +97,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public IReadOnlyList<StoredReference> References { get; init; } = [];
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<StoredWay>? Ways { get; init; }
+
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Bound { get; init; }
 
@@ -267,7 +270,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     TestByType = node.TestByType,
                     TestByMacro = node.TestByMacro,
                     Only = node.Only,
+                    Skips = node.Skips,
                     AtLoad = node.AtLoad,
+                    OnWay = node.OnWay,
                     TestBase = node.TestBase,
                     Listed = node.Listed is { } listed
                         ? new StoredTest(listed.Frameworks)
@@ -337,6 +342,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Probe = reference.Probe,
                     Around = reference.Around,
                     Gives = reference.Gives,
+                    Way = reference.Way,
                     Generator = reference.Generator,
                     Qualifier = reference.Qualifier is not { } qualifier ? null
                         : qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } ? new StoredQualifier(qualifier.Kind) { Node = Place(own, $"a reference to '{reference.Name}' names the node") }
@@ -347,6 +353,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     MakesNone = reference.MakesNone,
                     Implied = reference.Implied,
                 })],
+                Ways = extract.Ways is { } ways ? [.. ways.Select(way => new StoredWay { To = way.To, Variables = way.Variables is { } variables ? [.. variables.Select(variable => Place(variable, "a way comes to"))] : null })] : null,
                 Bound = extract.Bound,
                 Edges = extract.Edges,
                 Programs = extract.Programs,
@@ -494,7 +501,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         TestByType = stored.TestByType,
                         TestByMacro = stored.TestByMacro,
                         Only = stored.Only,
+                        Skips = stored.Skips,
                         AtLoad = stored.AtLoad,
+                        OnWay = stored.OnWay,
                         TestBase = stored.TestBase,
                         Listed = stored.Listed is { } listed
                             ? new ExtractTest(listed.Frameworks)
@@ -599,6 +608,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Probe = reference.Probe,
                     Around = reference.Around,
                     Gives = reference.Gives,
+                    Way = reference.Way,
                     Generator = reference.Generator,
                     Targets = reference.Targets,
                     Perhaps = reference.Perhaps,
@@ -612,6 +622,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                                 : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"reference {at}'s qualifier names a node by its place, and only one of its own file does, alone"))
                             : qualifier.Read(),
                 })],
+                Ways = Ways is null ? null : [.. Ways.Select((way, at) => new ExtractWay { To = way.To, Variables = way.Variables is { } variables ? [.. variables.Select(variable => IdAt(variable, $"way {at.ToString(CultureInfo.InvariantCulture)} comes to"))] : null })],
                 Bound = Bound,
                 Edges = Edges,
                 Programs = Programs,
@@ -754,7 +765,13 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Only { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Skips { get; init; }
+
         public IReadOnlyList<ExtractLoaded>? AtLoad { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool OnWay { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TestBase { get; init; }
@@ -844,6 +861,16 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public string? Parent { get; init; }
     }
 
+    /// <summary>One way as its record holds it: the variables it comes to by their places.</summary>
+    private sealed record StoredWay
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<int>? To { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<int>? Variables { get; init; }
+    }
+
     private sealed record StoredReference(int From, string Kind, string Name, int Line)
     {
         public int? Arity { get; init; }
@@ -861,6 +888,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Gives { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? Way { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Generator { get; init; }

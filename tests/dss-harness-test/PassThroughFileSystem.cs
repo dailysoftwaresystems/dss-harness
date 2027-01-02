@@ -16,6 +16,10 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual bool DirectoryExists(string path) => inner.DirectoryExists(path);
 
+    public virtual IReadOnlyList<(string Entry, bool Link)> LinksAndDirectories(string path) => inner.LinksAndDirectories(path);
+
+    public virtual IReadOnlyList<string> GitEntriesAndDirectories(string path) => inner.GitEntriesAndDirectories(path);
+
     public virtual FileStanding? StandingOf(string path) => inner.StandingOf(path);
 
     public virtual PathKind KindOf(string path) => inner.KindOf(path);
@@ -65,6 +69,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual bool IsHidden(string path) => inner.IsHidden(path);
 
+    public virtual Func<string, bool>? HiddenBelow(string directory) => inner.HiddenBelow(directory);
+
     public virtual string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
 
     public virtual void CreateDirectoryLink(string path, string target) => inner.CreateDirectoryLink(path, target);
@@ -80,6 +86,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
     public virtual IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
 
     public virtual IEnumerable<WrittenFile> EnumerateWrittenFiles(string path) => inner.EnumerateWrittenFiles(path);
+
+    public virtual (IReadOnlyList<WrittenFile> Files, IReadOnlyList<string> Directories) ListWritten(string path) => inner.ListWritten(path);
 
     public virtual IEnumerable<string> EnumerateDirectoryLinks(string path) => inner.EnumerateDirectoryLinks(path);
 
@@ -889,6 +897,12 @@ internal sealed class UntoldOn(IFileSystem inner, string member, string raisedFo
         return base.EnumerateWrittenFiles(path);
     }
 
+    public override (IReadOnlyList<WrittenFile> Files, IReadOnlyList<string> Directories) ListWritten(string path)
+    {
+        Raise(nameof(ListWritten), path);
+        return base.ListWritten(path);
+    }
+
     public override IEnumerable<string> EnumerateDirectories(string path)
     {
         Raise(nameof(EnumerateDirectories), path);
@@ -1572,4 +1586,28 @@ internal static class HeldRefusals
     /// <summary>A refusal saying <paramref name="message"/>, read as another open's hold.</summary>
     /// <param name="message">What the refusal says.</param>
     public static IOException Of(string message) => new(message, Code.Value);
+}
+
+/// <summary>A file system that keeps each path asked of it that holds <paramref name="name"/>.</summary>
+internal sealed class Looks(IFileSystem inner, string name) : PassThroughFileSystem(inner)
+{
+    public List<string> Seen { get; } = [];
+
+    public override bool FileExists(string path) => base.FileExists(Asked(path));
+
+    public override bool DirectoryExists(string path) => base.DirectoryExists(Asked(path));
+
+    public override PathKind KindOf(string path) => base.KindOf(Asked(path));
+
+    public override PathKind KindOf(string path, bool linkKind) => base.KindOf(Asked(path), linkKind);
+
+    private string Asked(string path)
+    {
+        if (path.Contains(name, StringComparison.Ordinal))
+        {
+            Seen.Add(path);
+        }
+
+        return path;
+    }
 }

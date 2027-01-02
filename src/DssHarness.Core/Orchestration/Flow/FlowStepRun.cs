@@ -14,9 +14,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Attempt">The attempt the answer was given to; null where it was not said. An answer that goes on with an attempt belongs to it alone, and a later attempt serves none of an earlier one's.</param>
 public sealed record FlowAnswerGiven(string Question, string Answer, string? Text = null, string? Kind = null, int? Attempt = null);
 
+/// <summary>One red test of an issue the engine reports (<see cref="FlowPreExistingReport.Shown"/>).</summary>
+/// <param name="Leg">The leg it is red on.</param>
+/// <param name="Test">The test, as the leg's run names it; null for a leg that is red and names none.</param>
+/// <param name="Unit">The unit that holds it; null where its run named none.</param>
+public sealed record FlowRedTest(string Leg, string? Test, string? Unit);
+
 /// <summary>
-/// One issue a reason step's answer reports having met that was there before the run's changes: it reports; it never
-/// fixes one outside its own work. Each issue raises one instance of the step the reporting step's
+/// One issue a step met that was there before the run's changes: a reason step's answer reports it, and never
+/// fixes one outside its own work; the engine reports what a test step's proof shows (<see cref="FlowOlderFailure"/>, <see cref="OlderReds"/>). Each issue raises one instance of the step the reporting step's
 /// <c>onPreExisting</c> names, which triages it - none where an instance of that step holds the same issue already.
 /// </summary>
 /// <param name="Title">What it is, in a line.</param>
@@ -33,16 +39,67 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
     /// <summary><see cref="Reaches"/> of an issue only a rare case meets.</summary>
     public const string Rare = "rare";
 
+    /// <summary>
+    /// Of an issue the engine itself reports, by its own proof of a test step's red (<see cref="FlowOlderFailure"/>): where in the run's
+    /// own order the tree the tests ran in took the main tree in last - a fix that ended since is not in it, whenever the tests ran and
+    /// whenever the step that reports it began. Null for one an agent reports.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? MetIn { get; init; }
+
+    /// <summary>
+    /// The red tests an issue the engine reports is the one cause of (<see cref="OlderReds"/>), each with its leg: a fix of it is seen by each of them passing. None for every other.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FlowRedTest>? Shown { get; init; }
+
+    /// <summary>The id of the open problem of the run the reporting step says it is part of, the member <c>belongsTo</c> of its report; null where it says none.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BelongsTo { get; init; }
+
+    /// <summary>What a report says in <c>belongsTo</c> where its issue is part of no open problem.</summary>
+    internal const string BelongsToNone = "none";
+
+    /// <summary>
+    /// The tests an issue an agent reports was red by, read of the records of the calls it cites (<see cref="ReportedReds.CitedIn"/>): the engine runs them on the run's base commit before
+    /// the issue's triage asks a model anything. Null for one that cites none, and for one the engine reports.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FlowCitedRed>? Cited { get; init; }
+
+    /// <summary>Whether all that shows it are calls this tool refused or the machine did not let run (<see cref="ReportedReds.RestsOnARefusal"/>): no triage is begun for it, so no record holds it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RestsOnARefusal { get; init; }
+
+    /// <summary>Whether <paramref name="other"/> says the same, its red tests in the same order: a report read back of a record equals the one written.</summary>
+    /// <param name="other">Another report.</param>
+    public bool Equals(FlowPreExistingReport? other)
+        => ReferenceEquals(this, other)
+            || (other is not null
+                && (Title, Description, Where, Evidence, Blocks, Reaches, MetIn, BelongsTo) == (other.Title, other.Description, other.Where, other.Evidence, other.Blocks, other.Reaches, other.MetIn, other.BelongsTo)
+                && (Shown ?? []).SequenceEqual(other.Shown ?? [])
+                && (Cited ?? []).SequenceEqual(other.Cited ?? []));
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(Title, Description, Where, Evidence, Blocks, Reaches, HashCode.Combine(MetIn, Shown?.Count ?? 0, Cited?.Count ?? 0));
+
+    /// <summary>Whether the engine's own runs proved it (<see cref="MetIn"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsProved => MetIn is not null;
+
     /// <summary>The member of <c>issue</c> that says the others a triage's visit checks beside its own.</summary>
     internal const string Beside = "beside";
 
+    /// <summary>The member of <c>issue</c> that says, to the agent that triaged the problem it was reported as part of, what it is asked.</summary>
+    internal const string PartOf = "partOf";
+
     /// <summary>
     /// Whether the issue is small, so a triage may check it in one visit with others (<see cref="FlowIssueGroup"/>): the step that
-    /// reported it said nothing meets it today, or only a rare case, and that it stops none of its work. Read of what it said by
+    /// reported it said nothing meets it today, or only a rare case, and that it stops none of its work, or the engine reports it of red tests its step went on past (<see cref="Shown"/>); one that cites red tests (<see cref="Cited"/>) is checked alone, for those alone may settle it. Read of what it said by
     /// member alone, never of its words; one it said nothing of is not.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsSmall => !Blocks && Reaches is Nothing or Rare;
+    public bool IsSmall => !Blocks && Cited is null && (Reaches is Nothing or Rare || Shown is { Count: > 0 });
 
     /// <summary>
     /// The issue this report is of: its title at its place, as each was written - two reports are of one issue where their
@@ -64,24 +121,27 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
 
     /// <summary>The issue as an expression and a template read it, by <c>issue</c>; a method, as <see cref="Key"/> is.</summary>
     /// <param name="beside">What a triage's prompt says of the others its visit checks (<see cref="Beside"/>); empty where there is none.</param>
-    internal JsonObject Value(string beside) => new([.. Members.Select(member => KeyValuePair.Create(member.Name, member.Of(this))), KeyValuePair.Create(Beside, (JsonNode?)beside)]);
+    /// <param name="partOf">What it says of the problem the issue was reported as part of (<see cref="PartOf"/>); empty where there is none.</param>
+    internal JsonObject Value(string beside, string partOf = "") => new([.. Members.Select(member => KeyValuePair.Create(member.Name, member.Of(this))), KeyValuePair.Create(Beside, (JsonNode?)beside), KeyValuePair.Create(PartOf, (JsonNode?)partOf)]);
 
     /// <summary>What <c>issue</c> is, as a read of it is typed: the members <see cref="Value"/> gives, and no other.</summary>
     internal static Schemas.JsonSchemaSubset.Reading ValueReading { get; } = Schemas.JsonSchemaSubset.Read(new JsonObject
     {
         ["type"] = "object",
         ["additionalProperties"] = false,
-        ["properties"] = new JsonObject(Members.Select(member => (member.Name, member.Kind)).Append((Beside, "string")).Select(member => KeyValuePair.Create(member.Item1, (JsonNode?)new JsonObject { ["type"] = member.Item2 }))),
+        ["properties"] = new JsonObject(Members.Select(member => (member.Name, member.Kind)).Append((Beside, "string")).Append((PartOf, "string")).Select(member => KeyValuePair.Create(member.Item1, (JsonNode?)new JsonObject { ["type"] = member.Item2 }))),
     });
 
     /// <summary>
     /// The issues a reason step's output reports under <c>preExisting</c>, in the order it gives them, each as the shipped
     /// schemas spell one - its <c>title</c>, <c>description</c>, <c>where</c> (the paths or the command, a list or one
-    /// text), <c>evidence</c> (the calls that showed it, each as <see cref="Agents.AgentCitations.SaidOf"/> says it, or its words) <c>blocks</c> and <c>reaches</c> - a member the output leaves out read as empty, false, or not said. Empty where the
+    /// text), <c>evidence</c> (the calls that showed it, each as <see cref="Agents.AgentCitations.SaidOf"/> says it, or its words) <c>blocks</c>, <c>reaches</c> and <c>belongsTo</c> - a member the output leaves out read as empty, false, or not said. Empty where the
     /// output reports none; an entry that is no object holding a title names no issue, and is none.
     /// </summary>
     /// <param name="output">The step's output, as its schema held it; null where it gave none.</param>
-    public static IReadOnlyList<FlowPreExistingReport> In(JsonNode? output)
+    /// <param name="cited">The red tests an issue's evidence cites (<see cref="Cited"/>); null where that is not asked.</param>
+    /// <param name="refused">Whether an issue's evidence rests on refused calls alone (<see cref="RestsOnARefusal"/>); null where that is not asked.</param>
+    public static IReadOnlyList<FlowPreExistingReport> In(JsonNode? output, Func<JsonNode?, IReadOnlyList<FlowCitedRed>>? cited = null, Func<JsonNode?, bool>? refused = null)
     {
         if (output is not JsonObject answer || answer["preExisting"] is not JsonArray reported)
         {
@@ -106,7 +166,12 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
                     Text(issue["where"]),
                     Text(issue["evidence"]),
                     issue["blocks"] is JsonValue blocks && blocks.TryGetValue<bool>(out var stops) && stops,
-                    Text(issue["reaches"]) is { Length: > 0 } reaches ? reaches : null)),
+                    Text(issue["reaches"]) is { Length: > 0 } reaches ? reaches : null)
+                {
+                    BelongsTo = Text(issue["belongsTo"]).Trim() is { Length: > 0 } of && of != BelongsToNone ? of : null,
+                    Cited = cited?.Invoke(issue["evidence"]) is { Count: > 0 } reds ? reds : null,
+                    RestsOnARefusal = refused?.Invoke(issue["evidence"]) == true,
+                }),
         ];
     }
 
@@ -280,11 +345,6 @@ public sealed record FlowReviewBefore(IReadOnlyList<(string Aspect, string? Agen
 /// each as a line, those whose line holds the text given where one is: what a reason step that reports issues and a
 /// triage hand their agent as <c>search_issues</c>. Null for every other step.
 /// </param>
-/// <param name="BudgetLeftUsd">
-/// What is left of the run's budget in dollars before its reserve, as the attempt starts: a reason step's agent is held to
-/// it where it is less than its own bound, or where it names none (<see cref="FlowRunBudget.Bound"/>), so one long attempt
-/// cannot run through the reserve. Null where the run budgets no dollars.
-/// </param>
 /// <param name="Declared">
 /// The declared step it is a run of, as the engine holds the instance's (<see cref="FlowInstance.Place"/>): a visit of
 /// the recovery taken for a failure inside a group is declared at <c>recover.&lt;step&gt;</c> though its id nests in the
@@ -312,7 +372,6 @@ public sealed record FlowStepRun(
     FlowTelling? Telling = null,
     string? PlanTold = null,
     IReadOnlyDictionary<string, IReadOnlyList<FlowTemplate.Piece>>? Prompts = null,
-    double? BudgetLeftUsd = null,
     FlowScope.Placed? Declared = null,
     IReadOnlyDictionary<string, IReadOnlyList<string>>? PromptValues = null,
     Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues = null)
@@ -485,10 +544,24 @@ public sealed record FlowStepRun(
     public Func<JsonNode, IReadOnlyList<(string? Member, FlowIssueToFile Issue)>>? MayFile { get; init; }
 
     /// <summary>
+    /// A triage's, and a step's that makes a plan a person asked for: why the run could not act on an answer, by the rules the
+    /// step's end refuses it by, read of the run as it stands as the answer is given - a course that says no solution where one
+    /// is built, an id that names no issue its own may repeat. Handed back to the agent in its own conversation, so a person is
+    /// asked only about what it does not put right. Null for every other step.
+    /// </summary>
+    public Func<JsonNode, CancellationToken, Task<IReadOnlyList<string>>>? AnswerRefused { get; init; }
+
+    /// <summary>
     /// A triage's whose visit checks several small issues: the member of its answer each verdict stands under, its own first
     /// (<see cref="FlowIssueGroup"/>). Empty for every other step, whose answer its schema alone says.
     /// </summary>
     public IReadOnlyList<string> Checks { get; init; } = [];
+
+    /// <summary>
+    /// A step's that makes small mends of older problems, the one that builds them or one that goes on with its work: the id of each it is still to answer for, in a member of its answer the engine adds
+    /// (<see cref="FlowMendAnswers"/>). Empty for every other step.
+    /// </summary>
+    public IReadOnlyList<string> SmallMends { get; init; } = [];
 
     /// <summary>
     /// A reason step's: the checks of the flow that will judge its answer - each step declared beside it of a type that
@@ -508,6 +581,9 @@ public sealed record FlowStepRun(
     /// </summary>
     public Func<Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
 
+    /// <summary>A reason step's: whether one of <see cref="AnswerChecks"/> judges a member of an output, by its name (<see cref="Agents.AgentOutput.JudgedAfter"/>). Null where no check judges the answer.</summary>
+    public Func<System.Text.Json.Nodes.JsonNode, string, bool>? AnswerJudgedAfter { get; init; }
+
     /// <summary>
     /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
     /// leg where the step started (<see cref="FlowAffectedTestsFile.Together"/>), each leg asked of as it runs. And one's
@@ -524,6 +600,18 @@ public sealed record FlowStepRun(
     /// (<see cref="Testing.Affected.AffectedAsk.Filters"/>). Empty for every other step.
     /// </summary>
     public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// A remedy's test step's: what its visit of the recovery is there to mend, each run whatever the remedy's changes choose and told of in its output
+    /// (<see cref="FlowOlderFailure.Mended"/>). Empty for every other step.
+    /// </summary>
+    public IReadOnlyList<FlowRedToMend> ToMend { get; init; } = [];
+
+    /// <summary>
+    /// The legs of <see cref="ToMend"/> the step's own <c>legs</c> leave out, as its runner reads them of the configuration: each runs beside them, for what the step is there to mend there
+    /// and nothing else. Empty for a step that names no legs, which runs every one.
+    /// </summary>
+    public IReadOnlyList<string> MendsBeside { get; init; } = [];
 
     /// <summary>
     /// A test step's whose filter is an expression under <c>filterFrom: named</c>: the names it read where the step started -
@@ -635,6 +723,12 @@ public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyList<FlowAnswerRe
 
         return read;
     }
+
+    /// <summary>Whether the check reads the member <paramref name="member"/> of <paramref name="output"/>: one that did not read would leave a key of its read undecided.</summary>
+    /// <param name="output">The answer's output, as its schema held it.</param>
+    /// <param name="member">The member's name.</param>
+    public bool Reads(JsonNode output, string member)
+        => ReadOf(output) is not null && ReadOf(output, new HashSet<string>([member], StringComparer.Ordinal)) is null;
 }
 
 /// <summary>One key a check reads of the answer it judges.</summary>
@@ -792,6 +886,8 @@ public interface IFlowRunEvents
     /// room (<paramref name="on"/>) - or, where <paramref name="on"/> is empty, lets one start: the time it holds them is
     /// the step's wait on those causes, never its run. Where the queue is among the causes, <paramref name="ahead"/> says
     /// who stands ahead in it - each class of it with its tenants, joined over every unit of the step's legs waiting there.
+    /// A reason step says so what keeps its agent from beginning: its codebase graph being compared with its tree
+    /// (<see cref="FlowWaits.CodebaseGraph"/>), and its client's gate (<see cref="FlowWaits.Launch"/>).
     /// </summary>
     /// <param name="on">What it waits on, as <see cref="FlowWaits"/> names each; empty where a leg of it runs.</param>
     /// <param name="ahead">Who stands ahead in the machine's queue, where it waits there; empty otherwise.</param>
@@ -924,11 +1020,20 @@ public sealed record FlowDryRun(
     /// <summary>The lines its dry run said under its summary.</summary>
     public IReadOnlyList<string> Lines { get; init; } = [];
 
+    /// <summary>What it says of itself: its summary, and beneath it its lines (<see cref="FlowStepResult.Said"/>).</summary>
+    public string Said => FlowStepResult.Said(Summary, Lines);
+
     /// <summary>The agent the step works on, as its questions name it; null where a test says none.</summary>
     public string? Agent { get; init; }
 
     /// <summary>The target a step of targets works on now, which its questions name beside the step; null for every other step.</summary>
     public string? Target { get; init; }
+
+    /// <summary>
+    /// Whether it stands refused for what the agent's own change holds - a path, a row or a closing record of it, as the plan weighed them - which work
+    /// on that change puts right. False for a refusal of the agent's state, of an option, or of what a deletion's removal meets, which a person puts right.
+    /// </summary>
+    public bool OfItsChange { get; init; }
 
     /// <summary>What the consent of <paramref name="kind"/> is about; nothing where the dry run lacks no such consent.</summary>
     /// <param name="kind">The consent.</param>
@@ -943,8 +1048,9 @@ public sealed record FlowDryRun(
     /// <param name="outside">The paths it would write that the step's <c>within</c> leaves out.</param>
     /// <param name="agent">The agent the step works on.</param>
     /// <param name="target">The target a step of targets works on now; null for every other step.</param>
+    /// <param name="deletes">Whether the verb removes the agent: what refuses that removal, and not its fold, is none of the agent's change.</param>
     /// <exception cref="ArgumentException">The dry run's standing could not be weighed: no question is asked of it.</exception>
-    public static FlowDryRun Of(AgentVerbFacts dry, IReadOnlyList<string> outside, string agent, string? target)
+    public static FlowDryRun Of(AgentVerbFacts dry, IReadOnlyList<string> outside, string agent, string? target, bool deletes)
     {
         ArgumentNullException.ThrowIfNull(dry);
 
@@ -957,6 +1063,7 @@ public sealed record FlowDryRun(
         {
             Conflicting = dry.Planned?.Conflicting ?? [],
             Outside = outside,
+            OfItsChange = dry is { Standing: RequestStanding.Refused, Planned: not null } && (!deletes || dry.Refusals.Any(reason => reason is not RefusalKind.Other)),
             Lines = dry.Lines,
             Agent = agent,
             Target = target,
@@ -1000,8 +1107,8 @@ public sealed record FlowStepResult
     public IReadOnlyList<ResultDigest?> RedDigests { get; init; } = [];
 
     /// <summary>
-    /// The issues a reason step's answer reports having met that were there before the run's changes: each raises one
-    /// instance of the step its <c>onPreExisting</c> names, which triages it. Empty for every other step.
+    /// The issues a reason step's answer reports having met that were there before the run's changes, and those a work item's test step's proof
+    /// shows and that do not block the item (<see cref="OlderReds"/>): each raises one instance of the step its <c>onPreExisting</c> names, which triages it. Empty for every other step.
     /// </summary>
     public IReadOnlyList<FlowPreExistingReport> PreExisting { get; init; } = [];
 
@@ -1080,6 +1187,12 @@ public sealed record FlowStepResult
     public bool ThenWrites { get; init; }
 
     /// <summary>
+    /// Whose launch, of another process, the step's git was not run for (<see cref="Git.LaunchHold"/>): the step waits for
+    /// that to end (<c>FlowCoordinator.LaunchWaits.cs</c>) instead of failing. Null for every other result.
+    /// </summary>
+    public Git.LaunchHold? HeldBy { get; init; }
+
+    /// <summary>
     /// The instances of other steps that asked what <see cref="Asked"/> would: this step waits with the one whose question is
     /// open still, and its answer is theirs both. The question is the step's own where none is - each withdrawn, or answered.
     /// </summary>
@@ -1150,17 +1263,9 @@ public sealed record FlowStepResult
     /// <summary>
     /// The run must pause safely and this step runs again at the resume, never a failure: every account a reason step
     /// could use is at its limit, or its provider's service failed past the client's own tries - the run's own answer,
-    /// for every model the step could move to would meet the same - or its agent spent what was left of the run's budget
-    /// before its reserve. Holds why; null for every other result.
+    /// for every model the step could move to would meet the same. Holds why; null for every other result.
     /// </summary>
     public string? Pauses { get; init; }
-
-    /// <summary>
-    /// Who asks for the pause <see cref="Pauses"/> says, one of <see cref="FlowPauseRequest.Causes"/>: <c>limits</c> for
-    /// the accounts or the service, <c>budget</c> where the run's own reserve ended the step - which then asks the run's
-    /// budget question as the reserve does, never the step's own.
-    /// </summary>
-    public string PauseCause { get; init; } = "limits";
 
     /// <summary>
     /// What the step's agent assumed where a person could have told it - the envelope's own list, masked - kept for the
@@ -1316,17 +1421,28 @@ public sealed record FlowStepResult
     /// replaces the stop's words says it after its own. An answer in words of its own, any other code, says it in those
     /// words, once - the stop's words its maker gave it say it - so it is carried on there alone. The one way a runner hands
     /// on a failed outcome, so none drops the cause the code alone cannot say, nor the place or what the stop left its words
-    /// alone would.
+    /// alone would - nor the lines the call said beneath its words (<see cref="Said"/>), which name what it is about: each path
+    /// a fold was refused for, each run that holds a tree.
     /// </summary>
     /// <param name="outcome">How the call ended.</param>
     /// <param name="error">The step's own words for it; null for the outcome's.</param>
     public static FlowStepResult Failed(CommandOutcome outcome, string? error = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
-        var failed = Ended(passed: false, outcome.ExitCode, error ?? outcome.Message) with { Cause = outcome.Cause, Untold = outcome.Untold };
+        var failed = Ended(passed: false, outcome.ExitCode, Said(error ?? outcome.Message, outcome.Details)) with { Cause = outcome.Cause, Untold = outcome.Untold, HeldBy = outcome.GitHeldBy };
 
         return failed.AnswersTheStop ? failed with { StopLeft = outcome.StopLeft } : failed;
     }
+
+    /// <summary>
+    /// The words a step fails with, and beneath them the lines whoever refused it said: the one form of both, so the step's
+    /// record, the question a person is asked of it, the prompt of the step that recovers it and the run's report each name
+    /// what the failure is about, and nobody has to run the command again to learn it.
+    /// </summary>
+    /// <param name="words">The words.</param>
+    /// <param name="lines">The lines beneath them; none where null.</param>
+    public static string Said(string words, IReadOnlyList<string>? lines)
+        => lines is { Count: > 0 } ? $"{words}\n{string.Join('\n', lines)}" : words;
 
     /// <summary>
     /// A result for a step a refusal ended, <paramref name="refused"/>: its code and its words - or <paramref name="error"/>
@@ -1348,6 +1464,8 @@ public sealed record FlowStepResult
             StopLeft = Results.StoppedLeavingException.SaidOf(refused),
             BesideTheStop = error ?? Results.KnownCauses.ApartFromTheStop(refused),
             NotAnswered = refused.NotAnswered,
+            Cause = EndMends.CauseOf(EndMends.Of(refused)),
+            HeldBy = Git.LaunchHold.Of(refused),
         };
     }
 
@@ -1436,15 +1554,6 @@ public sealed record FlowStepResult
     /// <param name="why">Why the run pauses: what every account or the provider's service did.</param>
     public static FlowStepResult SafelyPausing(string why)
         => new() { Asked = null, Passed = false, Exit = HarnessExit.Incomplete, Pauses = why };
-
-    /// <summary>
-    /// A result for a reason step whose agent spent what was left of the run's budget before its reserve: the run pauses
-    /// for its budget and resumes that very step once a person allows the budget once again - never the step's own limit,
-    /// whose question asks for more of the step's bound.
-    /// </summary>
-    /// <param name="why">Why the step ended, as its agent's run said it.</param>
-    public static FlowStepResult AtTheRunsReserve(string why)
-        => SafelyPausing(why) with { PauseCause = "budget" };
 
     /// <summary>A result for a wait for checks that came to nothing it could end on.</summary>
     public static FlowStepResult Found(string checks, string? detail = null)

@@ -57,4 +57,28 @@ public sealed class NodeShimsTests
             ],
             text => Assert.Null(NodeShims.Read(File, text)));
     }
+
+    /// <summary>The file npm writes for a package's program that no Node.js runs, as pnpm's own from 12 on.</summary>
+    /// <param name="program">The program, from the file's directory.</param>
+    internal static string ByNpmAlone(string program)
+        => "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\" + program + "\"   %*\r\n";
+
+    /// <summary>That file names the program it starts by itself, with the end cmd finds it by; one letter otherwise, or a file that starts Node.js, and nothing is read of it.</summary>
+    [Fact]
+    public void AFileThatStartsAProgramItself_NamesIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows starts a batch file.");
+        const string File = @"C:\p\npm\pnpm.cmd";
+        var written = ByNpmAlone(@"node_modules\pnpm\pnpm");
+
+        Assert.Equal(@"C:\p\npm\node_modules\pnpm\pnpm.exe", NodeShims.ReadProgram(File, written));
+        Assert.Equal(@"C:\p\npm\node_modules\pnpm\pnpm.exe", NodeShims.ReadProgram(File, ByNpmAlone(@"node_modules\pnpm\pnpm.exe")));
+        Assert.Null(NodeShims.Read(File, written));
+        Assert.All(
+            [
+                string.Empty, ByNpm(@"..\e\e.js"), ByPnpm(@"..\e\e.js"), ByNpmAlone(@"C:\e"), ByNpmAlone(@"%X%\e"), ByNpmAlone("a\" \"b"), written + "calc.exe\r\n",
+                written.Replace("   %*", " --fix %*", StringComparison.Ordinal), written.Replace("SETLOCAL\r\n", "SETLOCAL\r\ncalc.exe\r\n", StringComparison.Ordinal),
+            ],
+            text => Assert.Null(NodeShims.ReadProgram(File, text)));
+    }
 }

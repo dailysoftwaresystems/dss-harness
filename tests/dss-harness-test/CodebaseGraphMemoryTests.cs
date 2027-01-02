@@ -47,7 +47,7 @@ public sealed class CodebaseGraphMemoryTests
         var bytes = new FileInfo(Path.Combine(graph.Tree, "package-lock.toy")).Length;
         CodebaseGraphSynced synced;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(6 * bytes))
         {
             synced = await graph.SyncAsync();
 

@@ -2244,7 +2244,7 @@ public sealed class FlowHandlerTests
     /// amend.maxAddedIterations - the iterations and rounds plan updates add - and maxInstances are the only ones on a
     /// step's visits - one that is no loop refused only where it would pass that cap -
     /// that the recovery's maxVisits is counted for each step's failures and each issue on its
-    /// own, and that a handler whose then sends the run back over its group is counted where its loop goes round.
+    /// own, and holds a line of fixes each brought about by the one before it too, and that a handler whose then sends the run back over its group is counted where its loop goes round.
     /// </summary>
     [Fact]
     public void TheHelpTheReadmeAndTheArchitecture_SayTheLoopsBoundsAndTheCapAreTheOnlyBounds()
@@ -2258,8 +2258,16 @@ public sealed class FlowHandlerTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"how often the recovery may take one thing - the failures of one step in one scope, or one issue sent to fix - from 1 to {FlowRecover.MostVisits}; absent, {FlowRecover.MostVisits}; past it the run asks (recoveryBound), with the advisor's recommended fix. It bounds that loop alone: the recovery takes any number of steps' failures and issues, each counted on its own",
+            $"how often the recovery may take one thing - the failures of one step in one scope, or one issue sent to fix - from 1 to {FlowRecover.MostVisits}; absent, {FlowRecover.MostVisits}; past it the run asks (recoveryBound), with the advisor's recommended fix. It bounds that loop alone: the recovery takes any number of steps' failures and issues, each counted on its own. The same number is the most fixes that may stand one behind the other, each brought about by the one before it, whatever each was for: a failure or an issue met behind that many is asked about too, and neither a round nor a plan update begins the count again",
             workflows,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a failure or an issue met where `maxVisits` fixes stand one behind the other, whatever each of them was for, is asked about in the same way, the question naming what was fixed before it, in order. `more`, or `fix`, gives one fix, and what is met behind that is asked about again; a configured `more` is counted along that line, never anew for each issue.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "any number of issues, each counted on its own, and the same `maxVisits` is the most that may stand one behind the other.",
+            architecture,
             StringComparison.Ordinal);
         Assert.Contains(
             "A loop stops at its own bound - a repeat's, a handler's `maxVisits`, the recovery's - and those bounds, `amend.maxAddedIterations` (the iterations and rounds plan updates add over the run, but for one a person's own answer to a `disagreement` opens) and `maxInstances` are the only ones: a step visited again for what is no loop, a triage for each issue reported among them, is refused only where it would pass that cap, never for how often.",
@@ -2727,6 +2735,159 @@ public sealed class FlowHandlerTests
     }
 
     /// <summary>
+    /// A handler that ended done and has a handler of its own sends the run back only once that one has ended, or was taken as it
+    /// stands at its bound: the step runs again on what both left. Red where a handler's own end alone sends the run back.
+    /// </summary>
+    /// <param name="atItsBound">Whether the handler's handler has met its bound, and a person takes the ending without it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHandlersThen_SendsTheRunBack_OnlyOnceItsOwnHandlersHaveEnded(bool atItsBound)
+    {
+        var definition = Parse($$"""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: build, outcome: failure}
+                then: build
+                maxVisits: 5
+              - name: take-in
+                type: orient
+                on: {step: fix, outcome: success}
+                maxVisits: {{(atItsBound ? 1 : 5)}}
+            """);
+        FlowCoordinator? coordinator = null;
+        var builds = 0;
+        List<string> standing = [];
+        var runner = new FakeRunner()
+            .On("build", (FlowStepRun _) =>
+            {
+                standing.AddRange(coordinator!.Instances.Values.Where(each => each.Step.Name == "take-in" && !FlowInstance.HasEnded(each.State)).Select(each => each.Spelling));
+                return ++builds < 3
+                    ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+                    : FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            })
+            .On("fix", FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("take-in", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        if (atItsBound)
+        {
+            Assert.Equal(FlowRunStatus.Paused, end.Status);
+            Assert.Equal(["build", "fix", "take-in", "build+2", "fix+2"], runner.Started);
+            Assert.True(coordinator.TryAnswer(AssertSingle(coordinator.OpenQuestions, question => question.Kind == "visitBound").Id, "accept", out _));
+            end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Empty(standing);
+        Assert.Equal(atItsBound ? ["build", "fix", "take-in", "build+2", "fix+2", "build+3"] : ["build", "fix", "take-in", "build+2", "fix+2", "take-in+2", "build+3"], runner.Started);
+    }
+
+    /// <summary>
+    /// Two handlers, one raised by the other's end, that both send the run back to the step whose failure raised the first never wait for
+    /// each other: that step runs again, and the loop ends at the bound it had, a person asked.
+    /// </summary>
+    [Fact]
+    public async Task HandlersThatBothSendTheRunBackToTheirFirstSource_NeverWaitForEachOther_AndEndAtTheirBound()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: build, outcome: failure}
+                then: build
+                maxVisits: 2
+              - name: take-in
+                type: orient
+                on: {step: fix, outcome: success}
+                then: build
+                maxVisits: 2
+            """);
+        var runner = new FakeRunner().On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Paused, end.Status);
+        Assert.Equal(["build", "fix", "take-in", "build", "fix", "take-in", "build"], runner.Started.Select(started => started.Split('+')[0]));
+        Assert.StartsWith("'fix' has answered 'build' twice", AssertSingle(coordinator.OpenQuestions, question => question.Kind == "visitBound").Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Where a person gives a handler's own handler one more visit, and its <c>when</c> reads false by then, nothing is raised, and the
+    /// ending above waits no more: the handler's <c>then</c> sends the run back in that session. Red where it waits for a visit nothing makes.
+    /// </summary>
+    [Fact]
+    public async Task AVisitGivenThatNothingRaisesAnyMore_LeavesNoEndingWaiting()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: build, outcome: failure}
+                then: build
+                maxVisits: 5
+              - name: take-in
+                type: orient
+                on: {step: fix, outcome: success}
+                when: '!(other.done ?? false)'
+                maxVisits: 1
+              - name: other
+                type: orient
+              - name: long
+                type: orient
+                dependsOn: [other]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var other = new StepStarts.Gate(runner.Starts);
+        var atLast = new StepStarts.Gate(runner.Starts);
+        var builds = 0;
+        _ = runner
+            .On("build", (FlowStepRun _) => ++builds < 3
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .OnAsync("other", async _ =>
+            {
+                await other.Hand();
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"done": true}"""));
+            })
+            .OnAsync("long", async _ =>
+            {
+                await atLast.Hand();
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var advisor = new EachAsked(runner.Starts);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), advisor: advisor);
+        var session = coordinator.RunAsync(cancel);
+        await advisor.NextAsync();
+        var asked = AssertSingle(coordinator.OpenQuestions, question => question.Kind == "visitBound");
+        Assert.Equal("fix+2", asked.AskedBy(coordinator));
+
+        // What depends on it starts once the run has read its end, and the answer given then is weighed after it.
+        other.SetResult();
+        _ = await runner.Starts.WaitAsync("long");
+        Assert.Equal(FlowHandedOver.Taken, (await coordinator.Weighed(coordinator.OfferAnswerAsync(asked.Id, "more"))).How);
+        await coordinator.SettledAsync(cancel);
+        atLast.SetResult();
+
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
+        Assert.Equal(["build", "fix", "take-in", "build+2", "fix+2", "build+3"], runner.Started.Where(started => started is not "other" and not "long"));
+    }
+
+    /// <summary>
     /// A loop its decision ended leaves each step of the iteration not drawn one record that it never ran, a handler's as its
     /// source's - and a handler whose source is still at work is left to that ending. Red where a handler is drawn again
     /// beside the record its source's drew (FlowCoordinator.EndAtTheDecision).
@@ -2958,7 +3119,7 @@ public sealed class FlowHandlerTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "the schedule never starts it. What depends on a step that failed waits for each handler its failure raised to end - one that failed once its failure is decided, never while it asks, the recovery works on it or the run it stopped is still to resume - while what depends on a step that ended done starts beside the handlers its success raised. A handler that is a group runs as any group does - with forEach once for each item, with repeat round after round until its until holds or its bound is met - and has ended once all of it has; in each of its steps no other ending raised, visit is the handler's own visit and source the step whose ending raised it. A handler made again, a group answered retry or one the recovery put right, is a new visit raised by the same ending, which waits on it; and a step run again as a new attempt raises its handlers anew, for that attempt's own ending. A fail answer at a handler's bound after a failure gives that ending up: the failure stands, and the ending waits on none of its handlers any more.",
+            "the schedule never starts it. What depends on a step that failed waits for each handler its failure raised to end - one that failed once its failure is decided, never while it asks, the recovery works on it or the run it stopped is still to resume - while what depends on a step that ended done starts beside the handlers its success raised. A handler with handlers of its own has ended once those have, so its then sends the run back only after them. A handler that is a group runs as any group does - with forEach once for each item, with repeat round after round until its until holds or its bound is met - and has ended once all of it has; in each of its steps no other ending raised, visit is the handler's own visit and source the step whose ending raised it. A handler made again, a group answered retry or one the recovery put right, is a new visit raised by the same ending, which waits on it; and a step run again as a new attempt raises its handlers anew, for that attempt's own ending. A fail answer at a handler's bound after a failure gives that ending up: the failure stands, and the ending waits on none of its handlers any more.",
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2966,7 +3127,7 @@ public sealed class FlowHandlerTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A step that says `on` is a handler, raised by another step's ending: what depends on a step that failed waits for every handler of that ending to end - one that failed once its failure is decided, never while it asks, the recovery works on it or a run it stopped is still to resume - while what depends on a step that ended done starts beside the handlers its success raised. A handler that is a group runs as any group does - with `forEach` once for each item, with `repeat` round after round until its `until` holds or its bound is met - and has ended once all of it has; in each of its steps no other ending raised, `visit` is the handler's own visit and `source` the step whose ending raised it. One answered `retry` is a new visit raised by the same ending, which waits on it, and a step run again as a new attempt raises its handlers anew, for that attempt's own ending. A `fail` answer at a handler's bound after a failure gives that ending up: the failure stands, and the ending waits on none of its handlers any more.",
+            "A step that says `on` is a handler, raised by another step's ending: what depends on a step that failed waits for every handler of that ending to end - one that failed once its failure is decided, never while it asks, the recovery works on it or a run it stopped is still to resume - while what depends on a step that ended done starts beside the handlers its success raised. A handler with handlers of its own has ended once those have, so its `then` sends the run back only after them. A handler that is a group runs as any group does - with `forEach` once for each item, with `repeat` round after round until its `until` holds or its bound is met - and has ended once all of it has; in each of its steps no other ending raised, `visit` is the handler's own visit and `source` the step whose ending raised it. One answered `retry` is a new visit raised by the same ending, which waits on it, and a step run again as a new attempt raises its handlers anew, for that attempt's own ending. A `fail` answer at a handler's bound after a failure gives that ending up: the failure stands, and the ending waits on none of its handlers any more.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -2974,7 +3135,7 @@ public sealed class FlowHandlerTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"What depends on a step that failed waits until every handler raised for that ending has ended (`FlowCoordinator.Ended`): one that failed once its failure is decided - passed over, settled by its own handlers or by an answer - never while it is owed to what decides it, asks a person, is the recovery's, or stopped the run, which the next session runs again; a failure is unsettled from its end until then, as a resume reads one owed. What depends on a step that ended done starts beside the handlers its success raised, for a success is settled as it ends. A handler that is a group is made running by its raise, which opens it as the schedule opens any group, by what it declares: its items, its first iteration or its block (`FlowCoordinator.OpenByItsKind`, the one owner of that, read by a resume that finds a visit nothing of which was opened too), and every step in it reads that visit as `visit` and what raised it as `source`, in an item or an iteration of it as in a block (`FlowCoordinator.RaisedGroupOf`). Every way a handler's visit ends settles the ending through the one owner (`FlowCoordinator.MaybeSettle`) - a failure its handlers or an answer took as handled through `FlowCoordinator.Settle`, which says what took it and settles with it the ending its instance answers - and a handler made again - a group answered `retry`, or one the recovery put right going on as `failed-step` - is a new visit raised by the same ending, naming the same source and the same attempt of it, which the ending waits on in the place of the one it replaced (`FlowCoordinator.RaiseAgain`), as a resume rebuilds it.",
+            $"What depends on a step that failed waits until every handler raised for that ending has ended (`FlowCoordinator.Ended`): one that failed once its failure is decided - passed over, settled by its own handlers or by an answer - never while it is owed to what decides it, asks a person, is the recovery's, or stopped the run, which the next session runs again; a failure is unsettled from its end until then, as a resume reads one owed. A handler that has handlers of its own has ended for the ending it answers once those have, whether it ended done or failed (`FlowCoordinator.EndedForItsEnding`), so its `then` sends the run back on what they left: what another item's work mended is taken into an agent's tree before the tests run there again. What depends on a step that ended done starts beside the handlers its success raised, for a success is settled as it ends. A handler that is a group is made running by its raise, which opens it as the schedule opens any group, by what it declares: its items, its first iteration or its block (`FlowCoordinator.OpenByItsKind`, the one owner of that, read by a resume that finds a visit nothing of which was opened too), and every step in it reads that visit as `visit` and what raised it as `source`, in an item or an iteration of it as in a block (`FlowCoordinator.RaisedGroupOf`). Every way a handler's visit ends settles the ending through the one owner (`FlowCoordinator.MaybeSettle`) - a failure its handlers or an answer took as handled through `FlowCoordinator.Settle`, which says what took it and settles with it the ending its instance answers - and a handler made again - a group answered `retry`, or one the recovery put right going on as `failed-step` - is a new visit raised by the same ending, naming the same source and the same attempt of it, which the ending waits on in the place of the one it replaced (`FlowCoordinator.RaiseAgain`), as a resume rebuilds it.",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -3169,6 +3330,10 @@ public sealed class FlowHandlerRecordsTests
             _gates[step] = gate;
         }
 
+        /// <summary>Completes a held <paramref name="step"/> as failed.</summary>
+        public void Fail(string step)
+            => _ = _gates[step].TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke"));
+
         /// <summary>Completes a held <paramref name="step"/> as passed.</summary>
         public bool Release(string step)
             => _gates[step].TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -3274,6 +3439,532 @@ public sealed class FlowHandlerRecordsTests
             Assert.Equal(["mend.fix", "after"], again.Started);
             Assert.Equal(FlowInstanceState.Done, resumed.Instances["mend"].State);
             Assert.Equal("mend", resumed.Instances["work"].HandledBy);
+        }
+    }
+
+    /// <summary>
+    /// A chain of handlers, each raised by the end of the one before, is waited for whole, whichever session made which part of it: the
+    /// step the first of them sends the run back to runs again once the last has ended, though the process ended after any change of
+    /// the chain. Red where a handler's own end alone sends the run back.
+    /// </summary>
+    /// <param name="step">The step at whose change the process ends; none where it never does.</param>
+    /// <param name="to">The state it turned to.</param>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("fix", nameof(FlowInstanceState.Done))]
+    [InlineData("take-in", nameof(FlowInstanceState.NotStarted))]
+    [InlineData("take-in", nameof(FlowInstanceState.Running))]
+    [InlineData("take-in", nameof(FlowInstanceState.Done))]
+    [InlineData("note", nameof(FlowInstanceState.NotStarted))]
+    [InlineData("note", nameof(FlowInstanceState.Done))]
+    public async Task AChainOfHandlers_IsWaitedForWhole_ByTheThenOfItsFirst_AlsoByASessionThatTakesTheRunUp(string? step, string? to)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: build, outcome: failure}
+                then: build
+              - name: take-in
+                type: orient
+                on: {step: fix, outcome: success}
+              - name: note
+                type: orient
+                on: {step: take-in, outcome: end}
+              - name: after
+                type: orient
+                dependsOn: [build]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+        var crashing = new CrashingRecords(records, _ => false, picksStep: (instance, state) => step is not null && instance == step && state == to);
+        FlowSessionEnd end;
+
+        using (records)
+        {
+            end = await TestAdvice.Coordinator(definition, Scripted(), new RunnerFacts(), clock, records: crashing).EndsAsync(cancel);
+        }
+
+        Assert.Equal(step is not null, crashing.Ended);
+
+        if (step is not null)
+        {
+            var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+            using var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock);
+            end = await TestAdvice.Coordinator(definition, Scripted(), new RunnerFacts(), clock, records: again, resume: taken).EndsAsync(cancel);
+        }
+
+        Assert.Equal((FlowRunStatus.Done, "done; 1 failure was handled: build, by fix"), (end.Status, end.Summary));
+
+        // What the disk holds: the second build began after the last of the chain had ended, once.
+        var events = SpeltRun.ReadEvents(layout).Events.ToList();
+        Assert.True(At("note", FlowInstanceState.Done) < At("build+2", FlowInstanceState.Running));
+        Assert.DoesNotContain(events, read => read.Instance is "build+3" or "fix+2" or "take-in+2" or "note+2");
+
+        int At(string instance, FlowInstanceState state) => Assert.Single(Enumerable.Range(0, events.Count), at => events[at].Instance == instance && events[at].To == state.ToString() && events[at].From != events[at].To);
+
+        Runner Scripted() => new Runner()
+            .On("build", run => run.Visit == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+    }
+
+    /// <summary>
+    /// A handler that waits for a person beneath one with a <c>then</c> holds what that one sends the run back to: the run pauses on its
+    /// question, names it, and goes back only once it is answered - in that session or in the one that takes the run up.
+    /// </summary>
+    /// <param name="resumed">Whether another session takes the run up before the answer.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AHandlerThatAsksBeneathOneWithAThen_HoldsTheRunBack_TillItIsAnswered(bool resumed)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: build
+                type: orient
+              - name: fix
+                type: orient
+                on: {step: build, outcome: failure}
+                then: build
+              - name: take-in
+                type: pause
+                on: {step: fix, outcome: success}
+                question: take it in?
+                options: [go, stop]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+        var runner = new Runner().On("build", run => run.Visit == 1
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        FlowSessionEnd end;
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            end = await coordinator.EndsAsync(cancel);
+            Waits(coordinator);
+
+            if (!resumed)
+            {
+                Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions[0].Id, "go", out _));
+                end = await coordinator.EndsAsync(cancel);
+            }
+        }
+
+        if (resumed)
+        {
+            var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+            using var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock);
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: again, resume: taken);
+            Waits(coordinator);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions[0].Id, "go", out _));
+            end = await coordinator.EndsAsync(cancel);
+        }
+
+        Assert.Equal((FlowRunStatus.Done, "done; 1 failure was handled: build, by fix"), (end.Status, end.Summary));
+        Assert.Equal(["build", "fix", "build+2"], runner.Started.Where(started => started != "take-in"));
+
+        void Waits(FlowCoordinator coordinator)
+        {
+            Assert.Equal(FlowRunStatus.Paused, end.Status);
+            Assert.Equal("take-in", Assert.Single(coordinator.OpenQuestions).AskedBy(coordinator));
+            Assert.DoesNotContain("build+2", runner.Started);
+        }
+    }
+
+    /// <summary>
+    /// A redirect that leaves a group whose handler still waits for one of its own sends the run on once: the session that takes the run
+    /// up settles nothing of the group left, so that handler's <c>then</c> sends nothing back again. Red where the ending above the one
+    /// left stands in the records as one that waits.
+    /// </summary>
+    [Fact]
+    public async Task AGroupLeftWhileAHandlersOwnHandlerAsks_IsSettledByNoSession()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: verify
+                type: ci-read
+                dependsOn: [plan]
+              - name: back
+                type: orient
+                on: {step: verify, outcome: failure}
+                then: plan
+              - name: round
+                dependsOn: [plan]
+                steps:
+                  - name: build
+                    type: orient
+                  - name: fix
+                    type: orient
+                    on: {step: build, outcome: failure}
+                    then: plan
+                  - name: take-in
+                    type: pause
+                    on: {step: fix, outcome: success}
+                    question: take it in?
+                    options: [go, stop]
+              - name: ship
+                type: pause
+                dependsOn: [round]
+                question: ship it?
+                options: [ship, hold]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+        var runner = new Runner();
+        runner.Hold("verify");
+        _ = runner.On("build", run => run.Spelling == "round.build"
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.Equal("round.take-in", Assert.Single(coordinator.OpenQuestions).AskedBy(coordinator));
+            runner.Fail("verify");
+            _ = runner.On("verify", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.Equal("ship", Assert.Single(coordinator.OpenQuestions).AskedBy(coordinator));
+        }
+
+        var steps = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps;
+        Assert.Equal([new FlowHandlerState("take-in", "left")], steps.Single(step => step.Instance == "round.fix").Handlers);
+        Assert.Equal([new FlowHandlerState("fix", "left")], steps.Single(step => step.Instance == "round.build").Handlers);
+
+        var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+
+        using (var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock))
+        {
+            var resumed = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: again, resume: taken);
+            Assert.True(resumed.TryAnswer(Assert.Single(resumed.OpenQuestions).Id, "ship", out _));
+            Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(cancel)).Status);
+        }
+
+        Assert.Equal(
+            ["the run is sent to 'plan' by 'back'"],
+            SpeltRun.ReadEvents(layout).Events.Select(read => read.Detail).Where(detail => detail?.StartsWith("the run is sent to ", StringComparison.Ordinal) == true));
+    }
+
+    /// <summary>
+    /// A redirect that leaves a visit leaves the handler raised for that visit's ending with it, its question withdrawn: two steps
+    /// fail beside each other, the handler of one asks, and that of the other sends the run back to the first, whose new visit
+    /// passes. The run then waits for nobody but what comes after, whichever write of the first session the process ended at, and the
+    /// handler left sends the run back nowhere. Red where that question stands open, for an ending that is over, or where the records say that ending
+    /// waits still.
+    /// </summary>
+    /// <param name="asker">
+    /// What asks for the visit's failure: a <c>step</c> or a <c>group</c> that is its handler, the <c>recovery</c>, or the recovery its <c>handler</c>'s own
+    /// failure is handed to: that handler has ended, and not for the ending it answers.
+    /// </param>
+    [Theory]
+    [InlineData("step")]
+    [InlineData("group")]
+    [InlineData("recovery")]
+    [InlineData("handler")]
+    public async Task AVisitLeftWhileItsHandlerAsks_TakesTheHandlersQuestionWithIt_AtEveryWriteOfIt(string asker)
+    {
+        const string Asks = "type: pause\n{0}question: which way?\n{0}options: [retry, continue]\n";
+        string Asking(int indent) => new string(' ', indent) + string.Format(System.Globalization.CultureInfo.InvariantCulture, Asks, new string(' ', indent));
+        var prep = "  - name: prep\n    on: {step: scan, outcome: failure}\n    then: make\n";
+        var definition = Parse((asker is "recovery" or "handler" ? "name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: which\n" + Asking(6) : "name: flow\n") + """
+            steps:
+              - name: make
+                type: orient
+              - name: scan
+                type: orient
+                dependsOn: [make]
+
+            """ + (asker switch { "step" => prep + Asking(4), "group" => prep + "    steps:\n      - name: which\n" + Asking(8), "handler" => prep + "    type: orient\n    onFailure: recover\n", _ => "    onFailure: recover\n" }) + """
+              - name: side
+                type: orient
+                dependsOn: [make]
+              - name: back
+                type: orient
+                on: {step: side, outcome: failure}
+                then: scan
+              - name: ship
+                type: pause
+                dependsOn: [scan, side]
+                question: ship it?
+                options: [ship, hold]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var cuts = 0;
+
+        // The first round is cut nowhere, and says how many writes there are to cut at.
+        for (var (cut, writes) = (0, 1); cut <= writes; cut++)
+        {
+            using var temp = new TempDirectory();
+            var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+            var runner = new Runner()
+                .On("scan", run => Ended(run.Spelling != "scan"))
+                .On("prep", _ => Ended(passed: false))
+                .On("side", run => Ended(run.Spelling != "side"));
+            var written = 0;
+            var cutting = new CrashingRecords(records, _ => false, picksRun: _ => ++written == cut);
+            FlowCoordinator last;
+
+            using (records)
+            {
+                last = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: cutting);
+                _ = await last.EndsAsync(cancel);
+            }
+
+            writes = cut == 0 ? written : writes;
+            using var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock);
+
+            if (cutting.Ended)
+            {
+                cuts++;
+                last = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+
+                // Ended at its last writes the first session left nothing to run: it waits on the one question already.
+                if (last.OpenQuestions.Count != 1 || last.OpenQuestions.Single().AskedBy(last) != "ship")
+                {
+                    Assert.Equal(FlowRunStatus.Paused, (await last.EndsAsync(cancel)).Status);
+                }
+            }
+
+            Assert.True(last.OpenQuestions.Count == 1 && last.OpenQuestions.Single().AskedBy(last) == "ship", $"cut at write {cut}: {string.Join("; ", last.OpenQuestions.Select(question => $"{question.AskedBy(last)} asks '{question.Problem}'"))}");
+            Assert.Equal(1, runner.Started.Count(started => started == "make"));
+
+            // Ended between the handler's last record and its source's, the process leaves a handler passed by, which settles that ending.
+            if (cut == 0 && asker != "recovery")
+            {
+                Assert.Equal([new FlowHandlerState("prep", "left")], harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "scan").Handlers);
+            }
+        }
+
+        Assert.True(cuts > 5, $"the process was ended at {cuts} writes");
+
+        static FlowStepResult Ended(bool passed)
+            => passed ? FlowStepResult.Ended(passed: true, HarnessExit.Success) : FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)");
+    }
+
+    /// <summary>
+    /// What is raised for a failure after a redirect was decided that leaves the failed step waits with that step: nothing of it is
+    /// made or begun while the redirect waits for another step to end, and it goes as the redirect is made. Red where its first
+    /// step runs meanwhile, for a failure that is over.
+    /// </summary>
+    /// <param name="recovered">Whether the recovery takes that failure, and not a handler's group.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatIsRaisedForAStepARedirectIsToLeave_BeginsNothing(bool recovered)
+    {
+        const string Work = "    steps:\n      - name: begin\n        type: orient\n      - name: ends\n        type: orient\n        dependsOn: [begin]\n";
+        var definition = Parse((recovered ? "name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n" + Work.Replace("\n  ", "\n", StringComparison.Ordinal)[2..] : "name: flow\n") + """
+            steps:
+              - name: make
+                type: orient
+              - name: scan
+                type: orient
+                dependsOn: [make]
+              - name: back
+                type: orient
+                on: {step: scan, outcome: failure}
+                then: make
+              - name: long
+                type: ci-read
+                dependsOn: [make]
+              - name: side
+                type: ci-read
+                dependsOn: [make]
+
+            """ + (recovered ? "    onFailure: recover\n" : "  - name: mend\n    on: {step: side, outcome: failure}\n" + Work));
+        var cancel = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        var (_, _, records, clock) = Records("r1", temp.Path, definition);
+        var runner = new Runner().On("scan", run => run.Spelling == "scan"
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        runner.Hold("long");
+        runner.Hold("side");
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.Contains("back", runner.Started);
+
+            runner.Fail("side");
+            _ = runner.On("side", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.DoesNotContain("make+2", runner.Started);
+            Assert.DoesNotContain(runner.Started, started => started.EndsWith("begin", StringComparison.Ordinal));
+
+            runner.Release("long");
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
+        }
+
+        Assert.DoesNotContain(runner.Started, started => started.EndsWith("begin", StringComparison.Ordinal));
+        Assert.Equal(["make", "make+2"], runner.Started.Where(started => started.StartsWith("make", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A handler's loop whose first record was the last the process wrote is opened by the session that takes the run up, and nothing of it begins
+    /// while a redirect is owed that is to leave the step it was raised for, which read the group before it held a step; that redirect given up,
+    /// it runs. Red where its first step runs while a person is still asked whether the run goes back.
+    /// </summary>
+    [Fact]
+    public async Task AGroupCutBeforeItIsOpened_ForAStepARedirectIsToLeave_BeginsNothingOnceTakenUp()
+    {
+        // The redirect asks about the agent it would leave open, so it is owed as the run is taken up; what goes on beside the question is long's.
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: make
+                type: orient
+              - name: block
+                dependsOn: [make]
+                steps:
+                  - name: worker
+                    type: create-agent
+                    agent: maker
+                  - name: check
+                    type: orient
+                    dependsOn: [worker]
+                  - name: back
+                    type: orient
+                    on: {step: check, outcome: failure}
+                    then: make
+              - name: long
+                type: ci-read
+              - name: side
+                type: ci-read
+                dependsOn: [make]
+              - name: mend
+                on: {step: side, outcome: failure}
+                repeat: {until: iteration == 1, maxIterations: 2}
+                steps:
+                  - name: begin
+                    type: orient
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
+        var agents = 0;
+        FlowStepResult Made(FlowStepRun _) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = $"a{++agents}" });
+        var runner = new Runner().On("worker", Made).On("check", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
+        runner.Hold("long");
+        runner.Hold("side");
+        var cutting = new CrashingRecords(records, _ => false, picksStep: (instance, to) => instance == "mend" && to == FlowInstanceState.Running.ToString());
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: cutting);
+            var session = coordinator.RunAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.Equal("openAgents", Assert.Single(coordinator.OpenQuestions).Kind);
+            runner.Fail("side");
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.True(cutting.Ended, "the process ended as the group's first record was written");
+            Assert.True(runner.Release("long"));
+            _ = await coordinator.Ends(session);
+        }
+
+        var taken = new Runner().On("worker", Made);
+        taken.Hold("long");
+        using var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock);
+        var resumed = TestAdvice.Coordinator(definition, taken, new RunnerFacts(), clock, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+        var going = resumed.RunAsync(cancel);
+        await resumed.SettledAsync(cancel);
+        await resumed.SettledAsync(cancel);
+        Assert.Equal(["long"], taken.Started);
+        Assert.True(taken.Release("long"));
+        Assert.Equal(FlowRunStatus.Paused, (await resumed.Ends(going)).Status);
+        Assert.True(resumed.TryAnswer(Assert.Single(resumed.OpenQuestions).Id, "no", out _));
+
+        Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(cancel)).Status);
+        Assert.Equal(["long", "mend#1.begin"], taken.Started);
+    }
+
+    /// <summary>
+    /// A redirect that leaves a group takes back what the recovery asks of each step that failed in it, not of the last alone.
+    /// Red where the older of two questions stands.
+    /// </summary>
+    /// <param name="handler">Whether the group is the handler of a step the redirect leaves, and not left itself.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGroupLeftWhileTheRecoveryAsksOfTwoOfItsSteps_TakesBothQuestionsWithIt(bool handler)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: which
+                  type: pause
+                  question: which way?
+                  options: [retry, continue]
+            steps:
+              - name: make
+                type: orient
+
+            """ + (handler ? "  - name: scan\n    type: orient\n    dependsOn: [make]\n  - name: block\n    on: {step: scan, outcome: failure}\n" : "  - name: block\n    dependsOn: [make]\n") + """
+                steps:
+                  - name: one
+                    type: orient
+                    onFailure: recover
+                  - name: two
+                    type: orient
+                    onFailure: recover
+              - name: side
+                type: ci-read
+                dependsOn: [make]
+              - name: back
+                type: orient
+                on: {step: side, outcome: failure}
+                then: make
+              - name: ship
+                type: pause
+                dependsOn: [SOURCE, side]
+                question: ship it?
+                options: [ship, hold]
+            """.Replace("SOURCE", handler ? "scan" : "block", StringComparison.Ordinal));
+        var cancel = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        var (_, _, records, clock) = Records("r1", temp.Path, definition);
+        FlowStepResult First(FlowStepRun run) => run.Spelling.StartsWith("block.", StringComparison.Ordinal)
+            ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)")
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new Runner().On("one", First).On("two", First).On("scan", run => FlowStepResult.Ended(passed: run.Spelling != "scan", run.Spelling == "scan" ? HarnessExit.CommandFailed : HarnessExit.Success, error: run.Spelling == "scan" ? "leg 'windows' ended Red (20)" : null));
+        runner.Hold("side");
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            await coordinator.SettledAsync(cancel);
+            Assert.Equal(2, coordinator.OpenQuestions.Count);
+
+            runner.Fail("side");
+            _ = runner.On("side", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.Equal("ship", Assert.Single(coordinator.OpenQuestions).AskedBy(coordinator));
         }
     }
 

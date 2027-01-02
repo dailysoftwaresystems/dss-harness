@@ -165,6 +165,98 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A heavy leg in a WSL distribution is sent told to tell this machine what it takes of its memory, and at rest after how long; what it tells is in this machine's record of its
+    /// start as it runs, and kept for its next run as it ends. One in a distribution that cannot read its memory is told nothing of it, and its line says why. Red where the note
+    /// reaches nobody, or the distribution is asked for what it cannot tell.
+    /// </summary>
+    /// <param name="unread">Why the distribution cannot read it; null where it can.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("the memory of its processes could not be read")]
+    public async Task WhatAWslLegTakes_IsHeardOfItsDistribution(string? unread)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var record = AdmissionRecord(temp);
+        var token = TestContext.Current.CancellationToken;
+        HostAgentRequest? sent = null;
+        string? starts = null;
+        var (config, _) = InWsl(harness, new AdmissionSettings { HeavyLegs = 1 });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            new RecordingInspector(host => new HostReport
+            {
+                Host = host,
+                Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+                Processor = "x86_64",
+                Session = host.Kind == HostKind.Local ? null : Session(host),
+                MemoryUnread = host.Kind == HostKind.Local ? null : unread,
+            }),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy },
+            hosts: Passing("remote", async command =>
+            {
+                var host = new AskingHost(command);
+                sent = host.Request;
+
+                host.Say("no note", MemoryNote.Kind);
+                host.Say(new MemoryNote(123456789).Write(), MemoryNote.Kind);
+                starts = await File.ReadAllTextAsync(MachineDispatchQueue.StartsPathFor(record), token);
+                host.Say(new MemoryNote(223456789, Ended: true).Write(), MemoryNote.Kind);
+            }));
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(unread is null ? AdmissionSettings.DefaultSettleLeastSeconds : null, sent!.MemoryRestSeconds);
+        Assert.Equal(unread is null, starts!.Contains("123456789", StringComparison.Ordinal));
+
+        var peaks = MachineDispatchQueue.PeaksPathFor(record);
+        var kept = Directory.Exists(peaks) ? Directory.GetFiles(peaks) : [];
+        Assert.Equal(unread is null ? 1 : 0, kept.Length);
+        Assert.All(kept, file => Assert.Contains("223456789", File.ReadAllText(file), StringComparison.Ordinal));
+        Assert.Equal(unread is not null, $"{harness.StandardOutput}{harness.StandardError}".Contains($"is not counted, so a leg after it waits for its start to show: {unread}", StringComparison.Ordinal) && unread is not null);
+    }
+
+    /// <summary>
+    /// In a WSL distribution, a leg told to tell what it takes of the memory of the machine it runs on is counted while its work runs, and its last word told as that ends; one told
+    /// nothing is counted for nobody.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AWslLegsMemory_IsToldTheMachineItRunsOn_WhereItIsAsked(bool told)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var notes = new StringWriter();
+        var origin = CommandOrigin.Served(Dispatch.Of(new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "nonce", MemoryRestSeconds = told ? 15 : null }));
+        var asking = new HostAsks(origin, new HostNotes(origin, new ConsoleHarnessOutput(new StringWriter(), notes, verbose: false)), harness.Identity, TimeProvider.System);
+        var config = OneLeg(harness);
+        bool? counted = null;
+
+        config.Hosts.Wsl["Ubuntu"] = new WslHostConfig { RepositoryPath = "/home/dev/repo" };
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true, Here: HostId.Wsl("Ubuntu")) { Workload = Heavy },
+            origin: origin,
+            asks: asking,
+            ran: _ => counted = ChildrenTake.Current is not null);
+
+        var read = new List<MemoryNote?>();
+        var lines = new HostAgentLines("nonce", (kind, text) => read.Add(kind == MemoryNote.Kind ? MemoryNote.Read(text) : throw new InvalidOperationException(kind)));
+        Assert.All(notes.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries), line => Assert.False(lines.Error(line.TrimEnd('\r'))));
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(told, counted);
+        Assert.Equal(told ? [new MemoryNote(0, Ended: true)] : [], read);
+    }
+
+    /// <summary>
     /// A heavy program of a WSL leg that does not wait for a slot - a set-up's down command - is answered by this machine's first
     /// look: refused at once, every process slot held, never held back for one; the refusal ends with why the program is
     /// heavy, as its ask says. Red where this machine's ask drops why (LegRunService's ask, AdmissionRequest.Why).

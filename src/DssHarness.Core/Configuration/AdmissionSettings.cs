@@ -97,8 +97,8 @@ public sealed class AdmissionSettings
 
     /// <summary>
     /// How long, in seconds, after a heavy leg was let start a reading of the memory is not taken to show what that leg
-    /// takes, as <c>[least, most]</c>, the most used: a leg starts once each one let start before it has run that long or
-    /// ended, so two legs taking their slots together do not both start on one reading. <c>[0, 0]</c> waits for none. Up to
+    /// takes, as <c>[least, most]</c>: a leg starts once the memory of each one let start before it, of which nothing says what it takes, has not grown for the
+    /// least, or that one has run the most, or ended, so two legs taking their slots together do not both start on one reading. <c>[0, 0]</c> waits for none. Up to
     /// 0.7.2 it was a time picked at random between the two, waited before each start wherever another leg held a slot.
     /// </summary>
     public List<int>? SettleSeconds { get; init; }
@@ -253,6 +253,7 @@ public sealed class AdmissionSettings
                 TimeSpan.FromMinutes(merged.MaxWaitMinutes.Value),
                 (long)Math.Round(merged.MinFreeGiB.Value * DiskSpace.Gibibyte))
             {
+                SettleLeast = TimeSpan.FromSeconds(merged.SettleSeconds[0]),
                 ReclaimIdleBuilds = merged.ReclaimIdleBuilds.Value,
                 Processes = merged.Processes,
                 Agents = merged.Agents,
@@ -422,7 +423,7 @@ public sealed record AdmissionInForce(AdmissionRule Rule, IReadOnlyList<Admissio
 /// <summary>The rule one machine admits heavy legs by, every field decided and within its bounds.</summary>
 /// <param name="HeavyLegs">Heavy legs the machine runs at once, across every command.</param>
 /// <param name="MaxMemoryPercent">The memory in use a leg holding a slot starts below.</param>
-/// <param name="SettleMost">How long after a leg was let start a reading is not taken to show its memory: the settle's most seconds.</param>
+/// <param name="SettleMost">How long after a leg was let start a reading is not taken to show its memory, at most: the settle's most seconds.</param>
 /// <param name="Poll">The time between looks while a leg waits.</param>
 /// <param name="MaxWait">How long a leg waits before it is not admitted.</param>
 /// <param name="MinFreeBytes">The room a heavy leg's build leaves free on each filesystem it fills; 0 stops no build.</param>
@@ -439,6 +440,9 @@ public sealed record AdmissionRule(
     /// (<see cref="AdmissionSettings.ReclaimIdleBuilds"/>).
     /// </summary>
     public bool ReclaimIdleBuilds { get; init; }
+
+    /// <summary>How long the memory of a leg let start must not have grown for a reading to show it: the settle's least seconds.</summary>
+    public TimeSpan SettleLeast { get; init; } = TimeSpan.FromSeconds(AdmissionSettings.DefaultSettleLeastSeconds);
 
     /// <summary>
     /// Units of the process class the machine runs at once (<see cref="AdmissionSettings.Processes"/>), or

@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -475,6 +476,9 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
     {
         /// <summary>The path, the tree's root until the walk goes on.</summary>
         public string Path { get; set; } = root;
+
+        /// <summary>What the walk found there as it listed it; <see cref="PathKind.None"/> where it tells none.</summary>
+        public PathKind Kind { get; set; }
     }
 
     /// <summary>
@@ -488,7 +492,7 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
     /// <param name="root">The tree.</param>
     /// <param name="settled">Whether the reading answers for the tree having stood still.</param>
     /// <param name="walk">Reads it, saying where it is as it goes.</param>
-    private static async Task<T> WalkedAsync<T>(string root, bool settled, Func<Reached, Task<T>> walk)
+    private async Task<T> WalkedAsync<T>(string root, bool settled, Func<Reached, Task<T>> walk)
     {
         var reached = new Reached(root);
 
@@ -498,15 +502,56 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
         }
         catch (Exception ex) when (settled && ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw At() is { } path ? SyncRefusals.MovedAsRead(root, path, Went, ex) : SyncRefusals.Gone(root, ex);
+            throw At(ex) is { } path ? SyncRefusals.MovedAsRead(root, path, Went, ex) : SyncRefusals.Gone(root, ex);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            throw SyncRefusals.Unread(At() is { } path ? $"'{ReportText.Printable(path)}' could not be read in '{root}'" : $"'{root}' could not be read", ex);
+            var path = At(ex);
+            var unread = SyncRefusals.Unread(path is not null ? $"'{ReportText.Printable(path)}' could not be read in '{root}'" : $"'{root}' could not be read", ex);
+
+            if (!settled || path is null)
+            {
+                throw unread;
+            }
+
+            string? became;
+
+            try
+            {
+                became = Became();
+            }
+            catch (UntoldPathException untold)
+            {
+                // The way to it cannot be walked any more: said beside the reading's own failure, neither hiding the other.
+                throw KnownCauses.BesideFailure(unread, untold);
+            }
+
+            throw became is null ? unread : SyncRefusals.MovedAsRead(root, path, became, ex);
         }
 
-        // Where the walk was, relative to the tree; null for the tree itself.
-        string? At() => Relative(root, reached.Path) is var path && path != "." ? path : null;
+        // What stands now where the walk was, where that is another kind than it listed there: what was opened is not what was
+        // listed, which is why it failed. Null where it is as it was listed, or could not be read either.
+        string? Became()
+        {
+            try
+            {
+                return reached.Kind == PathKind.None ? null : _fileSystem.KindOf(reached.Path) switch
+                {
+                    PathKind.None => Went,
+                    var kind when kind == reached.Kind => null,
+                    PathKind.Link => "became a link",
+                    PathKind.Directory => "became a directory",
+                    _ => "became a file",
+                };
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return null;
+            }
+        }
+
+        // Where the walk was, relative to the tree - or the directory it was to come back to and found gone; null for the tree itself.
+        string? At(Exception met) => Relative(root, met is HeldAboveGoneException { FileName: { } gone } ? gone : reached.Path) is var path && path != "." ? path : null;
     }
 
     /// <summary>
@@ -519,6 +564,13 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
     /// The first walk: every file's entry, and where <paramref name="standings"/> is given, how each stood as it was
     /// about to be hashed. <paramref name="reached"/> is told where it is, before each look at the tree.
     /// </summary>
+    /// <remarks>
+    /// Each directory is entered by its one name in the one held above it, and each file opened by its name in the one it is
+    /// in (<see cref="HeldDirectory.Walk"/>): no path is walked again from the drive's root for a file, and a directory that
+    /// becomes a link while it is read - its tree is another's to write - leads the reading nowhere, for what is held stays
+    /// what was entered. Files are hashed beside each other, as many at once as this machine has processors: each is a wait
+    /// for the disk and then one processor's work, and every byte of every file is read.
+    /// </remarks>
     private async Task<(SyncManifest Manifest, HashSet<string> Links)> ReadAsync(
         string root,
         Func<string, bool> isWithheld,
@@ -527,8 +579,6 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
         Reached reached,
         CancellationToken cancellationToken)
     {
-        var entries = new Dictionary<string, SyncEntry>(StringComparer.Ordinal);
-
         if (!_fileSystem.IsDirectoryOrUnlooked(root))
         {
             return (SyncManifest.Empty(root), []);
@@ -539,75 +589,78 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
         var withholding = new List<string>();
         var repositories = new List<string>();
 
-        // The directories the manifest reads in which it named a file or a link: one holding none of these, no directory it
-        // goes into and something withheld is withholding.
-        var naming = new HashSet<string>(StringComparer.Ordinal);
+        // What the root holds, by name, as the walk lists it, for how the copy's names compare to be asked by
+        // (PathCase.InListed), never by a listing of the root again.
+        var rootHolds = new List<string>();
 
-        // The directories below the root the manifest reads that were listed holding no file: each one whose listing of
-        // directories then holds none is hollow. Every directory's files are listed before its directories are.
-        var fileless = new HashSet<string>(StringComparer.Ordinal);
+        // The directories gone into only for what the look asks: nothing in one, or below it, is read into the manifest.
+        var forTheLook = new HashSet<string>(StringComparer.Ordinal);
+        var entering = string.Empty;
+        var hidden = Hidden(root);
+        var hashing = new Hashing(cancellationToken);
 
-        // What the root holds, by name, as the walk lists it - its directories, then its files - for how the copy's names
-        // compare to be asked by (PathCase.InListed), never by a listing of the root again.
-        var rootDirectories = new List<string>();
-        var rootFiles = new List<string>();
-
-        // Each directory once, on the walk's own stack (Walk.Visit): a tree thousands of directories deep is read as a
-        // shallow one is, and no depth of it reaches past this thread's stack. A directory gone into only for what the
-        // look asks reads nothing into the manifest, and nor does any below it.
-        foreach (var directory in Walk.Visit([new Walked(root, ForTheLook: false)], directory => directory.Path, Children, comparer: StringComparer.Ordinal))
+        try
         {
-            reached.Path = directory.Path;
-
-            // Listed whole before any is looked at, as everywhere here: a listing the system ends part way is the
-            // directory's failure, and never said of the file listed before it.
-            var files = _fileSystem.EnumerateFiles(directory.Path, recursive: false).ToList();
-
-            if (string.Equals(directory.Path, root, StringComparison.Ordinal))
+            foreach (var step in HeldDirectory.WalkWhere(_fileSystem.Hold(root, root, make: false, root), Enters, Listed, cancellationToken))
             {
-                rootFiles.AddRange(files.Select(System.IO.Path.GetFileName).OfType<string>());
-            }
-            else if (files.Count == 0 && !directory.ForTheLook)
-            {
-                fileless.Add(directory.Path);
-            }
+                var directory = PathContainment.Forward(step.Relative);
+                var relative = Below(directory, step.Entry);
 
-            foreach (var file in files)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                reached.Path = file;
-
-                var relative = Relative(root, file);
-
-                look?.Met(relative);
-                Repository(directory, relative);
-
-                if (directory.ForTheLook || isWithheld(relative))
+                if (hidden(relative))
                 {
                     continue;
                 }
 
-                naming.Add(directory.Path);
+                (reached.Path, reached.Kind) = (Whole(root, relative), KindOf(step));
 
-                // A link is not followed, for a file as much as for a directory. Opening one reads
-                // whatever it points at, so a link committed to the repository and aimed outside it
-                // would have its target's bytes hashed here and written to another machine under the
-                // link's own name — the repository's content deciding what leaves this machine.
-                if (IsLink(file))
+                switch (step.Kind)
                 {
-                    links.Add(relative);
-                    continue;
+                    case HeldWalkKind.Entering:
+                        entering = relative;
+                        break;
+
+                    // A link put where a directory was listed is no directory of the tree's, as one listed is none.
+                    case HeldWalkKind.Fell when step.Why is LinkOnTheWayException:
+                        Linked(directory, relative);
+                        break;
+
+                    case HeldWalkKind.Fell or HeldWalkKind.Unread:
+                        ExceptionDispatchInfo.Throw(step.Why!);
+                        break;
+
+                    case HeldWalkKind.Met:
+                        if (step.Entry.Kind != PathKind.Directory)
+                        {
+                            Told(directory, relative);
+                        }
+
+                        if (step.Entry.Kind == PathKind.Link)
+                        {
+                            Linked(directory, relative);
+                        }
+                        else if (step.Entry.Kind == PathKind.File && !forTheLook.Contains(directory) && !isWithheld(relative))
+                        {
+                            await hashing.TakeAsync(relative, reached.Path, step.Directory, step.Entry, standings).ConfigureAwait(false);
+                        }
+
+                        break;
                 }
 
-                // Before its bytes: a write between the hash and the look would otherwise be recorded as how it stood.
-                if (standings is not null)
+                // A file that could not be read ends the reading, which has nothing more to say: the rest of the tree is not read for it.
+                if (hashing.Failed)
                 {
-                    standings[relative] = _fileSystem.StandingOf(file);
+                    break;
                 }
-
-                entries[relative] = await DescribeAsync(relative, file, cancellationToken).ConfigureAwait(false);
             }
         }
+        catch
+        {
+            // Every file it opened is closed before the failure is said; the first of theirs is not it.
+            await hashing.EndedAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        var entries = await hashing.EntriesAsync(reached).ConfigureAwait(false);
 
         links.Sort(StringComparer.Ordinal);
         hollow.Sort(StringComparer.Ordinal);
@@ -616,95 +669,204 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
 
         // How the copy's names compare, asked of the file system the tree is on where its root is, by the side that holds it -
         // by the names the walk listed the root holding.
-        var namesIgnoreCase = PathCase.ComparisonOf(PathCase.InListed(_fileSystem, System.IO.Path.GetFullPath(root), [.. rootDirectories, .. rootFiles]))
-            == StringComparison.OrdinalIgnoreCase;
+        var namesIgnoreCase = PathCase.ComparisonOf(PathCase.InListed(_fileSystem, System.IO.Path.GetFullPath(root), rootHolds)) == StringComparison.OrdinalIgnoreCase;
 
         return (
             new SyncManifest(root, entries) { Links = links, Hollow = hollow, Withholding = withholding, NamesIgnoreCase = namesIgnoreCase, Repositories = repositories },
             new HashSet<string>(links, StringComparer.Ordinal));
 
         // Told each entry of a directory: one named .git makes the directory, below the root, a repository's work tree.
-        void Repository(Walked directory, string relative)
+        void Told(string directory, string relative)
         {
-            if (!directory.ForTheLook && relative.EndsWith("/" + GitFile.Name, StringComparison.Ordinal))
+            look?.Met(relative);
+
+            if (directory.Length == 0)
             {
-                repositories.Add(relative[..^(GitFile.Name.Length + 1)]);
+                rootHolds.Add(relative);
+            }
+            else if (!forTheLook.Contains(directory) && relative.EndsWith("/" + GitFile.Name, StringComparison.Ordinal))
+            {
+                repositories.Add(directory);
             }
         }
 
-        // The directories the walk goes into below one, each met as it is listed: those the manifest reads, and those it
-        // withholds that the look goes into. A directory link is never gone into - inside the tree it would lead the walk
-        // round, and one that leaves the tree would put files outside it into the manifest - and is recorded where the
-        // manifest reads its directory.
-        List<Walked> Children(Walked directory)
+        // A link is not followed, for a file as much as for a directory. Opening one reads whatever it points at, so a link
+        // committed to the repository and aimed outside it would have its target's bytes hashed here and written to another
+        // machine under the link's own name - the repository's content deciding what leaves this machine.
+        void Linked(string directory, string relative)
         {
-            var children = new List<Walked>();
-
-            reached.Path = directory.Path;
-
-            var listed = _fileSystem.EnumerateDirectories(directory.Path).ToList();
-
-            if (string.Equals(directory.Path, root, StringComparison.Ordinal))
+            if (!forTheLook.Contains(directory) && !isWithheld(relative))
             {
-                rootDirectories.AddRange(listed.Select(System.IO.Path.GetFileName).OfType<string>());
+                links.Add(relative);
+            }
+        }
+
+        // Asked of each directory as the one it is in is listed: gone into where the manifest reads it, or the look asks.
+        bool Enters(HeldDirectory parent, HeldName entry, string directory)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            directory = PathContainment.Forward(directory);
+
+            var relative = Below(directory, entry);
+
+            if (hidden(relative))
+            {
+                return false;
             }
 
-            // Holding no file, no directory and no link: hollow.
-            if (listed.Count == 0 && fileless.Contains(directory.Path))
+            Told(directory, relative);
+
+            if (!forTheLook.Contains(directory) && !isWithheld(relative))
             {
-                hollow.Add(Relative(root, directory.Path));
+                return true;
             }
 
-            foreach (var child in listed)
+            return look?.Enters(relative) == true && forTheLook.Add(relative);
+        }
+
+        // What each directory below the root holds, listed once: nothing at all, which is hollow; or something, of which the
+        // manifest names no file and no link and goes into no directory, which is withholding - what it holds is all
+        // withheld, and its spelling is carried by this list alone.
+        IReadOnlyList<HeldName> Listed(HeldDirectory held)
+        {
+            IReadOnlyList<HeldName> holds = [.. held.Entries().Where(entry => !hidden(Below(entering, entry)))];
+
+            if (forTheLook.Contains(entering))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                reached.Path = child;
-
-                var relative = Relative(root, child);
-                look?.Met(relative);
-                Repository(directory, relative);
-
-                var withheld = directory.ForTheLook || isWithheld(relative);
-
-                if (withheld && look?.Enters(relative) != true)
-                {
-                    continue;
-                }
-
-                if (IsLink(child))
-                {
-                    if (!withheld)
-                    {
-                        links.Add(relative);
-                        naming.Add(directory.Path);
-                    }
-
-                    continue;
-                }
-
-                children.Add(new Walked(child, withheld));
+                return holds;
             }
 
-            // Read, not the root, neither hollow nor naming anything, and going into no directory it reads: what it holds is
-            // all withheld, and its spelling is carried by this list alone.
-            if (!directory.ForTheLook
-                && listed.Count + (fileless.Contains(directory.Path) ? 0 : 1) > 0
-                && !string.Equals(directory.Path, root, StringComparison.Ordinal)
-                && !naming.Contains(directory.Path)
-                && children.TrueForAll(child => child.ForTheLook))
+            if (holds.Count == 0)
             {
-                withholding.Add(Relative(root, directory.Path));
+                hollow.Add(entering);
+            }
+            else if (holds.All(entry => isWithheld(Below(entering, entry))))
+            {
+                withholding.Add(entering);
             }
 
-            return children;
+            return holds;
         }
     }
 
+    /// <summary>The path of <paramref name="entry"/> of <paramref name="directory"/>, as a manifest keys it: with forward separators, on every system.</summary>
+    /// <param name="directory">The directory it is in, as the held walk gives it; empty for the root.</param>
+    /// <param name="entry">The entry.</param>
+    private static string Below(string directory, HeldName entry)
+        => directory.Length == 0 ? entry.Said : $"{PathContainment.Forward(directory)}/{entry.Said}";
+
     /// <summary>
-    /// The second walk of <see cref="BuildSettledAsync"/>: each file the first walk would read, by how it stands now, each
-    /// directory once on the walk's own stack. A path the first found to be a link is passed over by name, and a directory
-    /// is asked again whether it is one: one that became a link is not followed, and the files below it read as gone.
-    /// <paramref name="reached"/> is told where it is, as the first walk tells it.
+    /// Whether an entry of the tree at <paramref name="root"/>, by its key, is kept from the work a reading is made for, and so
+    /// is not there (<see cref="IFileSystem.HiddenBelow"/>): a walk by held directories is the machine's own, whoever asks it.
+    /// </summary>
+    private Func<string, bool> Hidden(string root)
+        => _fileSystem.HiddenBelow(root) is { } hidden ? relative => hidden(relative.Replace('/', System.IO.Path.DirectorySeparatorChar)) : static _ => false;
+
+    /// <summary>What a step's entry was listed as, for what stands there now to be told from; none for one whose name is no UTF-8, by which nothing is asked again.</summary>
+    private static PathKind KindOf(HeldWalkStep step) => !step.Entry.Told ? PathKind.None : step.Kind == HeldWalkKind.Met ? step.Entry.Kind : PathKind.Directory;
+
+    /// <summary>The file or the directory a key of a manifest of <paramref name="root"/> names, in this system's separators.</summary>
+    private static string Whole(string root, string relative)
+        => System.IO.Path.Join(root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar));
+
+    /// <summary>
+    /// The files a walk opened, each hashed beside the others from the handle it was opened by, as many at once as this machine
+    /// has processors: the walk waits once that many are open, so it holds no more of a tree however many files it has.
+    /// </summary>
+    private sealed class Hashing(CancellationToken cancellationToken)
+    {
+        private readonly SemaphoreSlim _places = new(Environment.ProcessorCount);
+        private readonly List<(string Path, Task<SyncEntry> Entry)> _taken = [];
+        private volatile bool _failed;
+
+        /// <summary>Whether a file taken could not be read: said before that file is closed, so none is taken long after it.</summary>
+        public bool Failed => _failed;
+
+        /// <summary>Opens the file <paramref name="entry"/> names in the directory held, notes how it stands before a byte of it is read, and hashes it beside the walk.</summary>
+        public async Task TakeAsync(string relative, string whole, HeldDirectory held, HeldName entry, Dictionary<string, FileStanding?>? standings)
+        {
+            await _places.WaitAsync(cancellationToken).ConfigureAwait(false);
+            FileStream? opened = null;
+
+            try
+            {
+                if (!entry.Told)
+                {
+                    throw new IOException($"The name '{entry.Said}' is no UTF-8, which no copy can be given a file by.");
+                }
+
+                opened = held.OpenRead(entry.Name);
+
+                // Before its bytes: a write between the hash and the look would otherwise be recorded as how it stood.
+                if (standings is not null)
+                {
+                    standings[relative] = AsFile(held.StandingOf(opened, entry.Name));
+                }
+            }
+            catch
+            {
+                opened?.Dispose();
+                _ = _places.Release();
+                throw;
+            }
+
+            _taken.Add((whole, Task.Run(() => HashedAsync(relative, opened), CancellationToken.None)));
+        }
+
+        /// <summary>Every file's entry, by its path; the failure of the first of them, in the walk's order, that could not be read, <paramref name="reached"/> told which.</summary>
+        public async Task<Dictionary<string, SyncEntry>> EntriesAsync(Reached reached)
+        {
+            await EndedAsync().ConfigureAwait(false);
+
+            var entries = new Dictionary<string, SyncEntry>(StringComparer.Ordinal);
+
+            foreach (var (path, taken) in _taken)
+            {
+                (reached.Path, reached.Kind) = (path, PathKind.File);
+                var entry = await taken.ConfigureAwait(false);
+                entries[entry.Path] = entry;
+            }
+
+            return entries;
+        }
+
+        /// <summary>Ends once every file taken is closed, whatever became of it.</summary>
+        public Task EndedAsync() => Task.WhenAll(_taken.Select(taken => taken.Entry)).ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+        private async Task<SyncEntry> HashedAsync(string relative, FileStream opened)
+        {
+            try
+            {
+                await using (opened.ConfigureAwait(false))
+                {
+                    try
+                    {
+                        return await DescribedAsync(relative, opened, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _failed = true;
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                _ = _places.Release();
+            }
+        }
+    }
+
+    /// <summary>What tells a file written since from one standing as it was, of all a held look tells: its length and its times of writing and creation.</summary>
+    private static FileStanding? AsFile(HeldStanding? standing)
+        => standing is null ? null : new FileStanding(standing.Length, standing.Written, standing.Created) { Link = standing.Link };
+
+    /// <summary>
+    /// The second walk of <see cref="BuildSettledAsync"/>: each file the first walk would read, by how it stands now, asked by
+    /// its name in the directory held, each directory once. A path the first found to be a link is passed over by name, and one
+    /// that became a link is not followed, so the files below it read as gone. <paramref name="reached"/> is told where it is,
+    /// as the first walk tells it.
     /// </summary>
     private void Look(
         string root,
@@ -714,44 +876,26 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
         Reached reached,
         CancellationToken cancellationToken)
     {
-        foreach (var directory in Walk.Visit([root], directory => directory, Children, comparer: StringComparer.Ordinal))
+        var hidden = Hidden(root);
+
+        foreach (var step in HeldDirectory.Walk(_fileSystem.Hold(root, root, make: false, root), (entry, directory) => Read(Below(directory, entry)), cancellationToken))
         {
-            reached.Path = directory;
+            var relative = Below(step.Relative, step.Entry);
+            (reached.Path, reached.Kind) = (Whole(root, relative), KindOf(step));
 
-            foreach (var file in _fileSystem.EnumerateFiles(directory, recursive: false).ToList())
+            if (step.Kind is HeldWalkKind.Fell or HeldWalkKind.Unread && step.Why is not LinkOnTheWayException)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                reached.Path = file;
+                ExceptionDispatchInfo.Throw(step.Why!);
+            }
 
-                var relative = Relative(root, file);
-
-                if (!isWithheld(relative) && !links.Contains(relative))
-                {
-                    now[relative] = _fileSystem.StandingOf(file);
-                }
+            if (step is { Kind: HeldWalkKind.Met, Entry.Kind: PathKind.File } && Read(relative))
+            {
+                now[relative] = AsFile(step.Directory.StandingOf(step.Entry));
             }
         }
 
-        List<string> Children(string directory)
-        {
-            reached.Path = directory;
-
-            return [.. _fileSystem.EnumerateDirectories(directory).ToList().Where(child =>
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                reached.Path = child;
-
-                var relative = Relative(root, child);
-
-                return !isWithheld(relative) && !links.Contains(relative) && !IsLink(child);
-            })];
-        }
+        bool Read(string relative) => !hidden(relative) && !isWithheld(relative) && !links.Contains(relative);
     }
-
-    /// <summary>A directory the first walk goes into, and whether only for what its look asks, the manifest withholding it.</summary>
-    /// <param name="Path">The directory.</param>
-    /// <param name="ForTheLook">Whether it is gone into only for the look, so none of its files is read into the manifest.</param>
-    private readonly record struct Walked(string Path, bool ForTheLook);
 
     private async Task<SyncEntry> DescribeAsync(string relative, string file, CancellationToken cancellationToken)
     {
@@ -759,11 +903,16 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
 
         await using (stream.ConfigureAwait(false))
         {
-            var content = await FileContentHash.OfStreamAsync(stream, cancellationToken).ConfigureAwait(false);
-
-            // By the handle its bytes were read by: nothing more is opened or looked at for it.
-            return new SyncEntry(relative, stream.Length, content, UnfollowedFiles.ExecutableOf(stream));
+            return await DescribedAsync(relative, stream, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>What the manifest keeps of the file <paramref name="stream"/> reads: by the handle its bytes are read by, nothing more opened or looked at for it.</summary>
+    private static async Task<SyncEntry> DescribedAsync(string relative, Stream stream, CancellationToken cancellationToken)
+    {
+        var content = await FileContentHash.OfStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+
+        return new SyncEntry(relative, stream.Length, content, UnfollowedFiles.ExecutableOf(stream));
     }
 
     /// <summary>

@@ -364,8 +364,8 @@ public sealed class NinjaDependencyCheckTests
     }
 
     /// <summary>
-    /// gcc writes no dependency file for an assembler's <c>.s</c>, which it does not preprocess, so its object records nothing: it is excused where nothing in it can take another file in, by whatever way the assembler was measured to take one. One that
-    /// is preprocessed, by its name or its command, one whose command hands the assembler more, one another assembler is given, and one that is not there are not.
+    /// gcc writes no dependency file for an assembler's <c>.s</c>, which it does not preprocess, so its object records nothing: it is excused where nothing in it can take another file in, by whatever way the assembler was measured to take one. Where
+    /// something may, or the command hands the assembler more, the assembler is asked, and one that answers nothing leaves it said. One that is preprocessed, by its name or its command, one another assembler is given, and one that is not there recorded nothing.
     /// </summary>
     [Theory]
     [InlineData("w.s", "/* no words */\n\t.long 1 # chirp\n", "", true)]
@@ -402,7 +402,59 @@ public sealed class NinjaDependencyCheckTests
         var report = await Check(build, name);
 
         Assert.Equal(excused ? [Object(name)] : [], report.Excused.Keys);
-        Assert.Equal(excused ? [] : [Object(name)], report.WithoutHeaders);
+        var isAsked = !excused && name == "w.s" && text is not null && flags is not (null or "-x assembler-with-cpp");
+        Assert.Equal(excused || isAsked ? [] : [Object(name)], report.WithoutHeaders);
+        Assert.Equal(isAsked ? [new(Object(name), "may take in a file that is not known, for its assembler, '/usr/bin/cc', does not say which")] : [], report.Unrecorded);
+        Assert.Equal(excused, report.IsClean);
+    }
+
+    /// <summary>
+    /// What an assembler's source takes in is what its assembler says, asked by the object's own command without what starts the compiler, and none of what names the build's files: GNU's by its list, clang's, which has none, by what the macros ahead of the
+    /// source print, looked for where it runs and then where it is told. A file ninja makes the object again for is no matter; any other is told, whatever the object recorded. Nothing written for the asking is left.
+    /// </summary>
+    [Theory]
+    [InlineData("gnu", "w.s", false)]
+    [InlineData("gnu", "w.s", true)]
+    [InlineData("gnu", "w.S", false)]
+    [InlineData("clang", "w.s", false)]
+    [InlineData("clang", "w.s", true)]
+    [InlineData("clang", "w.S", false)]
+    [InlineData("passes over", "w.s", false)]
+    [InlineData("fails", "w.s", false)]
+    public async Task WhatAnAssemblersSourceTakesIn_IsWhatItsAssemblerSays(string kind, string name, bool isDeclared)
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteFile(Path.Combine("my src", name), "\t.include \"words.inc\"\n");
+        var taken = temp.WriteFile(Path.Combine("inc", "words.inc"), "\t.long 1\n");
+        var build = Manifest(
+            temp,
+            "gcc",
+            [
+                "rule ASM", "  depfile = $DEP_FILE", "  deps = gcc", $"  command = ccache /usr/bin/cc -DX -I../inc -MD -MT $out -MF $DEP_FILE -o $out -c $in",
+                $"build {Escape(ObjectPath(name))}: ASM {Escape(source)}{(isDeclared ? $" | {Escape(taken)}" : string.Empty)}", $"  DEP_FILE = {ObjectPath(name)}.d",
+            ]);
+        var before = Directory.GetFileSystemEntries(build, "*", SearchOption.AllDirectories);
+        var isRecorded = kind != "gnu" || name == "w.S";
+        var assembler = new Assembler(kind, $"{Object(name)}: #deps {(isRecorded ? $"1, deps mtime 1 (VALID)\n    {source}" : "0, deps mtime 1 (VALID)")}\n\n", source, taken);
+
+        var report = await new NinjaDependencyCheck(assembler, FileSystem(), new HostPlatform())
+            .CheckAsync(build, ProgramDirectories.None, UnreachedSaid.Nowhere, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Empty(report.WithoutHeaders);
+        var isKnown = kind is "gnu" or "clang";
+        Assert.Equal(isRecorded ? [] : [Object(name)], report.Excused.Keys);
+        Assert.Equal(isKnown ? [(Object(name), source, isDeclared ? string.Empty : taken)] : [], report.Assembled.Select(one => (one.Key, one.Value.Source, string.Join('|', one.Value.Files))));
+        Assert.Equal(isKnown ? [] : [new(Object(name), "may take in a file that is not known, for its assembler, '/usr/bin/cc', does not say which")], report.Unrecorded);
+        Assert.Equal(isKnown, report.IsClean);
+        Assert.Equal(before, Directory.GetFileSystemEntries(build, "*", SearchOption.AllDirectories));
+
+        // Each asked by the compiler itself, with what the build gave it and none of the build's own files written.
+        Assert.Equal(kind == "gnu" ? 1 : 2, assembler.Asked.Count);
+        Assert.All(assembler.Asked, asked =>
+        {
+            Assert.Equal(["-DX", "-I../inc"], asked.Take(2));
+            Assert.DoesNotContain(asked, word => word.StartsWith("-M", StringComparison.Ordinal) || word.Contains(ObjectPath(name), StringComparison.Ordinal));
+        });
     }
 
     /// <summary>A build line's own <c>deps</c> outranks its rule's, as ninja reads it.</summary>
@@ -848,6 +900,56 @@ public sealed class NinjaDependencyCheckTests
             .CheckAsync(build, ProgramDirectories.None, UnreachedSaid.Nowhere, cancellationToken: TestContext.Current.CancellationToken);
 
     private static PhysicalFileSystem FileSystem() => new(FilePermissionsFactory.Create());
+
+    /// <summary>A ninja that answers <paramref name="deps"/>, and an assembler that says as <paramref name="kind"/>'s does that <paramref name="source"/> takes in <paramref name="taken"/>.</summary>
+    private sealed class Assembler(string kind, string deps, string source, string taken) : IProcessRunner
+    {
+        public List<IReadOnlyList<string>> Asked { get; } = [];
+
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request.FileName == NinjaDependencyCheck.Program)
+            {
+                return Answer(0, deps);
+            }
+
+            Assert.EndsWith("cc", request.FileName, StringComparison.Ordinal);
+            var words = request.Arguments.ToList();
+            Asked.Add(words);
+
+            if (words.Find(word => word.StartsWith("-Wa,--MD,", StringComparison.Ordinal)) is { } listed)
+            {
+                if (kind == "gnu")
+                {
+                    // One that is preprocessed is handed on as a file of the compiler's own, gone by now.
+                    var given = source.EndsWith(".s", StringComparison.Ordinal) ? source : Path.Combine(Path.GetTempPath(), "gone.s");
+                    File.WriteAllText(Path.Combine(request.WorkingDirectory!, listed["-Wa,--MD,".Length..]), $"x.o: {Escaped(taken)} \\\n {Escaped(given)}\n");
+                }
+
+                return Answer(kind == "gnu" ? 0 : 1, string.Empty);
+            }
+
+            var text = File.ReadAllLines(Path.Combine(request.WorkingDirectory!, words[^1]));
+            var ahead = text.TakeWhile(line => !line.StartsWith('\t')).ToList();
+            Assert.EndsWith(Path.GetExtension(source), words[^1], StringComparison.Ordinal);
+
+            // What it includes beside itself is found where it stands; one that is not preprocessed includes nothing, and clang warns of an option it does not use.
+            Assert.Equal(source.EndsWith(".s", StringComparison.Ordinal) ? null : Path.GetDirectoryName(source), words.IndexOf("-iquote") is >= 0 and var quoted ? words[quoted + 1] : null);
+            Assert.Equal(1 + 127 + 63, ahead.Count(line => line.StartsWith(".macro ", StringComparison.Ordinal)));
+            Assert.Equal(["\t.include \"words.inc\""], text[ahead.Count..]);
+
+            var names = ahead.TakeLast(2).Select(line => line.Split('"')[1]).Append("words.inc");
+            return Answer(kind == "fails" ? 1 : 0, kind == "passes over" ? string.Empty : string.Concat(names.Select(name => $"dssharness-takes-in:{name}\n")));
+        }
+
+        private static string Escaped(string path) => path.Replace(" ", "\\ ", StringComparison.Ordinal);
+
+        private static Task<ProcessResult> Answer(int exitCode, string output) => Task.FromResult(new ProcessResult(exitCode, output, string.Empty, TimeSpan.Zero, TimedOut: false));
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
+    }
 
     /// <summary>A ninja whose <c>-t deps</c> answers <paramref name="output"/>.</summary>
     private sealed class DepsAnswer(string output) : IProcessRunner

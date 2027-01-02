@@ -147,7 +147,7 @@ internal sealed class ClangBinding
 
         static IEnumerable<(string Path, string Said)> Said(ClangUnitRecord? unit)
             => unit is null ? []
-                : unit.Shares.Select(share => (share.Path, share.Share)).Concat(unit.Problem is null ? [] : unit.Files.Select(path => (path, $"{unit.Failure}\0{unit.Problem}\0{unit.Main == path}")));
+                : unit.Shares.Select(share => (share.Path, share.Share)).Concat(unit.Takes.Where(_ => unit.Main.Length > 0).Select(taken => (unit.Main, $"takes\0{taken.Named.Name}\0{taken.Named.Line}\0{taken.Path}"))).Concat(unit.Problem is null ? [] : unit.Files.Select(path => (path, $"{unit.Failure}\0{unit.Problem}\0{unit.Main == path}")));
 
         static IEnumerable<string> Bodies(ClangUnitRecord? unit) => unit?.Shares.Select(share => share.Bodies).Where(share => share.Length > 0) ?? [];
 
@@ -296,6 +296,7 @@ internal sealed class ClangBinding
         {
             Bound = true,
             Lack = null,
+            Imports = [.. extract.Imports, .. ModulesOf(path, reading.Select(one => _units[one.Unit]))],
             References = [.. references.OrderBy(one => one.Key.Line).ThenBy(one => one.Key.Kind, StringComparer.Ordinal).ThenBy(one => one.Key.Name, StringComparer.Ordinal).ThenBy(one => one.Key.From, StringComparer.Ordinal).ThenBy(one => one.Key.Told)
                 .SelectMany(one => (IEnumerable<ExtractReference>)[new ExtractReference(QualifiedName.Of(one.Key.From), one.Key.Kind, one.Key.Name, one.Key.Line)
                 {
@@ -384,12 +385,18 @@ internal sealed class ClangBinding
         return own.Count > 0 || nodes.Count < 2 ? (nodes, []) : ([], nodes);
     }
 
+    /// <summary>The files that give the modules the file at <paramref name="path"/> takes in, as the units that compile it say: it takes in each as a source does a header, so what is done with one that includes a file is done with it.</summary>
+    private static IEnumerable<ExtractImport> ModulesOf(string path, IEnumerable<ClangUnitRecord> reading)
+        => reading.Where(unit => unit.Main == path).SelectMany(unit => unit.Takes).Where(taken => taken.Path.Length > 0).Select(taken => (taken.Named.Line, taken.Path)).Distinct().Order()
+            .Select(taken => new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Slashed(Path.GetRelativePath(Path.GetDirectoryName(path)!.Length > 0 ? Path.GetDirectoryName(path)! : ".", taken.Path)), taken.Line));
+
     /// <summary>All a binding says of a file, for its tag.</summary>
     internal static IEnumerable<string> Said(FileExtract file)
         => file.References.Select(reference => string.Join('\0', [reference.From.Whole(), reference.Kind, reference.Name, reference.Line.ToString(CultureInfo.InvariantCulture), .. reference.Targets ?? [], "?", .. reference.Perhaps ?? [], "new", .. reference.Constructor ?? []]))
             .Concat((file.Edges ?? []).Select(edge => $"{edge.From}\0{edge.To}\0{edge.Kind}\0{edge.Line}"))
             .Concat(file.Dynamic.Select(mark => $"{mark.Line}\0{mark.Why}\0{mark.Kind}\0{mark.ToolFailed}\0{mark.Unbound}"))
             .Concat(file.Programs is { } programs ? [.. programs.Around, "around", .. programs.Files] : [])
+            .Concat(file.Imports.Select(import => $"{import.Form}\0{import.Target}\0{import.Line}"))
             .Concat(file.Lack is { } lack ? [lack.Why] : []);
 
     /// <summary>

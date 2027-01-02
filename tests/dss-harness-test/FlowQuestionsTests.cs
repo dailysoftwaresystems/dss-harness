@@ -573,6 +573,7 @@ public sealed class FlowQuestionsTests
         [nameof(FlowQuestion.Plan)] = question => question.Plan = OrchestratorLayout.FixPlanNameOf(question.Id),
         [nameof(FlowQuestion.Blocks)] = question => question.SayItIsFixedNow(new FlowBlocker("one", "it stops", "a hole")),
         [nameof(FlowQuestion.Approves)] = question => question.Approves = new FlowApproves(["go"], [new FlowSubmodule("lib", "forge.example/team/lib")]),
+        [nameof(FlowQuestion.Before)] = question => question.Before = "two",
         [nameof(FlowQuestion.Withdrawn)] = question => question.WithdrawnFor("it was fixed"),
         [nameof(FlowQuestion.Problem)] = question => question.SayItIsFixedNow(new FlowBlocker("two", "it stops", "a hole")),
         [nameof(FlowQuestion.Give)] = question => question.Give(new FlowAnswerEntry("go", null, "person", null)),

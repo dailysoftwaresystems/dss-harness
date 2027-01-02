@@ -64,6 +64,7 @@ internal static class BuildCommand
                             : null,
                         ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                         Json = context.Json,
+                        BringsLeftBack = true,
                         UseStaged = arguments.GetValue(UseStagedOption),
                         Time = arguments.GetValue(TimeOption),
                         Here = arguments.GetValue(DispatchOptions.Here),

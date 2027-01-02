@@ -27,7 +27,8 @@ Where a line says that a step left no output, that thing was not read or did not
 ## What to do
 
 1. Say what kind of work this is, and name it in one line: that line becomes the title of the pull request.
-2. Say what the work will touch, from reading the code.
+2. Say what the work will touch, from reading the code, and under `reading` each place you read that matters to it, with
+   its lines and what stands there.
 3. Say whether the request brings an implementation plan, and where it is: in the request's own text, in a file the
    request names, or in the plan file given to the run.
 4. Say whether the request itself asks for something that exists to be refactored, rewritten or created again, and
@@ -44,18 +45,65 @@ Where a line says that a step left no output, that thing was not read or did not
    as a question to the person who has to lift it, with its choices, the one you recommend and its days, and a quick win
    beside them only where a sensible one exists.
 
+## How large the work is
+
+Once you know what is wrong, work through "The search for the kind" below, before you judge the size: its places are part of
+your answer, and nobody searches them again before the work is built or planned.
+
+In `size` you then judge the work. It is `small` only where all of this holds, and you can show each:
+
+- it has one cause, which you name with the line that shows it, or a red test;
+- one owner decides it, and every place of the kind is mended by the owner or by reading it - a place past the owner that
+  needs a change of its own makes the work larger, and so does a request that names several things to do;
+- nothing is left open: no question, no assumption that decides what is built, no blocker and no stop;
+- no public shape changes: no command, no key, no file format, no dependency, no words a person or an agent acts on, beyond what
+  the request itself asks for word for word.
+
+Everything else is `planned`, and so is work you are not sure of. That costs nothing you found: the planner begins with it.
+Say in `why` what makes it that, in a sentence a person reads in the run's report, and in `hours` about how many of a
+person's hours it takes, which decides nothing.
+
+Where it is small, you make it: you go on with this conversation, with a worktree to write in, once another agent has looked
+for places you missed. Give in `items` the one work item you will build, as a planner would give it: its class with its home, its
+sites, its searches by their numbers and `others`, the places you judged not the same; its universe; the files it owns, its
+tests among them; its tests, the one that is red without the mend among `newTests` where it is not there yet; its definition
+of done, by the rule for a definition of done below, the run's base commit being `{orient.startCommit}`. A machine checks it as it checks a plan's, and tells you here what it finds. Where the work is planned, or no code is to be
+written, `items` is empty.
+
+## The search for the kind
+
+{text.kind}
+
+## The universe this repository declares
+
+{text.closure}
+
+## A definition of done
+
+{text.done}
+
+## How the tests are run
+
+{text.affected}
+
 ## How recommendations are made in this repository
 
 {recommendations}
 
 ## What to return
 
-The title, the kind, your summary of the request, what it touches, the plan it brings, what it asks to have rebuilt,
+The title, the kind, your summary of the request, what it touches, what you read, the plan it brings, what it asks to have rebuilt,
 whether it approves its plan beforehand and in which words, what is still ambiguous after your questions and
 assumptions, the blockers and the stops. The planner is given each of these with your assumptions, so say a thing once,
 where it belongs.
 
-Done is when a planner could begin from your answer and the request without asking what was meant.
+The size, with the places of the kind; and the item, where the work is small.
+
+Done is when a planner, or you as the builder, could begin from your answer and the request without asking what was meant.
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

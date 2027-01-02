@@ -3,6 +3,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Execution;
@@ -314,7 +315,10 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
 
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"Selected legs share a build directory, so {ReportText.None(shared.Sum(group => group.Count()))} result would describe its own leg: {string.Join("; ", said)}");
+                $"Selected legs share a build directory, so {ReportText.None(shared.Sum(group => group.Count()))} result would describe its own leg: {string.Join("; ", said)}")
+            {
+                Mend = EndMend.OfFile(HarnessLayout.ConfigFileRelative),
+            };
         }
     }
 
@@ -513,6 +517,8 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
             Detail = reached.Detail,
             Named = reached.Named,
             Lacks = reached.Lacks,
+            Mend = reached.Mend,
+            PathTooLong = reached.PathTooLong,
             Emulated = leg.Emulated,
         };
 }

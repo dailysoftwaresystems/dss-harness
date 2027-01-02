@@ -131,7 +131,7 @@ public static class WorkflowStepTypes
         new("dependsOn", "steps this one waits for, by name, each declared before it among its siblings"),
         new("when", "an expression that says whether the step runs at all") { Reading = KeyReading.Expression },
         new("onFailure", "what a failure nothing handles does: stop, pause, continue, or recover - give it to the workflow's recover; absent, its group's, and at the top pause where the run's workflow declares a recover, else stop; never back to the step itself, which says retries"),
-        new("retries", "retries the step is given where it ends incomplete - a reasoning step also where its agent failed, on each model it may use; absent, maxRetries"),
+        new("retries", "retries the step is given where it ends incomplete - a reasoning step also on each model it may use - its launch begun anew where the agent failed, its answer sent back where it does not read or is no better, in one count; absent, maxRetries"),
         new("always", "run even where the dependencies did not reach this step - in a run a failure ended, whatever it left unfinished of them - once a session after the rest of it - one in a group's visit that has ended once in that visit - its when read then, never at a session's start or at an answer, so one whose failure ended the run is decided anew by the next session's run of it, and one whose failure asks is run once by a retry answered; one whose question is open - of its failure, or of its ending at a handler's or the recovery's bound - is left to its answer, drawn again by no session beside it"),
         new("alone", "run with nothing beside it: it waits until no step is at work, a reasoning step that changes no code among them, whose agent may still build, and none starts until it ends"),
         new("skippable", "a question about the step's failure offers skip, which ends it skipped and lets what depends on it go on"),
@@ -164,7 +164,7 @@ public static class WorkflowStepTypes
         new("useParentLimits", "which run's settings govern the used workflow's steps: true (the default) the calling run's, with each run-level key the used workflow declares said as not applied, or false the used workflow's own, key by key - a key is governed by the nearest such use around a step that declares it, and one none declares stays the run's - its budget and reporter carried and not applied, its pushCheckpoints and recommendations, a run's own, said as not applied too, and an amend refused, for an amend is a run's own"),
         new("forEach", "an expression yielding the work items the group runs its steps for, once each") { Reading = KeyReading.Expression },
         new("repeat", "the group's bound: when its iterations end, and what is left") { Keys = RepeatKeys },
-        new("gather", "members gathered from the group's steps into one list, named as its members read them"),
+        new("gather", "members gathered from the group's steps into one list, named as its members read them; of a use run for each work item, what it gives for every one"),
     ];
 
     /// <summary>Every type, in the order <c>help workflows</c> lists them.</summary>
@@ -214,7 +214,8 @@ public static class WorkflowStepTypes
                 new("ask", "the step may put its questions to a person; one that may not writes its assumptions down"),
                 new("askRounds", "how often a step that asks may ask before it goes on with what it has, from 1 to 5; absent, 2"),
                 new("backoffSeconds", $"seconds the step waits before it is tried again after its agent failed, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, the workflow's backoffSeconds"),
-                new("onPreExisting", $"the step of the flow's top level that triages each issue this step reports as there before the run; one that says raised: {WorkflowStep.RaisedByPreExisting}"),
+                OnPreExistingKey,
+                new("fromTriage", "in a visit of the recovery that mends older issues whose triage judged the mend small, the step goes on with that triage's conversation, so the agent that found the cause mends it; where the run's own triage judged the request small, that of the triage; anywhere else it begins its own work; it takes access: write and no resume"),
                 new("filesIssues", "the step's agent files, changes and closes the issues the repository keeps for later, with file_issue, amend_issue and close_issue, and search_issues gives it those too; it takes access: write, a step that goes on with this one's work is given the same and names it not, and where the repository keeps no anchor registry with citationRoots nothing is given"),
                 new("namesTests", $"which audit the step is, whose answer names tests for the run's work items in a list, {FlowTestNames.TestsMember}, of {{ {FlowTestNames.ItemMember}, {FlowTestNames.TestsMember} }}, that its schema requires: {Testing.Affected.AffectedNamers.PlanAudit}, before an item is built, whose names run in the item's test steps and at the gate; or {Testing.Affected.AffectedNamers.SelfAudit}, of what was built, whose names run at the next gate. One no change chose and that fails is told as one the code graph missed, with who named it"),
                 new("raised", $"{WorkflowStep.RaisedByPreExisting}: the step is raised once for each issue a step reports as there before the run, and never scheduled; {WorkflowStep.RaisedByPlan}: it is raised once for each question answered {FlowQuestions.Plan}, and its answer - a title, days and a plan - is written to a file the person is given"),
@@ -226,7 +227,7 @@ public static class WorkflowStepTypes
             ["read main where it only reads and names no commit", "write the tree of the agent it works in"],
             "maxReasoningAgents"),
         new("build", [.. LegKeys, KeepGoingKey], [], "red", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
-        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
+        new("test", [.. LegKeys, .. TestKeys, KeepGoingKey, OnPreExistingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
         new("run", [.. LegKeys, new("runner", "the predefined runner the step runs") { Required = true }, RunInputs, KeepGoingKey], ["inputs"], "red", "RunStepRunner: IRunnerLegs over LegRunService, HarnessConfig.WritingRunners, IAgentIsolation.ForExecutionAsync", ["run(tree)", "write(tree) where its runner says writesTree"], "maxParallelProcesses", LegsOutput(arms: false)),
         new(
             "check-mutations",
@@ -337,6 +338,7 @@ public static class WorkflowStepTypes
                 new("in", "the create-agent step whose agent's work it judges - its worktree, its stored streams, its fold - which it waits for through dependsOn") { Required = true },
                 new("classes", "an expression yielding the classes the item's plan declares") { Required = true, Reading = KeyReading.Expression },
                 new("record", "an expression yielding the closing record the builder answered") { Required = true, Reading = KeyReading.Expression },
+                new("testsChanged", "an expression yielding what the builder answered of the tests its change took out, had skipped or took an assertion of: each such test the change shows, against the commit base names, and the answer does not name as asked for by its work item is a problem of the record; absent, the tests are not looked at") { Reading = KeyReading.Expression },
                 new("arms", "the arms the item's own sweep runs, by id, written out or as an expression yielding them - held to the arms the record names, each class's own") { Reading = KeyReading.ListOrExpression },
                 new("base", "the commit the home's touches are counted from"),
                 new("touches", $"how many touches of a home by other work require a home audit; {DefaultTouches} where the file says nothing"),
@@ -626,6 +628,11 @@ public static class WorkflowStepTypes
         new("failOn", "what a red leg does: red (the default) or never"),
     ];
 
+    /// <summary>The key that names where the issues a step meets go: a reasoning step's, and a test step's.</summary>
+    private static KeyDescription OnPreExistingKey => new(
+        "onPreExisting",
+        $"the step of the flow's top level that triages each issue this step meets as there before the run - those a reasoning step reports, and the red tests of a work item's test step proved red without its changes, by no other work item found to need them, one issue for each cause; one that says raised: {WorkflowStep.RaisedByPreExisting}");
+
     /// <summary>The keys only a <c>test</c> takes, beyond the leg keys.</summary>
     private static IReadOnlyList<KeyDescription> TestKeys =>
     [
@@ -637,7 +644,7 @@ public static class WorkflowStepTypes
         new("exclude", "tests it leaves out, by name"),
         new("labels", "labels it selects its tests by"),
         new("skipBuild", "skip the build and test what is there"),
-        new(ShardSplit.ShardsKey, $"how many shards each of its legs' tests are split into, {ShardSplit.CountAllowed}, each a process of its own beside the others: absent or 1, one process; a leg whose tests make fewer units runs one for each. The step takes as many of the run's maxParallelProcesses as it has shards, of those free as it starts and at least one, and its legs together run no more shards at once than it took; see 'dssharness help shards'") { Reading = KeyReading.Expression },
+        new(ShardSplit.ShardsKey, $"how many shards each of its legs' tests are split into, {ShardSplit.CountAllowed}, or {ShardSplit.Auto}, as many as the maxParallelProcesses the step counts against, each a process of its own beside the others: absent or 1, one process; a leg whose tests make fewer units runs one for each. The step takes as many of the run's maxParallelProcesses as it has shards, of those free as it starts and at least one, and its legs together run no more shards at once than it took; see 'dssharness help shards'") { Reading = KeyReading.Expression },
         new(ShardSplit.IsolatedKey, $"reserved, beside {ShardSplit.ShardsKey} alone, and refused whatever it says: it {ShardSplit.IsolatedUnsupported}"),
     ];
 
@@ -742,7 +749,8 @@ public static class WorkflowStepTypes
     /// A test step's, which <paramref name="proved"/> its red legs, says of each red entry each red test with its verdict, its
     /// owner, why, whether it is red only in the combined code, each work item that selected it with how it came out in its
     /// own run, and how the run's red results say it, and why the leg's run may have failed beyond the tests it named, where
-    /// it may; and how many red tests each verdict holds, with where the proof is kept (<see cref="RedProof.Tell"/>).
+    /// it may; how many red tests each verdict holds, with where the proof is kept; and the older failures that block its work item,
+    /// each with the work items whose folded changes broke it, and whether they are all that fails it (<see cref="RedProof.Tell"/>).
     /// </summary>
     private static string LegsOutput(bool arms, bool proved = false) => ObjectOf(
         [
@@ -753,11 +761,11 @@ public static class WorkflowStepTypes
             [
                 ("leg", Text), ("verdict", Text), ("phase", TextOrNull), ("detail", Text), ("tail", ListOf(Text)), ("digest", DigestOutput), ("read", Text), ("log", TextOrNull),
                 .. arms ? new[] { ("arm", TextOrNull) } : [("failedUnits", FailedUnitsOutput), ("shards", ShardsOutput), (LegWhole.Name, WholeOutput)],
-                .. proved ? new[] { ("beyond", TextOrNull), ("tests", ProvedTestsOutput) } : [],
+                .. proved ? new[] { ("beyond", TextOrNull), ("olderTests", WholeNumber), ("tests", ProvedTestsOutput) } : [],
             ]))),
             ("runDirectory", TextOrNull),
             ("isolation", IsolationOutput),
-            .. proved ? new[] { ("proof", ObjectOrNullOf([.. FlowProofVerdicts.All.Select(verdict => (verdict, WholeNumber)), ("record", Text)])) } : [],
+            .. proved ? new[] { (FlowOlderFailure.Member, ListOf(ObjectOf(("title", Text), ("where", Text), ("description", Text), ("evidence", Text), ("brokenBy", ListOf(Text)), ("test", TextOrNull), ("legs", ListOf(Text))))), (FlowOlderFailure.Only, Flag), ("proof", ObjectOrNullOf([.. FlowProofVerdicts.All.Select(verdict => (verdict, WholeNumber)), ("record", Text)])) } : [],
 
             // A sweep's alone: what it says where its arms named none and nothing was swept, and the copy of a commit
             // it ran on, with what of it could not be taken away.
@@ -782,6 +790,7 @@ public static class WorkflowStepTypes
         ("errored", WholeNumber),
         ("timedOut", WholeNumber),
         ("crashed", WholeNumber),
+        ("older", WholeNumber),
         ("first", ObjectOrNullOf(("item", Text), ("kind", Text), ("tool", TextOrNull), ("framework", TextOrNull), ("id", TextOrNull), ("outcome", TextOrNull), ("code", TextOrNull), ("severity", TextOrNull), ("file", TextOrNull), ("line", WholeNumberOrNull), ("column", WholeNumberOrNull), ("symbol", TextOrNull), ("count", WholeNumber), ("log", WholeNumbersOrNull), ("stack", ListOf(Text)), ("message", Text))),
         ("items", ListOf(ObjectOf(("id", Text), ("kind", Text), ("said", Text), ("at", Text), ("log", WholeNumbersOrNull)))));
 
@@ -834,6 +843,7 @@ public static class WorkflowStepTypes
         ("hotspots", ListOf(ObjectOf(("class", Text), ("path", Text), ("touches", WholeNumber)))),
         ("touches", ListOf(ObjectOf(("class", Text), ("path", Text), ("byOthers", WholeNumber), ("all", WholeNumber)))),
         ("untold", ListOf(Text)),
+        ("testsChanged", ListOf(Text)),
         ("record", UntypedList));
 
     /// <summary>
@@ -941,7 +951,8 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What a test step's red entry says of each red test its proof judged (<see cref="RedProof.Tell"/>): the test, its
-    /// unit, verdict, owner and why, whether it is red only in the combined code, each work item that selected it with what
+    /// unit, verdict, owner and why, whether it is red only in the combined code, whether it is an older failure that blocks the step's work item, what failed, by the words an older failure is known by, with
+    /// what a build showed in its place without the item's changes, the older problem it is of, by its title and place (<see cref="OlderReds"/>), null for none, each work item that selected it with what
     /// selected it and how it came out in its own run - and why that is not known, where it is not - and what the run's red
     /// results say of it.
     /// </summary>
@@ -952,6 +963,9 @@ public static class WorkflowStepTypes
         ("owner", TextOrNull),
         ("why", Text),
         ("combinedOnly", Flag),
+        ("blocks", Flag),
+        ("failure", ObjectOf(("title", Text), ("where", Text), ("insteadOf", TextOrNull))),
+        (OlderReds.CauseMember, ObjectOrNullOf(("title", Text), ("where", Text))),
         ("selectedBy", ListOf(ObjectOf(("item", Text), ("name", Text), ("source", Text), ("path", ListOf(Text)), ("came", TextOrNull), ("verdict", TextOrNull), ("why", TextOrNull)))),
         ("said", Text)));
 

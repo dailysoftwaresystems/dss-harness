@@ -33,6 +33,7 @@ internal static class TestChild
             "echo-crlf" => EchoLinesEndedWithCrlf(standardOutput, arguments),
             "echo-stdin" => EchoStandardInput(standardOutput),
             "stdin-to-file" => StandardInputToFile(arguments),
+            "hold-file" => HoldFile(standardOutput, arguments),
             "read-line-then-watch" => ReadLineThenWatch(standardOutput, arguments),
             "read-lines-for" => ReadLinesFor(standardOutput, arguments),
             "close-input-then-sleep" => CloseInputThenSleep(arguments),
@@ -57,6 +58,7 @@ internal static class TestChild
             "say-wait-say" => SayWaitSay(standardOutput, standardError, arguments),
             "step-reaching-nothing" => StepReachingNothing(standardError),
             "say-pid-and-sleep" => SayPidAndSleep(standardOutput, arguments),
+            "work-in-silence" => WorkInSilence(),
             "say-pid-then" => SayPidThen(standardOutput, arguments),
             "contain-and-wait" => ContainAndWait(standardOutput, standardError, arguments),
             "contain-recorded-and-wait" => RecordedAndWait(standardOutput, standardError, arguments, scoped: false),
@@ -65,6 +67,7 @@ internal static class TestChild
             "interrupt-own-console" => InterruptOwnConsole(standardOutput),
             "print-code-page" => PrintCodePage(standardOutput),
             "print-parent" => PrintParent(standardOutput),
+            "start-through-the-tool" => StartThroughTheTool(standardOutput, arguments),
             "end-own-parent" => EndOwnParent(standardOutput),
             "lead-then" => LeadThen(arguments),
             "end-own-leader" => EndOwnLeader(standardOutput, arguments),
@@ -83,7 +86,7 @@ internal static class TestChild
             MachineWideLockProcessTests.Child => MachineWideLockProcessTests.HoldFromInside(standardOutput, arguments),
             HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
             HostPlatformTests.SystemFolderChild => HostPlatformTests.SystemFolderFromInside(standardOutput),
-            StartChannelTests.StartsInside => StartChannelTests.StartsFromInside(standardOutput),
+            StartChannelTests.StartsInside => StartChannelTests.StartsFromInside(standardOutput, arguments[0]),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),
@@ -213,6 +216,15 @@ internal static class TestChild
     {
         using var input = new StreamReader(Console.OpenStandardInput(), Utf8NoBom);
         File.WriteAllText(arguments[0], input.ReadToEnd(), Utf8NoBom);
+        return 0;
+    }
+
+    /// <summary>Holds the file <c>arguments[0]</c> names open, sharing no deletion of it, says so, and keeps it until it is ended.</summary>
+    private static int HoldFile(TextWriter output, string[] arguments)
+    {
+        using var held = new FileStream(arguments[0], FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        output.Write("held\n");
+        Thread.Sleep(Timeout.Infinite);
         return 0;
     }
 
@@ -783,7 +795,7 @@ internal static class TestChild
 
         for (var waited = Stopwatch.StartNew(); !File.Exists(arguments[0]); Thread.Sleep(20))
         {
-            if (waited.Elapsed > TimeSpan.FromMinutes(5))
+            if (waited.Elapsed > GivesUp)
             {
                 return 95;
             }
@@ -918,7 +930,7 @@ internal static class TestChild
     }
 
     /// <summary>
-    /// Writes <c>arguments[0]</c> and a line break to standard output in one write, waits - a minute at most - for the
+    /// Writes <c>arguments[0]</c> and a line break to standard output in one write, waits - as long as a child waits (<see cref="GivesUp"/>) - for the
     /// file <c>arguments[1]</c> to be there, then writes <c>arguments[2]</c> and a line break to standard error and ends
     /// with 0: a line of the error stream written at the moment its reader says, while what the output's one write held
     /// is being handed on.
@@ -929,7 +941,7 @@ internal static class TestChild
 
         var waited = Stopwatch.StartNew();
 
-        while (!File.Exists(arguments[1]) && waited.Elapsed < TimeSpan.FromMinutes(1))
+        while (!File.Exists(arguments[1]) && waited.Elapsed < GivesUp)
         {
             Thread.Sleep(5);
         }
@@ -948,6 +960,20 @@ internal static class TestChild
         error.Write(ReachedNothing + "\n");
 
         return Core.Processes.ContainExec.Failed;
+    }
+
+    /// <summary>Uses several processors and prints nothing until it is ended, as a program that tries one thing again and again does.</summary>
+    private static int WorkInSilence()
+    {
+        Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, _ =>
+        {
+            while (!Environment.HasShutdownStarted)
+            {
+                Thread.SpinWait(1000);
+            }
+        });
+
+        return 0;
     }
 
     /// <summary>Writes its own process id and sleeps for the milliseconds <c>arguments[0]</c> gives.</summary>
@@ -1169,6 +1195,19 @@ internal static class TestChild
     }
 
     /// <summary>
+    /// Starts a contained child through a process runner of its own, whose step is the tool <c>arguments[0]</c> names, and
+    /// writes the view this process has of the machine's processes and what the child ended with: the tool started by work it isolates.
+    /// </summary>
+    private static int StartThroughTheTool(TextWriter output, string[] arguments)
+    {
+        var runner = new Core.Processes.ProcessRunner(new Core.Platform.HostPlatform(), Core.Platform.FilePermissionsFactory.Create(), arguments[0]);
+        var ended = runner.RunAsync(TestHost.ChildRequest("exit", "7") with { Contained = true }).GetAwaiter().GetResult();
+        output.Write($"{new Core.Platform.ProcessView().Own}\n{ended.ExitCode}\n");
+
+        return 0;
+    }
+
+    /// <summary>
     /// Writes the process id of the process that started it: on Linux and macOS as the C library
     /// tells it, and on Windows as the process's own basic information records it.
     /// </summary>
@@ -1326,10 +1365,17 @@ internal static class TestChild
         return Process.Start(start) ?? throw new InvalidOperationException($"'{mode}' did not start.");
     }
 
-    /// <summary>Whether <paramref name="condition"/> came to hold within thirty seconds, looking again every twenty milliseconds.</summary>
+    /// <summary>
+    /// How long a child waits for what is to come before it ends rather than be left behind for ever: longer than any row waits
+    /// (<see cref="TestBound.Hang"/>), so on a slow machine it is the row that ends its wait and says what never came, and
+    /// never a child that gave up while its row still waited.
+    /// </summary>
+    private static readonly TimeSpan GivesUp = 2 * TestBound.Hang.Span;
+
+    /// <summary>Whether <paramref name="condition"/> came to hold before a child gives up (<see cref="GivesUp"/>), looking again every twenty milliseconds.</summary>
     private static bool Until(Func<bool> condition)
     {
-        for (var waited = TimeSpan.Zero; waited < TimeSpan.FromSeconds(30); waited += TimeSpan.FromMilliseconds(20))
+        for (var waited = Stopwatch.StartNew(); waited.Elapsed < GivesUp;)
         {
             if (condition())
             {

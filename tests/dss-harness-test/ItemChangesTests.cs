@@ -2956,6 +2956,9 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         public Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => graph.CheckAsync(request, paths, cancellationToken);
 
+        public Task<IReadOnlyDictionary<string, FileExtract>> ReadAloneAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+            => graph.ReadAloneAsync(request, paths, cancellationToken);
+
         public Func<string, Func<CharacterSet?>?> CharsetsOf(CodebaseGraphSync request) => graph.CharsetsOf(request);
 
         public Task DropViewAsync(OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)

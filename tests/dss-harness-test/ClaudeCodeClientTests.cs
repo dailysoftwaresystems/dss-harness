@@ -734,7 +734,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var big = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the big file")]) + "\n";
         Directory.CreateDirectory(Path.Combine(kit.Worktree, "src"));
         File.WriteAllText(Path.Combine(kit.Worktree, "src", "Big.cs"), big);
-        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Big.cs", big), ("src/Hub.cs", CodebaseGraphToolTests.HubFile(220)));
+        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Big.cs", big), ("src/Hub.cs", CodebaseGraphToolTests.HubFile(220, CodebaseGraphToolTests.Longer)));
         var tool = CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree));
         var lines = new List<DssHarness.Core.Agents.Runtime.GraphStepLine>();
         kit.Script([new JsonObject { ["calls"] = new JsonArray(
@@ -796,7 +796,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             .Single(toolNamed => toolNamed["name"]?.GetValue<string>() == AgentGraphSupport.ToolName);
 
         Assert.Equal(
-            ["find", "node", "related", "outline", "around", "impact", "body", "sites", "edit", "wholeFile"],
+            DssHarness.Core.Agents.Runtime.CodebaseGraphTool.Read.Concat([DssHarness.Core.Agents.Runtime.GraphOp.Edit, DssHarness.Core.Agents.Runtime.GraphOp.WholeFile]).Select(DssHarness.Core.Agents.Runtime.CodebaseGraphTool.NameOf),
             [.. schema["inputSchema"]!.AsObject()["properties"]!.AsObject()["op"]!.AsObject()["enum"]!.AsArray().Select(one => one!.GetValue<string>())]);
     }
 
@@ -952,9 +952,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var outline = tool.Queries.OutlineFile("src/Big.cs")!;
         Assert.Equal(
             string.Join('\n', [
-                "'src/Big.cs' is 222 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
+                "'src/Big.cs' is 222 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its name, or, if you need the file whole, say why with graph's wholeFile",
                 $"outline of src/Big.cs ({DssHarness.Core.Output.ReportText.Counted(outline.Count, "declaration")}):",
-                .. outline.Select(DssHarness.Core.Codebase.GraphLines.Of)]),
+                .. outline.Select(card => card.Start == card.End ? $" {card.Name} {card.Start}" : $" {card.Name} {card.Start}-{card.End}")]),
             sink.Of<ToolCallFinished>().First().Result);
 
         var outlinedLine = Assert.IsType<DssHarness.Core.Agents.Runtime.GraphOutlinedLine>(Assert.Single(lines.OfType<DssHarness.Core.Agents.Runtime.GraphOutlinedLine>()));
@@ -2651,8 +2651,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "w.txt", ["content"] = "written" } }) }]);
 
         AgentRunResult? told = null;
+        using var behind = await AgentToolRuntimeTests.MetAsync(untold);
 
-        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => kit.Client().RunAsync(kit.Run() with { Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => throw untold), Raised = ended => told = ended }, new Sink(), Token));
+        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => kit.Client().RunAsync(kit.Run() with { Graph = new AgentGraphSupport(null, Behind: behind), Raised = ended => told = ended }, new Sink(), Token));
 
         Assert.Same(untold, raised);
         Assert.Equal((AgentRunStatus.Failed, 1), (told!.Status, told.FilesWritten));
@@ -3634,7 +3635,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var untold = new UntoldPathException(Path.Combine(kit.Worktree, "w.txt"), kit.Worktree, "is a directory this process may not look in");
         kit.Script([new JsonObject { ["text"] = "first said" }, new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "w.txt", ["content"] = "written" } }) }]);
         AgentRunResult? told = null;
-        var run = kit.Run() with { Chat = true, Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => throw untold), Raised = ended => told = ended };
+        using var behind = await AgentToolRuntimeTests.MetAsync(untold);
+        var run = kit.Run() with { Chat = true, Graph = new AgentGraphSupport(null, Behind: behind), Raised = ended => told = ended };
         var sink = new Sink(@event =>
         {
             if (@event is AssistantMessage { Text: "first said" })

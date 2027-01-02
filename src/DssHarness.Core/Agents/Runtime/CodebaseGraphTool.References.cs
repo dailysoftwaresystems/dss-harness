@@ -54,16 +54,14 @@ public sealed partial class CodebaseGraphTool
 
     /// <summary>
     /// The section that shows <paramref name="references"/>, the first of <paramref name="kept"/>: how many there are, in how many files, by the
-    /// project or the top directory of each; then, a file once, each node of it that makes one by its handle, and beneath it each line that does,
-    /// as its code reads now. Those of a file the step may not read are left out, counted by <paramref name="left"/>. Null where none is kept.
+    /// project or the top directory of each; then, a file once, each declaration of it that makes one, with the lines that do (<see cref="GraphLines.ByFile"/>). Those of a file the step may not read are left out, counted by <paramref name="left"/>. Null where none is kept.
     /// </summary>
     /// <param name="on">The view the answer is made of.</param>
     /// <param name="of">What is counted, as the first line begins; empty where that line begins with the count.</param>
     /// <param name="references">The references, by path, then by the node that makes each, then by line.</param>
     /// <param name="kept">What the answer is narrowed to.</param>
     /// <param name="left">Told of each node left out.</param>
-    /// <param name="cancellationToken">Stops the reads of the files.</param>
-    private async Task<GraphSection?> ReferencesAsync(CodebaseGraphQueries on, string of, IEnumerable<GraphReference> references, Narrowed kept, Action<GraphCard> left, CancellationToken cancellationToken)
+    private GraphSection? ReferencesSaid(CodebaseGraphQueries on, string of, IEnumerable<GraphReference> references, Narrowed kept, Action<GraphCard> left)
     {
         var files = new List<(string Path, List<GraphReference> References)>();
 
@@ -98,34 +96,13 @@ public sealed partial class CodebaseGraphTool
             new($"{of}{ReportText.Counted(count, "reference")} in {ReportText.Counted(files.Count, "file")}{kept.Said}: {string.Join(", ", places)}", Lines: 0),
         };
 
-        var charsets = CharsetsNow();
-
-        foreach (var (path, made) in files)
+        entries.AddRange(GraphLines.ByFile(files.SelectMany(file => file.References).Select(reference => new GraphListed(reference.Path, on.TypeAndName(on.Outermost(reference.Holder)), reference.Line, string.Join(' ', new[]
         {
-            var (lines, _, _) = await ReadLinesAsync(path, cancellationToken, charsets).ConfigureAwait(false);
-            var printed = ReportText.Printable(path);
-            var block = CodeGraphIds.FileId(path);
-            entries.Add(new(printed, GoesOn: printed, Node: block));
-            string? holder = null;
+            reference.Through is { } through ? $"through {on.NameInType(through)}" : string.Empty,
+            CodeConfidences.Unsure(reference.Confidence) ? $"({reference.Confidence})" : string.Empty,
+        }.Where(word => word.Length > 0))))));
 
-            foreach (var reference in made)
-            {
-                if (holder != reference.Holder.Id)
-                {
-                    holder = reference.Holder.Id;
-                    var sure = CodeConfidences.Unsure(reference.Confidence) ? $" | {reference.Confidence}" : string.Empty;
-                    entries.Add(new($"  {reference.Holder.Handle} {ReportText.Printable(on.NameInType(reference.Holder))}{sure}{GraphLines.Through(reference.Through)}", Lines: 0, GoesOn: printed, Node: block));
-                }
-
-                if (reference.Line > 0)
-                {
-                    var code = lines is not null && reference.Line <= lines.Count ? $" {ReportText.Printable(lines[reference.Line - 1].Trim())}" : string.Empty;
-                    entries.Add(new($"    {reference.Line.ToString(CultureInfo.InvariantCulture)}{code}", Lines: 0, GoesOn: printed, Node: block));
-                }
-            }
-        }
-
-        return Section(null, entries, RelatedLines);
+        return Section(null, entries, int.MaxValue);
     }
 
     /// <summary>
@@ -143,7 +120,9 @@ public sealed partial class CodebaseGraphTool
         var path = Str(input, "path");
         var ask = new JsonObject { ["symbol"] = symbol, ["relation"] = relation, ["path"] = path };
 
-        return await PagedAsync(input, view, op, ask, $"{NameOf(op)} {ReportText.Printable(symbol)}", async (on, token) =>
+        return await PagedAsync(input, view, op, ask, $"{NameOf(op)} {ReportText.Printable(symbol)}", (on, _) => Task.FromResult(Answer(on)), cancellationToken).ConfigureAwait(false);
+
+        GraphAnswer Answer(CodebaseGraphQueries on)
         {
             if (names.Count > 1)
             {
@@ -161,13 +140,12 @@ public sealed partial class CodebaseGraphTool
             }
 
             var left = new HashSet<string>(StringComparer.Ordinal);
-            var shown = await ReferencesAsync(
+            var shown = ReferencesSaid(
                 on,
                 $"{(relation is null ? string.Empty : $"{relation} of ")}{ReportText.Printable(names[0])}, outside the repository: ",
                 on.ReferencesToOutside(names[0], relation is null ? GraphRelations.Naming : GraphRelations.Edges(relation)),
                 kept,
-                card => left.Add(card.Id),
-                token).ConfigureAwait(false);
+                card => left.Add(card.Id));
 
             var partly = on.NotBound.Of(new(null) { Names = [names[0].Split('.', ':', '\\')[^1]], Holds = kept.Holds, MayRead = MayRead, IsNone = shown is null });
 
@@ -175,6 +153,6 @@ public sealed partial class CodebaseGraphTool
             return shown is null
                 ? new GraphAnswer([$"{(relation is null ? "nothing names" : $"no node is {relation} of")} '{ReportText.Printable(names[0])}', outside the repository{kept.Said}{(relation is null ? string.Empty : "; node gives whatever names it")}"], [], Notes(left.Count), [], []).Partly(partly, 0)
                 : new GraphAnswer([], [shown], Notes(left.Count), [], []).Partly(partly, 0);
-        }, cancellationToken).ConfigureAwait(false);
+        }
     }
 }

@@ -113,7 +113,7 @@ internal static class FlowIssueGroup
     public static string Said((string Member, string Id) own, IReadOnlyList<(string Member, string Id, string Reporter, FlowPreExistingReport Issue)> others)
         => $"This visit checks {ReportText.Counted(others.Count + 1, "issue")}, each told as small. Check each as if it were the only one: search and read for it by itself, and prove it by a call of its own that shows that very issue, its file and its lines. That there are several is no reason for a thinner look at any.\n\n"
             + $"Answer with one member for each, holding all that 'What to return' asks of one issue: `{own.Member}` for the issue above, whose id is `{own.Id}`, and for each below the member it is given under. "
-            + $"Where you find one below larger than it was told - it is met today, it stops a step, it is critical, or it needs more than a short look - leave its member out and name it in `{Larger}`: a visit of its own checks it.\n"
+            + $"Where you find one below larger than it was told - it stops a step, it is critical, or it needs more than a short look - leave its member out and name it in `{Larger}`: a visit of its own checks it.\n"
             + string.Concat(others.Select(other =>
                 $"\n`{other.Member}`, whose id is `{other.Id}`, reported by `{other.Reporter}`:\n\n"
                 + $"- Title: {other.Issue.Title}\n- What is wrong: {other.Issue.Description}\n- Where: {other.Issue.Where}\n- What the step saw: {other.Issue.Evidence}\n"));

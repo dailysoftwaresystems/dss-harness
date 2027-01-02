@@ -950,33 +950,22 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             Edges = edges.Count > 0 ? [.. edges.Distinct()] : null,
             Imports = [.. imports.Distinct()],
             Dynamic = [.. marks.Distinct().OrderBy(mark => mark.Line)],
-        }).WithDigests(file.Whole);
+        }).OnWays().WithDigests(file.Whole);
     }
 
     /// <summary>
     /// Says of the references from <paramref name="from"/> on, made of the name at <paramref name="at"/>, what the reading says as the file is
-    /// loaded: that each gives what it names a value there, or that a variable of the file is made of what it names.
+    /// loaded: that each gives what it names a value there, or the way by which what it names has a say in a variable of the file.
     /// </summary>
     private static void Loaded(JsAsked asked, long at, List<ExtractReference> references, int from)
     {
-        var past = references.Count;
+        var gives = asked.Given.Contains(at);
+        int? way = !gives && asked.Ways.TryGetValue(at, out var its) ? its : null;
 
-        foreach (var variable in asked.Given.Contains(at) ? [] : asked.Made.GetValueOrDefault(at) ?? [])
+        for (var index = from; index < references.Count && (gives || way is not null); index++)
         {
-            for (var index = from; index < past; index++)
-            {
-                Work.Step();
-
-                if (references[index].From != variable && references[index].Targets?.Contains(variable.Whole()) != true)
-                {
-                    references.Add(references[index] with { From = variable });
-                }
-            }
-        }
-
-        for (var index = from; index < past && asked.Given.Contains(at); index++)
-        {
-            references[index] = references[index] with { Gives = true };
+            Work.Step();
+            references[index] = references[index] with { Gives = gives, Way = way };
         }
     }
 

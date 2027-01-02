@@ -99,8 +99,16 @@ public sealed class CodebaseAffected
         var unread = changes.Count == 0 ? [] : CodebaseAffectedLacks.Unread(queries, queries.Affecting, changes, [.. _ledTo.Values.SelectMany(led => led)], untold);
         _notReadIn = unread.SelectMany(lack => lack.Files).SelectMany(queries.Affecting.BuildersOf).ToHashSet(StringComparer.Ordinal);
         _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())], unread);
-        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. Beginnings(change).SelectMany(at => _places.Began(at).Concat(_places.BeganLacked(at)).Concat(_places.BeganFailed(at)))])]);
+        IReadOnlyList<IReadOnlyList<GraphStep>> begins = [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. Beginnings(change).SelectMany(at => _places.Began(at).Concat(_places.BeganLacked(at)).Concat(_places.BeganFailed(at)))])];
+        var began = new CodebaseAffectedWalk(_places, begins);
         _walk = began.Gated(IsListed);
+
+        if (LoadedAlone(_walk).Count(path => _places.RunFor(path, IsListed)) > 0)
+        {
+            began = new CodebaseAffectedWalk(_places, begins);
+            _walk = began.Gated(IsListed);
+        }
+
         _files = new(() => Unbounded!.Count > 0 ? ([], []) : FilesOf(began.Gated(place => IsListed(place) || EndOf(place) is not null)));
 
         for (var order = 0; order < changes.Count; order++)
@@ -278,7 +286,7 @@ public sealed class CodebaseAffected
             // Each place as the view with the changes names it: a function a second file defines now is its own file's there.
             var at = now.Named(place, then);
             var known = after.KindOfNode(CodebaseAffectedPlaces.IdOf(at)) is null ? [] : now.Steps(at).Select(step => step.To).ToHashSet(StringComparer.Ordinal);
-            var gone = then.Steps(place).Where(step => !IsRun(step.To) && !IsMade(step.To)).Select(Now).Where(step => !known.Contains(step.To)).ToList();
+            var gone = then.Steps(place).Where(step => !IsRun(step.To) && !IsMade(step.To) && !IsWay(step.To)).Select(Now).Where(step => !known.Contains(step.To)).ToList();
 
             if (gone.Count > 0)
             {
@@ -360,6 +368,20 @@ public sealed class CodebaseAffected
     private static bool IsHeld(CodebaseGraphQueries queries, GraphAffecting change)
         => change.Id is { } id ? queries.KindOfNode(id) is not null : queries.Files.ContainsKey(change.Path);
 
+    /// <summary>The files something of which that runs as they are loaded <paramref name="walk"/> comes to, and to no test that runs in them (<see cref="CodebaseAffectedPlaces.Load"/>).</summary>
+    private List<string> LoadedAlone(CodebaseAffectedWalk walk)
+    {
+        var loaded = walk.Reached.Select(CodebaseAffectedPlaces.Parsed).Where(place => place.As == CodebaseAffectedPlaces.Load).Select(place => CodeGraphIds.PathOf(place.Of)).OfType<string>().ToList();
+
+        if (loaded.Count == 0)
+        {
+            return loaded;
+        }
+
+        var run = walk.Reached.Where(IsListed).Select(TestAt).SelectMany(test => test.Files.Append(test.Path)).ToHashSet(StringComparer.Ordinal);
+        return [.. loaded.Where(path => !run.Contains(path))];
+    }
+
     private static bool IsRun(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Run;
 
     /// <summary>
@@ -367,6 +389,13 @@ public sealed class CodebaseAffected
     /// it no more runs none of them, and those it makes for another caller run there as they did.
     /// </summary>
     private static bool IsMade(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Made;
+
+    /// <summary>
+    /// Whether <paramref name="place"/> is a way a name comes to have a say in a variable of its file by, which another reading of the file
+    /// gives another number: what one gone leads to is told by the value the variable is given (<see cref="CodebaseAffectedLoaded"/>), and, where the
+    /// file writes the name as it did, by what that binds to now (<see cref="GraphAffecting.Names"/>).
+    /// </summary>
+    private static bool IsWay(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Way;
 
     /// <summary>
     /// Whether <paramref name="place"/> is of a test a runner's unit may be told to hold: not one made in a function nothing
@@ -1056,7 +1085,7 @@ public sealed record GraphAffecting(string Path)
 
     /// <summary>
     /// What of its declaration changed (<see cref="CodebaseCodeChanges"/>): <see cref="Making"/>, <see cref="Own"/>, <see cref="Printed"/>,
-    /// <see cref="MakingAndPrinted"/>, or
+    /// <see cref="MakingAndPrinted"/>, <see cref="Layout"/>, or
     /// <see langword="null"/> - a type's head, which what makes it, names it and is built on it meets; a member with a value it
     /// is made with, which what makes its type meets too; and any part, where that is not told.
     /// </summary>
@@ -1067,11 +1096,21 @@ public sealed record GraphAffecting(string Path)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Rebound { get; init; }
 
+    /// <summary>
+    /// The names, one space between, its code writes that bind otherwise than they did and have a say in what a variable of its file is given as
+    /// the file is loaded (<see cref="ExtractReference.Way"/>): what reads that variable meets it too. <see langword="null"/> where none does.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Names { get; init; }
+
     /// <summary>Only what runs as a value of a type is made: its primary constructor.</summary>
     public const string Making = "making";
 
     /// <summary>Only what a member's own code says and does, and nothing its type is made with.</summary>
     public const string Own = "own";
+
+    /// <summary>Only how a value of the type lies in memory: a field put in, taken out, moved or given another type.</summary>
+    public const string Layout = "layout";
 
     /// <summary>Only the order a record's values are declared in, which what its compiler prints one by goes by.</summary>
     public const string Printed = "printed";

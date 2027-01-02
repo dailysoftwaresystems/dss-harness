@@ -415,7 +415,7 @@ public static partial class ResultFiles
     /// rows says the worst of them.
     /// </summary>
     /// <param name="outcome">The result's <c>outcome</c>, as the file writes it.</param>
-    private static string? TrxFailedAs(string? outcome)
+    internal static string? TrxFailedAs(string? outcome)
         => outcome switch
         {
             "Failed" => "failed",

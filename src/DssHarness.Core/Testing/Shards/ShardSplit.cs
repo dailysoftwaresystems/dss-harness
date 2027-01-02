@@ -35,6 +35,9 @@ public sealed record ShardSplit(int Shards, int? Shard = null, bool Proves = fal
     /// <summary>A step's key that says how many shards its legs' tests run in.</summary>
     public const string ShardsKey = "shards";
 
+    /// <summary>The value of a step's <see cref="ShardsKey"/> that asks for as many shards as the step may run at once.</summary>
+    public const string Auto = "auto";
+
     /// <summary>A step's key that would give each shard its own instance of its leg's set-ups.</summary>
     public const string IsolatedKey = "isolatedShards";
 

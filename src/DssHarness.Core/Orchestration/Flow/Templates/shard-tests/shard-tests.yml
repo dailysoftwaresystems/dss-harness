@@ -30,6 +30,8 @@ texts:
   done: done.md
   issuesBefore: issues-before.md
   baseline: baseline.md
+  kind: kind.md
+  testsKept: tests-kept.md
   affected: affected.md
 advisor:
   agent: advisor

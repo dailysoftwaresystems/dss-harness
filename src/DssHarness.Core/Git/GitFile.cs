@@ -14,6 +14,10 @@ internal static class GitFile
     /// <summary>What a work tree calls its git directory, or the file that names it.</summary>
     public const string Name = ".git";
 
+    /// <summary>Whether <paramref name="path"/> ends at an entry of that name, in any case, as Windows opens it.</summary>
+    /// <param name="path">A path.</param>
+    internal static bool Names(string path) => Path.GetFileName(path.AsSpan()).Equals(Name, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The most bytes git reads of a <c>.git</c> file: one that holds more names no git directory to git, which refuses to read
     /// it (git's <c>read_gitfile_gently</c>, <c>READ_GITFILE_ERR_TOO_LARGE</c>, at one mebibyte).

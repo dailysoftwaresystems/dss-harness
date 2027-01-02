@@ -14,11 +14,12 @@ namespace DssHarness.Tests;
 public sealed partial class AgentToolRuntimeTests
 {
     /// <summary>
-    /// In a step that has a graph, each hit of a search inside a declaration of a file the graph parsed is given under that
-    /// declaration's line - the innermost that holds it, named as the graph names a node - the declaration's hits and their
-    /// context indented beneath it, said again only where a hit outside it came between; a hit outside every declaration, or
-    /// in a file the graph does not parse, is given as it is. The spans and hashes are the file's as it stands after an edit
-    /// the view was never synced by - its declarations read again - and a step with no graph answers exactly as before.
+    /// In a step that has a graph, each hit of a search inside a declaration of a file the graph parsed is given beneath that
+    /// declaration's name and lines - the innermost that holds it - and beneath its file's path, both once; a hit outside
+    /// every declaration, or in a file the graph does not parse, beneath the path alone. No signature, summary or hash is
+    /// given with them: they are the graph's to give. The lines are the file's as it stands after an edit
+    /// the view was never synced by - its declarations read again - and a step with no graph is given the same lines beneath
+    /// the path.
     /// </summary>
     [Fact]
     public async Task ASearchInAGraphStep_GivesEachHitUnderItsDeclaration_AsTheFileStandsNow()
@@ -34,46 +35,65 @@ public sealed partial class AgentToolRuntimeTests
         // An edit no sync followed: every line moved one down, and the body of Total changed.
         File.WriteAllText(geometry, "// formatted\n" + File.ReadAllText(geometry).Replace("var sum = 0.0;", "var sum = 0.5;", StringComparison.Ordinal));
         var text = File.ReadAllLines(geometry);
-        string Hit(int line) => $"src/Geometry.cs:{line.ToString(CultureInfo.InvariantCulture)}: {text[line - 1]}";
-        string Around(int line) => $"src/Geometry.cs-{line.ToString(CultureInfo.InvariantCulture)}- {text[line - 1]}";
+        string Hit(int line) => $" {line.ToString(CultureInfo.InvariantCulture)}: {text[line - 1]}";
+        string Around(int line) => $" {line.ToString(CultureInfo.InvariantCulture)}- {text[line - 1]}";
 
         const string Sought = @"\bsum\b|namespace Demo;|return Total";
         var found = await Call(graphed, AgentTools.SearchFiles, ("pattern", Sought), ("path", "src"));
         var total = Declared(tool.Queries, "Demo.Geometry.Total");
         var twice = Declared(tool.Queries, "Demo.Geometry.Twice");
 
-        // The header names the declaration as the file stands now: its new lines, and the hash those lines give.
+        // The declaration is named as the file stands now: by its new lines.
         Assert.NotSame(stale, tool.Queries);
         Assert.Equal((6, 15, CodeGraphIds.Digest(text, 6, 15)[..8]), (total.Start, total.End, total.Hash));
         Assert.NotEqual(was.Hash, total.Hash);
         Assert.True(found.Ok, found.Text);
         Assert.Equal(
             string.Join('\n', [
-                Hit(2),
-                GraphLines.Of(total), "  " + Hit(8), "  " + Hit(11), "  " + Hit(14),
-                GraphLines.Of(twice), "  " + Hit(19),
-                "src/Shapes.cs:1: namespace Demo;",
-                "src/notes.txt:1: the sum of the shapes"]),
+                "src/Geometry.cs", Hit(2),
+                " Geometry.Total 6-15", " " + Hit(8), " " + Hit(11), " " + Hit(14),
+                $" Geometry.Twice {twice.Start}-{twice.End}", " " + Hit(19),
+                "src/Shapes.cs", " 1: namespace Demo;",
+                "src/notes.txt", " 1: the sum of the shapes"]),
             found.Text);
 
-        // With context, each hit's lines around it are its declaration's, and the separator between two hits of one
-        // declaration is indented with them.
+        // With context, each hit's lines around it are its declaration's.
         var context = await Call(graphed, AgentTools.SearchFiles, ("pattern", "var sum|return sum|return Total"), ("glob", "src/Geometry.cs"), ("context", 1));
 
         Assert.Equal(
             string.Join('\n', [
-                GraphLines.Of(total), "  " + Around(7), "  " + Hit(8), "  " + Around(9), "  --", "  " + Around(13), "  " + Hit(14), "  " + Around(15),
-                "--",
-                GraphLines.Of(twice), "  " + Around(18), "  " + Hit(19), "  " + Around(20)]),
+                "src/Geometry.cs",
+                " Geometry.Total 6-15", " " + Around(7), " " + Hit(8), " " + Around(9), " " + Around(13), " " + Hit(14), " " + Around(15),
+                $" Geometry.Twice {twice.Start}-{twice.End}", " " + Around(18), " " + Hit(19), " " + Around(20)]),
             context.Text);
 
-        // A step with no graph answers as it always has.
+        // A step with no graph is given the same lines, beneath the path alone.
         Assert.Equal(
-            string.Join('\n', [Hit(2), Hit(8), Hit(11), Hit(14), Hit(19), "src/Shapes.cs:1: namespace Demo;", "src/notes.txt:1: the sum of the shapes"]),
+            string.Join('\n', ["src/Geometry.cs", Hit(2), Hit(8), Hit(11), Hit(14), Hit(19), "src/Shapes.cs", " 1: namespace Demo;", "src/notes.txt", " 1: the sum of the shapes"]),
             (await Call(plain, AgentTools.SearchFiles, ("pattern", Sought), ("path", "src"))).Text);
         Assert.Equal(
-            string.Join('\n', [Around(7), Hit(8), Around(9), "--", Around(13), Hit(14), Around(15), "--", Around(18), Hit(19), Around(20)]),
+            string.Join('\n', ["src/Geometry.cs", Around(7), Hit(8), Around(9), Around(13), Hit(14), Around(15), Around(18), Hit(19), Around(20)]),
             (await Call(plain, AgentTools.SearchFiles, ("pattern", "var sum|return sum|return Total"), ("glob", "src/Geometry.cs"), ("context", 1))).Text);
+    }
+
+    /// <summary>
+    /// A hit inside a lambda or a function a member holds is given beneath that member, whose name says what it is, once whatever
+    /// stands between its hits; a line that holds several members is their type's; and a range says of such a
+    /// member's part the member alone.
+    /// </summary>
+    [Fact]
+    public async Task AHitInsideAFunctionOfAMember_IsGivenBeneathTheMember()
+    {
+        const string Inner = "namespace Demo;\n\npublic static class Inner\n{\n    public static int Run()\n    {\n        System.Func<int, int> seek =\n            one => one + 1;\n"
+            + "        int Deep(int seek2)\n        {\n            return seek2;\n        }\n        return seek(Deep(1));\n    }\n    public static int Seek() => 1; public static int Seek3() => 2;\n}\n";
+        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Inner.cs", Inner));
+        var graphed = Narrowing(tree, CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree)), []);
+
+        Assert.Equal(
+            "src/Inner.cs\n Inner.Run 5-14\n  7:         System.Func<int, int> seek =\n  8:             one => one + 1;\n  9:         int Deep(int seek2)\n  11:             return seek2;\n  13:         return seek(Deep(1));",
+            (await Call(graphed, AgentTools.SearchFiles, ("pattern", "seek|one =>"), ("glob", "src/Inner.cs"))).Text);
+        Assert.StartsWith("src/Inner.cs\n Inner 3-16\n  15: ", (await Call(graphed, AgentTools.SearchFiles, ("pattern", "Seek"), ("glob", "src/Inner.cs"))).Text, StringComparison.Ordinal);
+        Assert.StartsWith("[part of Inner 3-16, Inner.Run 5-14]\n11\t", (await Call(graphed, AgentTools.ViewFile, ("path", "src/Inner.cs"), ("start_line", 11), ("end_line", 11))).Text, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -98,18 +118,21 @@ public sealed partial class AgentToolRuntimeTests
 
         var found = await Call(graphed, AgentTools.SearchFiles, ("pattern", "return"), ("path", "src"));
 
-        string Hit(string file, int line) => $"src/{file}:{line.ToString(CultureInfo.InvariantCulture)}: {File.ReadAllLines(Path.Combine(tree.Tree, "src", file))[line - 1]}";
-        string Head(string qualified) => GraphLines.Of(Declared(tool.Queries, qualified));
+        string Hit(string file, int line) => $"  {line.ToString(CultureInfo.InvariantCulture)}: {File.ReadAllLines(Path.Combine(tree.Tree, "src", file))[line - 1]}";
+        string Head(string qualified) => " " + Named(tool.Queries, Declared(tool.Queries, qualified));
 
         Assert.Equal([["src/Geometry.cs", "src/Shapes.cs"]], checks);
         Assert.True(found.Ok, found.Text);
         Assert.Equal(
             string.Join('\n', [
-                Head("Demo.Geometry.Total"), "  " + Hit("Geometry.cs", 14),
-                Head("Demo.Geometry.Twice"), "  " + Hit("Geometry.cs", 19),
-                Head("Demo.Circle.Area"), "  " + Hit("Shapes.cs", 15),
-                Head("Demo.Circle.Diameter"), "  " + Hit("Shapes.cs", 20),
-                Head("Demo.Generated.Square.Area"), "  " + Hit("Shapes.g.cs", 8)]),
+                "src/Geometry.cs",
+                Head("Demo.Geometry.Total"), Hit("Geometry.cs", 14),
+                Head("Demo.Geometry.Twice"), Hit("Geometry.cs", 19),
+                "src/Shapes.cs",
+                Head("Demo.Circle.Area"), Hit("Shapes.cs", 15),
+                Head("Demo.Circle.Diameter"), Hit("Shapes.cs", 20),
+                "src/Shapes.g.cs",
+                Head("Demo.Generated.Square.Area"), Hit("Shapes.g.cs", 8)]),
             found.Text);
 
         // The heads are the lines the files hold now: each declaration one line down.
@@ -117,12 +140,13 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
-    /// In a step that has a graph, a range of a file the graph parsed is headed by the declarations its lines meet - those
-    /// that hold them among them, each named as the graph names a node - before the lines a step with no graph is given;
-    /// a range that meets none, and a range of a file the graph does not parse, is given as it is.
+    /// In a step that has a graph, a range of a file the graph parsed says first which declarations it is a part of - each that
+    /// begins before it or goes on after it, by its name and its lines - before the lines a step with no graph is given; one
+    /// that is whole within the range is there to read, and is not said. A range that is a part of none, and a range of a file
+    /// the graph does not parse, is given as it is.
     /// </summary>
     [Fact]
-    public async Task ARangeViewInAGraphStep_IsHeadedByTheDeclarationsItsLinesMeet()
+    public async Task ARangeViewInAGraphStep_SaysTheDeclarationsItIsAPartOf()
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync();
         var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
@@ -137,16 +161,22 @@ public sealed partial class AgentToolRuntimeTests
 
         var (headed, lines) = await RangeAsync("src/Geometry.cs", 15, 19);
 
-        Assert.Equal(
-            string.Join('\n', [
-                AgentToolRuntime.RangeDeclarations,
-                "  " + GraphLines.Of(Declared(queries, "Demo.Geometry")),
-                "  " + GraphLines.Of(Declared(queries, "Demo.Geometry.Twice")),
-                lines]),
-            headed);
+        var (type, twice) = (Declared(queries, "Demo.Geometry"), Declared(queries, "Demo.Geometry.Twice"));
+
+        // Twice begins and ends within the range, and its type goes on around it.
+        Assert.Equal((16, 19), (twice.Start, twice.End));
+        Assert.Equal($"[part of Geometry {type.Start}-{type.End}]\n{lines}", headed);
+
+        // One that goes on after the range, and one that begins before it.
+        foreach (var (start, end) in new[] { (15, 18), (17, 19), (17, 18) })
+        {
+            var (part, given) = await RangeAsync("src/Geometry.cs", start, end);
+            Assert.Equal($"[part of Geometry {type.Start}-{type.End}, Geometry.Twice 16-19]\n{given}", part);
+        }
+
         Assert.StartsWith("15\t\n16\t    public static double Twice(IShape shape)\n", lines, StringComparison.Ordinal);
 
-        // The namespace a file declares is no declaration a range is headed by, and a text file the graph reads none of.
+        // The namespace a file declares is no declaration a range is said to be a part of, and a text file the graph reads none of.
         var (outside, outsidePlain) = await RangeAsync("src/Geometry.cs", 1, 2);
         var (zoo, zooPlain) = await RangeAsync("docs/zoo.txt", 1, 1);
 
@@ -177,22 +207,16 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Equal(("src/Geometry.cs", (string?)null), (tool.PathOf(geometry), tool.PathOf(other.Combine("src", "Geometry.cs"))));
         Assert.True(own.Ok, own.Text);
         Assert.StartsWith("15\t\n16\t    public static double Twice(IShape shape)\n", own.Text, StringComparison.Ordinal);
-        Assert.Equal(
-            string.Join('\n', [
-                AgentToolRuntime.RangeDeclarations,
-                "  " + GraphLines.Of(Declared(queries, "Demo.Geometry")),
-                "  " + GraphLines.Of(Declared(queries, "Demo.Geometry.Twice")),
-                own.Text]),
-            beside.Text);
+        Assert.Equal($"{AgentToolRuntime.PartOf([Named(queries, Declared(queries, "Demo.Geometry"))])}\n{own.Text}", beside.Text);
     }
 
     /// <summary>
-    /// A range whose head of declarations would take the page past its room gives its lines only as far as the head and
-    /// they fit, the first always given, and says where to ask again - its head naming exactly the declarations the lines
-    /// given meet - so no answer passes a page however many declarations a range meets.
+    /// What a range says of the declarations it is a part of is charged to the page with its lines: a range longer than a page
+    /// gives its lines as far as the two fit, and says where to ask again - naming exactly the declarations the lines given
+    /// are a part of, whatever the range asked - so no answer passes a page.
     /// </summary>
     [Fact]
-    public async Task ARangeHeadedByManyDeclarations_IsHeldWithinAPage_TheRestAskedForAgain()
+    public async Task ARangeThatSaysItsDeclarations_IsHeldWithinAPage_TheRestAskedForAgain()
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Many.cs", ManyMembers(800)));
         var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
@@ -206,77 +230,52 @@ public sealed partial class AgentToolRuntimeTests
         Assert.True(match.Success, rest);
 
         var last = int.Parse(match.Groups["last"].Value, CultureInfo.InvariantCulture);
-        var met = queries.OutlineFile("src/Many.cs")!.Where(card => CodeNodeKinds.Declarations.Contains(card.Kind) && card.Start <= last).ToList();
         var given = (await Call(plain, AgentTools.ViewFile, ("path", "src/Many.cs"), ("start_line", 1), ("end_line", last))).Text;
 
         Assert.Equal(last + 1, int.Parse(match.Groups["next"].Value, CultureInfo.InvariantCulture));
         Assert.InRange(last, 2, 804);
         Assert.InRange(headed.Length, 1, PageRoom.ModelAnswer);
-        Assert.Equal(string.Join('\n', [AgentToolRuntime.RangeDeclarations, .. met.Select(card => "  " + GraphLines.Of(card)), given, rest]), headed);
+        Assert.Equal(string.Join('\n', [AgentToolRuntime.PartOf([Named(queries, Declared(queries, "Demo.Many"))]), given, rest]), headed);
     }
 
     /// <summary>
-    /// A range of one line that 800 declarations begin on - a file written on one line, as a bundled one is - has a head
-    /// that alone passes a page: it is charged to the room on the first line too, and never sent over it - the head and the
-    /// line are the call's answer, kept whole and given a page at a time by read_result, each page within a page's room,
-    /// a page that begins among the declarations giving the head's line again, said as going on - and the pages together
-    /// hold the head's line, every declaration once and in order, and the line. Red with the first line given whatever its
-    /// head, which sends the whole as one page several times a page's room.
+    /// A range whose first line, with the declarations it is a part of said before it, passes a page is never sent over it: the
+    /// two are the call's answer, kept whole and given a page at a time by read_result, each page within a page's room, and
+    /// the pages together hold the line whole. Red with the first line given whatever is said before it.
     /// </summary>
     [Fact]
-    public async Task ARangeWhoseHeadAlonePassesAPage_IsPagedByReadResult_NeverSentOverTheRoom()
+    public async Task ARangeWhoseFirstLineAndDeclarationsPassAPage_IsPagedByReadResult_NeverSentOverTheRoom()
     {
-        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Bundle.cs", OneLineMembers(800)));
+        const string Start = "    // ";
+        var wide = Start + new string('w', KeptResults.Room - "5\t".Length - 1 - Start.Length);
+        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Wide.cs", $"namespace Demo;\n\npublic static class Wide\n{{\n{wide}\n    public static int One() => 1;\n}}\n"));
         var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
         var graphed = Narrowing(tree, CodebaseGraphToolTests.Tool(tree, queries), []);
         var plain = OverTree(tree, graph: null);
-        var met = queries.OutlineFile("src/Bundle.cs")!.Where(card => CodeNodeKinds.Declarations.Contains(card.Kind)).ToList();
-        var line = (await Call(plain, AgentTools.ViewFile, ("path", "src/Bundle.cs"), ("start_line", 1), ("end_line", 1))).Text;
-        List<string> expected = [AgentToolRuntime.RangeDeclarations, .. met.Select(card => "  " + GraphLines.Of(card)), line];
 
-        var found = await Call(graphed, AgentTools.ViewFile, "bundle", ("path", "src/Bundle.cs"), ("start_line", 1), ("end_line", 1));
+        // The line alone is a page, given whole.
+        Assert.Equal($"5\t{wide}", (await Call(plain, AgentTools.ViewFile, ("path", "src/Wide.cs"), ("start_line", 5), ("end_line", 5))).Text);
 
-        // Every declaration begins on the line, and their head alone is more than a page.
-        Assert.Equal(801, met.Count);
-        Assert.All(met, card => Assert.Equal(1, card.Start));
-        Assert.InRange(met.Sum(card => GraphLines.Of(card).Length + 3), PageRoom.ModelAnswer + 1, int.MaxValue);
+        var found = await Call(graphed, AgentTools.ViewFile, "wide", ("path", "src/Wide.cs"), ("start_line", 5), ("end_line", 5));
+        var said = $"[part of Wide 3-7]\n5\t{wide}";
+
         Assert.True(found.Ok, found.Text);
-        Assert.Equal(AgentCallRecords.ResultFile(_step, "bundle"), found.File);
-        Assert.Equal(string.Join('\n', expected), File.ReadAllText(found.File!));
-
-        var first = found.Text.Split('\n');
-        var pages = int.Parse(first[0].Split(' ')[3], CultureInfo.InvariantCulture);
-        List<string> given = [.. first.Skip(1)];
-
-        Assert.Equal($"page 1 of {pages.ToString(CultureInfo.InvariantCulture)} · {expected.Count.ToString(CultureInfo.InvariantCulture)} results · ask read_result with id: 'bundle', page: 2 for the next · the whole is '{found.File}'", first[0]);
-        Assert.InRange(pages, 2, int.MaxValue);
+        Assert.Equal(AgentCallRecords.ResultFile(_step, "wide"), found.File);
+        Assert.Equal(said, File.ReadAllText(found.File!));
         Assert.InRange(found.Text.Length, 1, PageRoom.ModelAnswer);
+        Assert.StartsWith("page 1 of 2 · 2 results · ask read_result with id: 'wide', page: 2 for the next", found.Text, StringComparison.Ordinal);
 
-        for (var page = 2; page <= pages; page++)
-        {
-            var next = (await Call(graphed, AgentTools.ReadResult, $"bundle_{page.ToString(CultureInfo.InvariantCulture)}", ("id", "bundle"), ("page", page))).Text;
-            var lines = next.Split('\n').Skip(1).ToList();
+        var second = (await Call(graphed, AgentTools.ReadResult, "wide_2", ("id", "wide"), ("page", 2))).Text;
 
-            Assert.InRange(next.Length, 1, PageRoom.ModelAnswer);
-
-            // A page that begins among the declarations begins with the head's line again, said as going on.
-            if (expected[given.Count].StartsWith("  ", StringComparison.Ordinal))
-            {
-                Assert.Equal($"{AgentToolRuntime.RangeDeclarations} … goes on", lines[0]);
-                lines.RemoveAt(0);
-            }
-
-            given.AddRange(lines);
-        }
-
-        Assert.Equal(expected, given);
+        Assert.InRange(second.Length, 1, PageRoom.ModelAnswer);
+        Assert.Equal(wide.Count(letter => letter == 'w'), (found.Text + second).Split('\n').Where(line => !line.StartsWith("page ", StringComparison.Ordinal)).Sum(line => line.Count(letter => letter == 'w')));
     }
 
     /// <summary>
     /// A search whose grouped answer passes a page is kept whole and given a page at a time by read_result, as every search
-    /// is: each page begins with 'page k of n', each holds whole lines, a page that begins at a hit beneath a declaration
-    /// begins with the declaration's line again, said as going on, and one that begins at a declaration's line begins with
-    /// it alone - and the pages together hold every declaration's line and every hit beneath it once and in order, nothing
+    /// is: each page begins with 'page k of n', each holds whole lines, every page after the first begins with the file's path
+    /// again, said as going on, and one that begins at a hit beneath a declaration with the declaration's line again after
+    /// it - and the pages together hold every declaration's line and every hit beneath it once and in order, nothing
     /// dropped.
     /// </summary>
     [Fact]
@@ -287,7 +286,7 @@ public sealed partial class AgentToolRuntimeTests
         var graphed = Narrowing(tree, CodebaseGraphToolTests.Tool(tree, queries), []);
         var text = File.ReadAllLines(Path.Combine(tree.Tree, "src", "Many.cs"));
         var members = queries.OutlineFile("src/Many.cs")!.Where(card => card.Kind == CodeNodeKinds.Member).ToList();
-        List<string> expected = [.. members.SelectMany(card => new[] { GraphLines.Of(card), $"  src/Many.cs:{card.Start.ToString(CultureInfo.InvariantCulture)}: {text[card.Start - 1]}" })];
+        List<string> expected = ["src/Many.cs", .. members.SelectMany(card => new[] { " " + Named(queries, card), $"  {card.Start.ToString(CultureInfo.InvariantCulture)}: {text[card.Start - 1]}" })];
 
         var found = await Call(graphed, AgentTools.SearchFiles, "grouped", ("pattern", "=> "), ("glob", "src/Many.cs"));
 
@@ -307,6 +306,9 @@ public sealed partial class AgentToolRuntimeTests
         {
             var next = (await Call(graphed, AgentTools.ReadResult, $"read_{page.ToString(CultureInfo.InvariantCulture)}", ("id", "grouped"), ("page", page))).Text.Split('\n');
             var lines = next.Skip(1).ToList();
+
+            Assert.Equal("src/Many.cs … goes on", lines[0]);
+            lines.RemoveAt(0);
 
             // Each declaration holds one hit: a page that begins at a hit begins inside the group the page before ended with
             // the line of, and gives that line again first.
@@ -331,10 +333,10 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
-    /// A search whose hits beneath one declaration pass a page gives each page after the first the declaration's line
-    /// again, exactly, said as going on before the hits it goes on with - counted as no result, each page within a page of
-    /// an answer - and every hit once and in order across the pages; the same search in a step with no graph gives its hits
-    /// as they are, page by page, with no declaration's line and no blocks kept beside its result.
+    /// A search whose hits beneath one declaration pass a page gives each page after the first the file's path and the
+    /// declaration's line again, exactly, said as going on before the hits it goes on with - counted as no result, each page
+    /// within a page of an answer - and every hit once and in order across the pages; the same search in a step with no graph
+    /// gives its hits page by page beneath the path alone.
     /// </summary>
     [Fact]
     public async Task AGroupedSearchWhoseHitsPassAPage_GivesTheirDeclarationsLineAgainOnEveryLaterPage()
@@ -345,7 +347,7 @@ public sealed partial class AgentToolRuntimeTests
         var plain = OverTree(tree, graph: null);
         var text = File.ReadAllLines(Path.Combine(tree.Tree, "src", "Long.cs"));
         var sum = Declared(queries, "Demo.Long.Sum");
-        var hits = Enumerable.Range(0, text.Length).Where(at => text[at].Contains("// tally", StringComparison.Ordinal)).Select(at => $"src/Long.cs:{(at + 1).ToString(CultureInfo.InvariantCulture)}: {text[at]}").ToList();
+        var hits = Enumerable.Range(0, text.Length).Where(at => text[at].Contains("// tally", StringComparison.Ordinal)).Select(at => $" {(at + 1).ToString(CultureInfo.InvariantCulture)}: {text[at]}").ToList();
 
         async Task<List<string[]>> PagesAsync(AgentToolRuntime runtime, string id)
         {
@@ -364,22 +366,22 @@ public sealed partial class AgentToolRuntimeTests
         }
 
         var grouped = await PagesAsync(graphed, "long");
-        var again = $"{GraphLines.Of(sum)} … goes on";
+        var named = " " + Named(queries, sum);
 
         Assert.Equal(1500, hits.Count);
         Assert.InRange(grouped.Count, 3, int.MaxValue);
-        Assert.StartsWith($"page 1 of {grouped.Count.ToString(CultureInfo.InvariantCulture)} · 1501 results · ", grouped[0][0], StringComparison.Ordinal);
-        Assert.Equal(GraphLines.Of(sum), grouped[0][1]);
-        Assert.All(grouped.Skip(1), page => Assert.Equal(again, page[1]));
+        Assert.StartsWith($"page 1 of {grouped.Count.ToString(CultureInfo.InvariantCulture)} · 1502 results · ", grouped[0][0], StringComparison.Ordinal);
+        Assert.Equal(["src/Long.cs", named], grouped[0][1..3]);
+        Assert.All(grouped.Skip(1), page => Assert.Equal(["src/Long.cs … goes on", $"{named} … goes on"], page[1..3]));
         Assert.All(grouped, page => Assert.InRange(page.Sum(line => line.Length + 1) - 1, 1, PageRoom.ModelAnswer));
-        Assert.Equal([GraphLines.Of(sum), .. hits.Select(hit => "  " + hit)], grouped.SelectMany((page, at) => page.Skip(at == 0 ? 1 : 2)));
+        Assert.Equal(hits.Select(hit => " " + hit), grouped.SelectMany(page => page.Skip(3)));
         Assert.True(File.Exists(TextBlocks.FileOf(AgentCallRecords.ResultFile(_step, "long"))));
 
         var ungrouped = await PagesAsync(plain, "long_plain");
 
-        Assert.StartsWith($"page 1 of {ungrouped.Count.ToString(CultureInfo.InvariantCulture)} · 1500 results · ", ungrouped[0][0], StringComparison.Ordinal);
-        Assert.Equal(hits, ungrouped.SelectMany(page => page.Skip(1)));
-        Assert.False(File.Exists(TextBlocks.FileOf(AgentCallRecords.ResultFile(_step, "long_plain"))));
+        Assert.StartsWith($"page 1 of {ungrouped.Count.ToString(CultureInfo.InvariantCulture)} · 1501 results · ", ungrouped[0][0], StringComparison.Ordinal);
+        Assert.Equal(hits, ungrouped.SelectMany(page => page.Skip(2)));
+        Assert.Equal(["src/Long.cs", .. Enumerable.Repeat("src/Long.cs … goes on", ungrouped.Count - 1)], ungrouped.Select(page => page[1]));
     }
 
     /// <summary>
@@ -405,7 +407,7 @@ public sealed partial class AgentToolRuntimeTests
 
     /// <summary>
     /// A step that has a graph is told, in view_file's and search_files' own descriptions, how the graph is in their
-    /// answers - a range headed by its declarations, a search's hits under theirs, and where its reads are narrowed a whole
+    /// answers - a range said to be a part of its declarations, a search's hits under theirs, and where its reads are narrowed a whole
     /// read answered with the file's outline - and a step with no graph, or whose graph was never built, is told nothing of it.
     /// </summary>
     [Fact]
@@ -458,7 +460,7 @@ public sealed partial class AgentToolRuntimeTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"A range of `view_file` (`{nameof(AgentToolRuntime)}.RangeAsync`) is headed (`{nameof(AgentToolRuntime)}.{nameof(AgentToolRuntime.RangeDeclarations)}`) by the declarations the lines it gives meet (`{nameof(GraphFileDeclarations)}.{nameof(GraphFileDeclarations.Meeting)}`)",
+            $"A range of `view_file` (`{nameof(AgentToolRuntime)}.RangeAsync`) says first (`{nameof(AgentToolRuntime)}.{nameof(AgentToolRuntime.PartOf)}`) which declarations the lines it gives are a part of (`{nameof(GraphFileDeclarations)}.{nameof(GraphFileDeclarations.Meeting)}`)",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -486,11 +488,9 @@ public sealed partial class AgentToolRuntimeTests
             + string.Concat(Enumerable.Range(1, count).Select(at => $"        total += 1; // tally {at.ToString("D4", CultureInfo.InvariantCulture)}\n"))
             + "        return total;\n    }\n}\n";
 
-    /// <summary>A C# class of <paramref name="count"/> members written whole on its file's one line, as a bundled file is: every declaration begins on line 1.</summary>
-    private static string OneLineMembers(int count)
-        => "namespace Demo; public static class Bundle { "
-            + string.Concat(Enumerable.Range(0, count).Select(at => $"public static int M{at.ToString("D3", CultureInfo.InvariantCulture)}()=>{at.ToString(CultureInfo.InvariantCulture)}; "))
-            + "}\n";
+    /// <summary>What an answer names <paramref name="card"/>'s declaration by beside its file: its name after its type's, and its lines.</summary>
+    private static string Named(CodebaseGraphQueries view, GraphCard card)
+        => $"{view.NameInType(card)} {card.Start.ToString(CultureInfo.InvariantCulture)}{(card.End > card.Start ? $"-{card.End.ToString(CultureInfo.InvariantCulture)}" : string.Empty)}";
 
     /// <summary>
     /// Every read of a graph's view a tool call makes waits on that call's stop - the hard stop, with the turn's cut where the

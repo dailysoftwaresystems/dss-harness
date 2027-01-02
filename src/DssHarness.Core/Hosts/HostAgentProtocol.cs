@@ -52,7 +52,7 @@ public static class HostAgentProtocol
     /// and its own version. With the number left as it was, the same host refuses the request over
     /// whichever field it happens not to know, which says nothing about why.
     /// </remarks>
-    public const int Version = 35;
+    public const int Version = 43;
 
     /// <summary>
     /// How often, in seconds, the machine that asked writes <see cref="BeatLine"/> on the input it holds open while a run
@@ -75,6 +75,18 @@ public static class HostAgentProtocol
 
     /// <summary>What a beat writes: anything read on the input counts as one, and this says what it is to whoever reads a capture.</summary>
     public const string BeatLine = CommandName + ": beat";
+
+    /// <summary>
+    /// Whether <paramref name="line"/>, read on an input after its first request, is a further request
+    /// (<see cref="HostAgentRequest.Further"/>): one line of JSON, an object, as no beat and no answer begins.
+    /// </summary>
+    /// <param name="line">A line of the input.</param>
+    public static bool IsRequestLine(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        return line.StartsWith('{');
+    }
 
     /// <summary>
     /// The beat the machine that asked writes for <paramref name="request"/> while it holds its input open, as the request
@@ -976,6 +988,13 @@ public sealed class HostAgentRequest
     public bool AsksForSlots { get; init; }
 
     /// <summary>
+    /// For a leg of a WSL distribution, after how many seconds without growth the memory it takes there is at rest: the command then counts that memory, which is the memory of the
+    /// machine that asked, and tells that machine of it as it runs (<see cref="Execution.MemoryNote"/>). Run only; <see langword="null"/> where nothing is to be told.
+    /// </summary>
+    /// <remarks>Carried beside the command, as its run is, for the same reason.</remarks>
+    public int? MemoryRestSeconds { get; init; }
+
+    /// <summary>
     /// Whether the leg waits there for a lock another run on the host holds, saying so, instead of ending refused-locked: it
     /// is a leg of an orchestrator run, which has nobody to run it again (<see cref="Runs.LegRunRequest.WaitsForLocks"/>).
     /// Run only.
@@ -1045,6 +1064,14 @@ public sealed class HostAgentRequest
     /// </summary>
     public int HoldSeconds { get; init; }
 
+    /// <summary>
+    /// Whether the machine that asked may ask further requests on the input it holds open, once this one is answered: each one
+    /// line of JSON between the beats, run in this same agent and marked by its own nonce, until one says no more follows or
+    /// the input ends. A login and a start of the tool then serve all a sync asks of its host, however many pieces and files
+    /// it carries. The first carries the beat and what keeps the host awake for all of them. Run requests that are not held only.
+    /// </summary>
+    public bool Further { get; init; }
+
     /// <summary>The nonce of the held run a <see cref="HostAgentRequestKind.Resume"/> request takes up again.</summary>
     public string? ResumeOf { get; init; }
 
@@ -1089,7 +1116,7 @@ public sealed class HostAgentRequest
     /// where to measure the room to an info request; a hold of the host awake to a hold request; the command that keeps the
     /// host awake, with its environment and directories, to a run or hold request; the directory, the command, its run and
     /// that run's priority, its shards and slots, a WSL leg's drive, admission and distributions, a hold, and a build
-    /// directory cleared first, to a run request; a held run's asker, room and runs left to a held run request; the run
+    /// directory cleared first, to a run request; further requests, to a run request that is not held; a held run's asker, room and runs left to a held run request; the run
     /// taken up, and the lines read of it, to a request to take a held run up again; a beat to a run request or one to take
     /// a held run up again; and a nonce to any but a request to take a held run up again, which names its run by the run's
     /// own.
@@ -1117,6 +1144,7 @@ public sealed class HostAgentRequest
         (bool Belongs, string Whose) runOrHold = (run || hold, "a run or hold request");
         (bool Belongs, string Whose) runOnly = (run, "a run request");
         (bool Belongs, string Whose) heldOnly = (held, "a held run request");
+        (bool Belongs, string Whose) unheldOnly = (run && !held, "a run request that is not held");
         (bool Belongs, string Whose) resumeOnly = (resume, "a request to take a held run up again");
         (bool Belongs, string Whose) beating = (run || resume, "a run request or one to take a held run up again");
         (bool Belongs, string Whose) named = (!resume, "an info, run or hold request");
@@ -1142,6 +1170,7 @@ public sealed class HostAgentRequest
             ("shardsAtOnce", ShardsAtOnce is not null, runOnly),
             ("asksForShards", AsksForShards, runOnly),
             ("asksForSlots", AsksForSlots, runOnly),
+            ("memoryRestSeconds", MemoryRestSeconds is not null, runOnly),
             ("waitsForLocks", WaitsForLocks, runOnly),
             ("diskImageDrive", DiskImageDrive is not null, runOnly),
             ("machineAdmission", MachineAdmission is not null, runOnly),
@@ -1150,6 +1179,7 @@ public sealed class HostAgentRequest
             ("nonce", Nonce is not null, named),
             ("holdSeconds", HoldSeconds > 0, runOnly),
             ("clearBuildDirectory", ClearBuildDirectory, runOnly),
+            ("further", Further, unheldOnly),
             ("asker", Asker is not null, heldOnly),
             ("room", Room is not null, heldOnly),
             ("left", Left.Count > 0, heldOnly),
@@ -1259,6 +1289,15 @@ public sealed record HostAgentInfo
     /// or why it could not be read - answered by the host, which is the one that reads it as it admits its legs.
     /// </summary>
     public Configuration.MachineSettingsAnswer? MachineSettings { get; init; }
+
+    /// <summary>The heavy legs that stand on the host, as its own dispatch queue holds them; <see langword="null"/> where it keeps none.</summary>
+    public HeavyLine? HeavyLine { get; init; }
+
+    /// <summary>
+    /// Why the host cannot tell what a leg's processes there take of the memory, as it read its own just now (<see cref="Processes.ChildrenTake.Unread"/>);
+    /// <see langword="null"/> where it can.
+    /// </summary>
+    public string? MemoryUnread { get; init; }
 }
 
 /// <summary>
@@ -1273,6 +1312,7 @@ public sealed record Dispatch
         int? shardsAtOnce,
         bool asksForShards,
         bool asksForSlots,
+        TimeSpan? memoryRests,
         bool waitsForLocks,
         string? diskImageDrive,
         string? nonce,
@@ -1286,6 +1326,7 @@ public sealed record Dispatch
         ShardsAtOnce = shardsAtOnce;
         AsksForShards = asksForShards;
         AsksForSlots = asksForSlots;
+        MemoryRests = memoryRests;
         WaitsForLocks = waitsForLocks;
         Answers = answers;
         DiskImageDrive = diskImageDrive;
@@ -1328,6 +1369,9 @@ public sealed record Dispatch
     /// <summary>Whether each heavy program of the leg's starts here only once that machine holds a slot for it - see <see cref="HostAgentRequest.AsksForSlots"/>.</summary>
     public bool AsksForSlots { get; }
 
+    /// <summary>After how long without growth the memory the leg takes here is at rest, where that machine is told of it - see <see cref="HostAgentRequest.MemoryRestSeconds"/>.</summary>
+    public TimeSpan? MemoryRests { get; }
+
     /// <summary>Whether the leg waits here for a lock another run holds - see <see cref="HostAgentRequest.WaitsForLocks"/>.</summary>
     public bool WaitsForLocks { get; }
 
@@ -1362,7 +1406,7 @@ public sealed record Dispatch
     /// <param name="answers">What the machine that asked answers on its input; none, where none is read.</param>
     /// <exception cref="HarnessException">
     /// The request names its run by what is no run id, its run's priority below the least a run has, its shards at once
-    /// below one, or a blank drive: refused, and nothing it asks for runs.
+    /// below one, its memory's rest below no seconds, or a blank drive: refused, and nothing it asks for runs.
     /// </exception>
     public static Dispatch Of(HostAgentRequest request, HostAnswers? answers = null)
     {
@@ -1391,6 +1435,13 @@ public sealed record Dispatch
                 string.Create(CultureInfo.InvariantCulture, $"the request names its leg's shards at once as {shards}, and at least one always may run"));
         }
 
+        if (request.MemoryRestSeconds is < 0)
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                string.Create(CultureInfo.InvariantCulture, $"the request names the seconds its leg's memory rests after as {request.MemoryRestSeconds}, and they are 0 or more"));
+        }
+
         if (request.DiskImageDrive is { } drive && string.IsNullOrWhiteSpace(drive))
         {
             throw new HarnessException(HarnessExit.UsageError, "the request names a blank drive as where WSL keeps the distribution's disk");
@@ -1408,6 +1459,7 @@ public sealed record Dispatch
             request.ShardsAtOnce,
             request.AsksForShards,
             request.AsksForSlots,
+            request.MemoryRestSeconds is { } rests ? TimeSpan.FromSeconds(rests) : null,
             request.WaitsForLocks,
             request.DiskImageDrive,
             request.Nonce,

@@ -258,4 +258,24 @@ public sealed class BuildDirectoryRemoval(RunLock runLock, IFileSystem fileSyste
 
         return held;
     }
+
+    /// <summary>
+    /// Removes <paramref name="directory"/>, below <paramref name="root"/>, and says what that freed, added up as each file went: one
+    /// walk, where <see cref="Delete"/> measures first and leaves what it cannot measure. A file another name holds still counts nothing.
+    /// </summary>
+    /// <param name="fileSystem">Removes it.</param>
+    /// <param name="root">The tree it is in, which nothing of the removal is followed out of.</param>
+    /// <param name="directory">The directory; nothing where it is not there.</param>
+    /// <exception cref="IOException">It could not be removed; what was removed before it stays removed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same, for want of leave.</exception>
+    public static long DeleteCounting(IFileSystem fileSystem, string root, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var freed = new HeldFreed();
+
+        UnfollowedFiles.DeleteDirectory(fileSystem, root, directory, freed);
+
+        return freed.Bytes;
+    }
 }

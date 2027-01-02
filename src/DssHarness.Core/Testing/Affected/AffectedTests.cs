@@ -174,7 +174,7 @@ public static class AffectedTests
         }
 
         // Only a unit of the listing is ever chosen, by itself: a strategy's answer is held to it.
-        var chooser = new Chooser(listing);
+        var chooser = new Chooser(listing, strategy.TakesWhole);
         var elsewhere = new List<string>();
         var unbuilt = new List<string>();
         var reached = new List<AffectedTest>();
@@ -208,7 +208,7 @@ public static class AffectedTests
                 }
                 else
                 {
-                    var left = narrowed ? " - the leg's excludes, labels or a host's remoteExcludes may leave it out of what its command runs" : string.Empty;
+                    var left = narrowed ? " - the leg's excludes, labels, a host's remoteExcludes or, inside an isolation, its ownIsolation may leave it out of what its command runs" : string.Empty;
                     reached.Add(reach.Test);
                     unheld.Add(reach.Test);
                     doubts.Add(new AffectedDoubt(AffectedDoubtKinds.Match, reach.Test.Path, $"no unit {strategy.Runner} listed holds the test '{reach.Test.Qualified}'{left}") { Id = reach.Test.Id });
@@ -227,6 +227,7 @@ public static class AffectedTests
 
                 choosing.Holds(reach.Test.Id);
                 choosing.SelectedBy(reach.Changes);
+                chooser.Take(unit, strategy.NameIn(unit, reach.Test), reach.Test.Qualified);
             }
         }
 
@@ -258,6 +259,7 @@ public static class AffectedTests
         {
             Work.Step();
             chooser.Choose(one.Unit, AffectedSources.Changes, one.Path).SelectedBy(one.Changes);
+            chooser.TakeWhole(one.Unit, "it runs a program the changes come to");
         }
 
         chooser.Bring();
@@ -366,7 +368,8 @@ public static class AffectedTests
             throw new ArgumentException($"Leg '{leg}' is given what the run's work items kept on it, and that runs it whole: nothing is chosen.", nameof(kept));
         }
 
-        var chooser = new Chooser(listing);
+        var chooser = new Chooser(listing, strategy.TakesWhole);
+        var find = Finding(listing);
         var gone = new List<string>();
 
         foreach (var name in kept.Units)
@@ -380,6 +383,16 @@ public static class AffectedTests
                 Work.Step();
                 found = true;
                 chooser.Choose(own, AffectedSources.Kept, []);
+                chooser.TakeWhole(own, "a work item kept all of it");
+            }
+
+            // One kept in part is kept by the names of its tests.
+            foreach (var own in found || find(name) is not { } unit ? [] : ListingIndex.Named(listing, unit))
+            {
+                Work.Step();
+                found = true;
+                chooser.Choose(own, AffectedSources.Kept, []);
+                chooser.Take(own, name, name);
             }
 
             if (!found)
@@ -410,7 +423,8 @@ public static class AffectedTests
 
     /// <summary>
     /// The units a leg's choice <paramref name="affected"/> gives its runner, the one owner of what is dealt: each unit of
-    /// the leg's own listing whose name it chose, in the listing's order. None where the leg runs whole, which is given no
+    /// the leg's own listing whose name it chose, in the listing's order, with the tests of it that run alone where it is run
+    /// in part (<see cref="AffectedUnit.Only"/>). None where the leg runs whole, which is given no
     /// choice.
     /// </summary>
     /// <param name="affected">The leg's choice (<see cref="Units"/>).</param>
@@ -420,9 +434,9 @@ public static class AffectedTests
         ArgumentNullException.ThrowIfNull(affected);
         ArgumentNullException.ThrowIfNull(listing);
 
-        var names = affected.Names.ToHashSet(StringComparer.Ordinal);
+        var chosen = affected.Whole ? [] : affected.Units.ToDictionary(unit => unit.Name, unit => unit.Only?.ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
 
-        return [.. listing.Units.Where(unit => names.Contains(unit.Name))];
+        return [.. listing.Units.Where(unit => chosen.ContainsKey(unit.Name)).Select(unit => chosen[unit.Name] is { } only ? unit.Of(only) : unit)];
     }
 
     /// <summary>
@@ -491,6 +505,16 @@ public static class AffectedTests
             {
                 Work.Step();
                 chooser.Choose(own, AffectedSources.Named, []);
+
+                // Named by its own name it is wanted whole; by a test's, that test is.
+                if (name == own.Name)
+                {
+                    chooser.TakeWhole(own, "it was named whole");
+                }
+                else
+                {
+                    chooser.Take(own, name, name);
+                }
             }
         }
 
@@ -514,6 +538,7 @@ public static class AffectedTests
             {
                 Work.Step();
                 chooser.Choose(own, AffectedSources.Filter, []);
+                chooser.TakeWhole(own, "a filter as a person wrote it selects it");
             }
         }
     }
@@ -599,7 +624,8 @@ public static class AffectedTests
     /// The units <paramref name="leg"/> runs to run the tests <paramref name="asked"/> names, of <paramref name="listing"/> -
     /// what its runner listed on the leg's own build, as its command runs its tests: each name found in it by the one rule a
     /// name given for a leg is (<see cref="Finding"/>) - each unit that holds one chosen once, in the listing's order, with the names it holds
-    /// and the units it must run in one process with (<see cref="Shards.TestUnit.Together"/>). Where the listing holds any
+    /// and the units it must run in one process with (<see cref="Shards.TestUnit.Together"/>). A unit's own name runs it whole; a
+    /// test's, that test alone, or the whole unit, saying why, where its runner is given no less (<see cref="AffectedUnit.WholeBecause"/>). Where the listing holds any
     /// name neither as a unit's nor as a test's, or any whose tests it says its runner runs none of - a unit's every test,
     /// or each test of that name in the unit it is found in, skipped, disabled or run only where that is asked for
     /// (<see cref="Shards.ListedTest.Off"/>) - nothing is chosen, and each such name is <see cref="AffectedLeg.Absent"/> or
@@ -610,15 +636,17 @@ public static class AffectedTests
     /// </summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     /// <param name="asked">The tests named.</param>
+    /// <param name="strategy">The strategy that listed it: whether its runner can be given one test.</param>
     /// <param name="listing">What its runner listed of the leg's own build.</param>
-    public static AffectedLeg Asked(string leg, NamedTestsAsk asked, TestListing listing)
+    public static AffectedLeg Asked(string leg, NamedTestsAsk asked, ITestShardStrategy strategy, TestListing listing)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
         ArgumentNullException.ThrowIfNull(asked);
+        ArgumentNullException.ThrowIfNull(strategy);
         ArgumentNullException.ThrowIfNull(listing);
 
         var find = Finding(listing);
-        var held = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var found = new List<(string Unit, string Test)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var absent = new List<string>();
         var off = new List<string>();
@@ -647,17 +675,25 @@ public static class AffectedTests
                 continue;
             }
 
-            if (!held.TryGetValue(unit, out var tests))
-            {
-                held[unit] = tests = [];
-            }
-
-            tests.Add(name);
+            found.Add((unit, name));
         }
 
-        return absent.Count > 0 || off.Count > 0
-            ? new AffectedLeg(leg, listing.Units.Count, [], [], false) { Asked = true, Absent = absent, Off = off }
-            : new AffectedLeg(leg, listing.Units.Count, WithTheirGroups(listing, held, AffectedSources.Asked), [], false) { Asked = true };
+        if (absent.Count > 0 || off.Count > 0)
+        {
+            return new AffectedLeg(leg, listing.Units.Count, [], [], false) { Asked = true, Absent = absent, Off = off };
+        }
+
+        var chooser = new Chooser(listing, strategy.TakesWhole);
+
+        foreach (var (name, test) in found)
+        {
+            Work.Step();
+            var unit = chooser.Named(name);
+            chooser.Choose(unit, AffectedSources.Asked, []).Holds(test);
+            chooser.Take(unit, test, test);
+        }
+
+        return new AffectedLeg(leg, listing.Units.Count, chooser.Picked(), [], false) { Asked = true, ListedTests = chooser.Tests };
     }
 
     /// <summary>
@@ -803,6 +839,7 @@ public static class AffectedTests
     /// test the graph does not know - a class that only inherits its tests - is chosen as those it knows are. A unit of any other
     /// project is not: what the graph does not know of one is said as it is where nothing is lacking - but where one of the projects is of a language nothing
     /// reads (<see cref="AffectedLack.Unread"/>), each unit that holds no test the graph knows is chosen, as any may be that project's.
+    /// Each runs whole, though a change reaches a test of it the graph knows too (<see cref="AffectedUnit.WholeBecause"/>).
     /// </summary>
     private static void Lacked(AffectedAnswer answer, ITestShardStrategy strategy, TestListing listing, Chooser chooser)
     {
@@ -813,19 +850,23 @@ public static class AffectedTests
             foreach (var unit in strategy.OfProjects(listing, lack).Where(chooser.Holds))
             {
                 Work.Step();
-                Choose(lack, unit, "is of a project taken whole for it");
+                Choose(lack, unit, "is of a project taken whole for it", $"it is of a project taken whole, for {lack.Of} is bound to nothing here");
             }
 
             // What a project of a language nothing reads declares is told by none: its units are among those that hold no test the graph knows.
             foreach (var unit in lack.Unread.Count == 0 ? [] : (unknown ??= [.. new UntoldAsk([.. answer.Tests.Select(reach => reach.Test)], [], answer.Known).UnknownTo(strategy, listing).Select(one => one.Unit).Where(chooser.Holds)]))
             {
                 Work.Step();
-                Choose(lack, unit, $"holds no test the graph knows, as one of {AffectedLeg.Quoted(lack.Unread)} does");
+                Choose(lack, unit, $"holds no test the graph knows, as one of {AffectedLeg.Quoted(lack.Unread)} does", $"it may be of a project of a language nothing reads, {AffectedLeg.Quoted(lack.Unread)}");
             }
         }
 
-        void Choose(AffectedLack lack, TestUnit unit, string why)
-            => chooser.Choose(unit, AffectedSources.Changes, [new AffectedStep($"lacking:{lack.Of}", lack.Of, "is bound to nothing here"), new AffectedStep($"unit:{unit.Name}", unit.Name, why)]).SelectedBy(lack.Changes);
+        // Whole, whatever test of it a change reaches besides: the others are what the graph does not know.
+        void Choose(AffectedLack lack, TestUnit unit, string why, string whole)
+        {
+            chooser.Choose(unit, AffectedSources.Changes, [new AffectedStep($"lacking:{lack.Of}", lack.Of, "is bound to nothing here"), new AffectedStep($"unit:{unit.Name}", unit.Name, why)]).SelectedBy(lack.Changes);
+            chooser.TakeWhole(unit, whole);
+        }
     }
 
     /// <summary>
@@ -862,8 +903,14 @@ public static class AffectedTests
         // How many units each name has.
         private readonly Dictionary<string, int> _alike = new(StringComparer.Ordinal);
 
-        public Chooser(TestListing listing)
+        // Where the units of each name are, and, of each asked for a part, the names its tests are listed by, each with whether its runner can be given that alone.
+        private readonly Dictionary<string, List<int>> _named = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, bool>> _parts = new(StringComparer.Ordinal);
+        private readonly string? _takesWhole;
+
+        public Chooser(TestListing listing, string? takesWhole)
         {
+            _takesWhole = takesWhole;
             _units = listing.Units;
             _chosen = new Choosing?[_units.Count];
 
@@ -877,6 +924,13 @@ public static class AffectedTests
                 _holds[unit.Name] = _holds.TryGetValue(unit.Name, out var others) ? others + holds : holds;
                 Tests = at == 0 ? holds : Tests + holds;
                 _alike[unit.Name] = _alike.GetValueOrDefault(unit.Name) + 1;
+
+                if (!_named.TryGetValue(unit.Name, out var places))
+                {
+                    _named[unit.Name] = places = [];
+                }
+
+                places.Add(at);
 
                 if (_place.TryAdd(unit, at) && unit.Together is { } key)
                 {
@@ -892,6 +946,9 @@ public static class AffectedTests
 
         /// <summary>How many tests the listing holds; <see langword="null"/> where it names none of some unit's, or holds no unit.</summary>
         public long? Tests { get; }
+
+        /// <summary>The first unit of the listing by <paramref name="name"/>, one it holds.</summary>
+        public TestUnit Named(string name) => _units[_named[name][0]];
 
         /// <summary>Whether <paramref name="unit"/> is one of the listing's own.</summary>
         public bool Holds(TestUnit unit) => _place.ContainsKey(unit);
@@ -939,6 +996,9 @@ public static class AffectedTests
                     {
                         Work.Step();
 
+                        // All of it runs what that left, whatever test of it a change reaches besides.
+                        _chosen[other]?.Whole($"it {how} what '{_units[at].Name}' sets up, which the changes come to", besides: true);
+
                         if (_chosen[other] is { IsChanged: false } choosing)
                         {
                             var fixtures = _units[other].Fixtures!;
@@ -954,8 +1014,74 @@ public static class AffectedTests
                 => Enumerable.Range(0, _units.Count).Where(at => _units[at].Fixtures is not null).SelectMany(at => of(_units[at].Fixtures!).Select(fixture => (fixture, at))).ToLookup(one => one.fixture, one => one.at, StringComparer.Ordinal);
         }
 
-        /// <summary>Every unit chosen, each name once, in the listing's order.</summary>
-        public IReadOnlyList<AffectedUnit> Picked() => [.. _chosen.OfType<Choosing>().Distinct().Select(one => one.Unit()).Select(unit => unit with { Holds = _holds[unit.Name], Alike = _alike[unit.Name] is > 1 and var alike ? alike : null })];
+        /// <summary>
+        /// Runs of <paramref name="unit"/>, one chosen, the tests listed by <paramref name="name"/>, with whatever else is
+        /// taken of it; or all of it, saying why, where its runner is given no less, or it lists no test by that name.
+        /// </summary>
+        /// <param name="unit">The unit.</param>
+        /// <param name="name">What it lists the test by; null where that cannot be told.</param>
+        /// <param name="said">The test, as a line names it.</param>
+        public void Take(TestUnit unit, string? name, string said)
+        {
+            var choosing = _chosen[_place[unit]]!;
+
+            if (_takesWhole is { } whole)
+            {
+                choosing.Whole(whole);
+                return;
+            }
+
+            if (!_parts.TryGetValue(unit.Name, out var parts))
+            {
+                _parts[unit.Name] = parts = new(StringComparer.Ordinal);
+
+                foreach (var test in _named[unit.Name].SelectMany(at => Work.Each(_units[at].Tests)))
+                {
+                    parts[test.Name] = parts.GetValueOrDefault(test.Name, true) && test.Alone is not null;
+                }
+            }
+
+            // One test, or none its runner lists by name, or the test is the unit itself: it is the least there is.
+            if (parts.Count <= 1 || name == unit.Name)
+            {
+                choosing.Whole(null);
+            }
+            else if (name is null || !parts.TryGetValue(name, out var alone))
+            {
+                choosing.Whole($"it lists no test by the name '{name ?? said}', which it is to run");
+            }
+            else if (alone)
+            {
+                choosing.Take(name);
+            }
+            else
+            {
+                choosing.Whole("its runner cannot be given that test alone by a name it reads as written");
+            }
+        }
+
+        /// <summary>Runs all of <paramref name="unit"/>, one chosen, whatever of it is taken besides.</summary>
+        /// <param name="unit">The unit.</param>
+        /// <param name="why">Why, as a clause.</param>
+        public void TakeWhole(TestUnit unit, string why) => _chosen[_place[unit]]!.Whole(why, besides: true);
+
+        /// <summary>Every unit chosen, each name once, in the listing's order. A step for each test of one run in part (<see cref="Work.Step"/>).</summary>
+        public IReadOnlyList<AffectedUnit> Picked() => [.. _chosen.OfType<Choosing>().Distinct().Select(Parted).Select(unit => unit with { Holds = _holds[unit.Name], Alike = _alike[unit.Name] is > 1 and var alike ? alike : null })];
+
+        private AffectedUnit Parted(Choosing choosing)
+        {
+            var unit = choosing.Unit();
+
+            if (choosing.Taken is not { } taken)
+            {
+                return unit with { WholeBecause = choosing.WholeBecause };
+            }
+
+            var tests = _named[unit.Name].SelectMany(at => Work.Each(_units[at].Tests)).ToList();
+            var run = tests.Where(test => taken.Contains(test.Name)).ToList();
+
+            return run.Count == tests.Count ? unit : unit with { Only = [.. run.Select(test => test.Name).Distinct(StringComparer.Ordinal)], Runs = run.Count };
+        }
 
         private Choosing Named(int at, string source, IReadOnlyList<AffectedStep> path)
             => _byName.TryGetValue(_units[at].Name, out var same) ? same : _byName[_units[at].Name] = new Choosing(_units[at], source, path);
@@ -979,6 +1105,20 @@ public static class AffectedTests
         private string _source = source;
         private IReadOnlyList<AffectedStep> _path = path;
         private bool _itself;
+        private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+        private (string? Why, bool Besides)? _whole;
+
+        /// <summary>The names of the tests of it that run; null where all do - one of them what brought it takes, or none, as of a unit that only runs in one process with another.</summary>
+        public IReadOnlySet<string>? Taken => _whole is not null || _taken.Count == 0 ? null : _taken;
+
+        /// <summary>Why it runs whole, where what chose it names some of its tests; null where nothing does.</summary>
+        public string? WholeBecause => _whole is { } whole && (!whole.Besides || _taken.Count > 0) ? whole.Why : null;
+
+        /// <summary>Runs the tests of it listed by <paramref name="name"/>.</summary>
+        public void Take(string name) => _taken.Add(name);
+
+        /// <summary>Runs all of it: the first reason given is said - one that stands <paramref name="besides"/> what the changes reach, only where they reach some of its tests.</summary>
+        public void Whole(string? why, bool besides = false) => _whole ??= (why, besides);
 
         /// <summary>
         /// Chooses the unit for itself: the first that does says what it is chosen by and the way to it, whatever a unit it

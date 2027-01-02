@@ -13,6 +13,12 @@ internal sealed record ClangInstall(string Library, string Resources)
 {
     /// <summary>The system's headers installed beside it, where a compiler of its is told them by what starts it and a library by nobody: macOS's SDK; null where it finds them itself.</summary>
     public string? Sdk { get; init; }
+
+    /// <summary>
+    /// The clang installed whole with the library, in the folder of programs beside it: what makes the file of a C++20 module, which the library has no call for. Never one a project or the PATH names; of another build than the library, the library refuses
+    /// what it made, and says so.
+    /// </summary>
+    public string Program => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Library)!, "..", "bin", OperatingSystem.IsWindows() ? "clang.exe" : "clang"));
 }
 
 /// <summary>What a reading of files came to.</summary>
@@ -79,11 +85,60 @@ internal sealed class ClangReaders(IProcessRunner runner, (string Program, IRead
         return ready ? null : Refused(clang, failed);
     }
 
-    /// <summary>What is said of <paramref name="clang"/> where a child ended before it said it loaded it.</summary>
-    private static string Refused(ClangInstall clang, string? failed) => $"libclang '{clang.Library}' could not be used: {failed ?? "it said nothing"}";
+    /// <summary>
+    /// The words <see cref="MakeAsync"/> has clang's own program read of a file: what a reader is told of the interface <paramref name="question"/> asks for. A module it takes in, at any remove, is a word of its own there, and a system bounds how long a command line is. Each is
+    /// written as a shell of Unix reads it in quotes, which the program is told.
+    /// </summary>
+    internal static string Asked(ClangInstall clang, ClangQuestion question)
+        => string.Concat(question.Words(clang.Program, clang.Resources).Skip(1)
+            .Select(word => $"\"{word.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"\n"));
 
-    /// <summary>Runs one child that loads <paramref name="clang"/> for the tree at <paramref name="root"/>, given <paramref name="lines"/> and each line it answers handed to <paramref name="said"/>.</summary>
-    private Task<(ProcessResult? Result, string? Failed)> RunAsync(ClangInstall clang, string root, ChildLines lines, Action<string> said, CancellationToken cancellationToken)
+    /// <summary>
+    /// Has <paramref name="clang"/>'s own program make the file of the module whose interface <paramref name="question"/> asks for, at <paramref name="made"/>, by the words of the file <paramref name="asked"/> (<see cref="Asked"/>); null where it did, else why not, in its words. It is told what a reader is told of the
+    /// file and no word besides but the tool's own, so no option of a build that is not let through reaches it; and it runs as a reader does: with the tool's environment without what clang takes for options, and held as the tree's toolchain is.
+    /// </summary>
+    public async Task<string?> MakeAsync(ClangInstall clang, ClangQuestion question, string asked, string made, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(clang);
+        ArgumentNullException.ThrowIfNull(question);
+
+        // Asked before (ClangModuleFiles), and here, past which nothing keeps such a word from the program.
+        if (OfAFile(question) is { } why)
+        {
+            return why;
+        }
+
+        var (result, failed) = await ResolverChildren.RunAsync(
+            runner,
+            new ProcessRequest
+            {
+                FileName = clang.Program,
+                Arguments = ["--no-default-config", "--rsp-quoting=posix", $"@{asked}", "--precompile", question.File, "-o", made],
+                WorkingDirectory = question.Directory,
+                Environment = Environment(),
+                StandardInput = string.Empty,
+                OutputKept = StreamKept.Tail,
+                ErrorKept = StreamKept.Tail,
+                Contained = true,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return result is { Succeeded: true } ? null : failed ?? "it said nothing";
+    }
+
+    /// <summary>
+    /// Why clang's own program is not started for what <paramref name="question"/> asks: it holds a word that clang's own program would put the words of a file in place of: one that begins with <c>@</c>, and one whose value does, for the program hands many a value on to its inner step as a word of its own, and
+    /// that one reads it so too - the name of the file it compiles among them. The library does neither. Null where it holds none.
+    /// </summary>
+    internal static string? OfAFile(ClangQuestion question)
+        => WordOfAFile(question) is { } word ? $"its compile holds '{word}', which clang's own program would take for a file of more words, whatever those are" : null;
+
+    private static string? WordOfAFile(ClangQuestion question)
+        => question.Options.FirstOrDefault(ClangOptions.IsOfAFile)
+            ?? (Path.GetFileName(question.File) is { } name && name.StartsWith('@') ? name : null);
+
+    /// <summary>The environment of a child: the tool's own, with no variable clang takes for an option (<see cref="Options"/>).</summary>
+    private Dictionary<string, string?> Environment()
     {
         var environment = ResolverChildren.Environment(own, new Dictionary<string, string>(StringComparer.Ordinal));
 
@@ -92,6 +147,15 @@ internal sealed class ClangReaders(IProcessRunner runner, (string Program, IRead
             environment[name] = null;
         }
 
+        return environment;
+    }
+
+    /// <summary>What is said of <paramref name="clang"/> where a child ended before it said it loaded it.</summary>
+    private static string Refused(ClangInstall clang, string? failed) => $"libclang '{clang.Library}' could not be used: {failed ?? "it said nothing"}";
+
+    /// <summary>Runs one child that loads <paramref name="clang"/> for the tree at <paramref name="root"/>, given <paramref name="lines"/> and each line it answers handed to <paramref name="said"/>.</summary>
+    private Task<(ProcessResult? Result, string? Failed)> RunAsync(ClangInstall clang, string root, ChildLines lines, Action<string> said, CancellationToken cancellationToken)
+    {
         return ResolverChildren.RunAsync(
             runner,
             new ProcessRequest
@@ -99,7 +163,7 @@ internal sealed class ClangReaders(IProcessRunner runner, (string Program, IRead
                 FileName = self.Program,
                 Arguments = [.. self.Prefix, .. ClangReadExec.Words(clang, root)],
                 WorkingDirectory = root,
-                Environment = environment,
+                Environment = Environment(),
                 StandardInput = string.Empty,
                 HoldStandardInputOpen = true,
                 StandardInputLines = lines,

@@ -174,6 +174,20 @@ internal static class ShardReports
                 .Order(StringComparer.Ordinal);
     }
 
+    /// <summary>The reports of <paramref name="run"/> (<see cref="FilesOf"/>), as <paramref name="strategy"/> names them.</summary>
+    /// <exception cref="HarnessException">Its results directory could not be looked at (<see cref="Unread"/>).</exception>
+    internal static IReadOnlyList<string> Of(IFileSystem files, ShardRun run, ITestShardStrategy strategy)
+    {
+        try
+        {
+            return [.. FilesOf(files, run, strategy.Reports, strategy.MergedReports)];
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw Unread(ex, run.Results);
+        }
+    }
+
     /// <summary>
     /// What a report of a leg's tests at <paramref name="path"/>, or the results directory it is under, that could not be
     /// looked at or read comes to: a link on its way (<see cref="LinkOnTheWayException"/>), which no report is read

@@ -2362,6 +2362,7 @@ internal sealed class PythonReading
             BodyStart = suite.Count > 0 ? _scan[suite[0].From].Line : null,
             Summary = ScanComments.Summary(_scan, first) ?? Docstring(suite),
             Modifiers = [.. (asynchronous ? ["async"] : Array.Empty<string>()), .. decorators.Select(DecoratorName)],
+            Skips = defined.StartsWith("test", StringComparison.Ordinal) && ScanCalls.MaySkip(_scan, first, end, marks: false),
             MinArity = Math.Max(0, parameters.Least - (receives ? 1 : 0)),
             MaxArity = parameters.Most is { } most ? Math.Max(0, most - (receives ? 1 : 0)) : null,
             WithHolder = fixture is not null ? fixture.Autouse
@@ -2555,10 +2556,20 @@ internal sealed class PythonReading
     /// </summary>
     private bool RunsWithHolder(string name, bool method, bool top)
         => (method || top)
-            && ((name.Length > 4 && name.StartsWith("__", StringComparison.Ordinal) && name.EndsWith("__", StringComparison.Ordinal))
+            && (IsSpecial(name)
                 || name.StartsWith("pytest_", StringComparison.Ordinal)
                 || (method ? ClassSetUps : ModuleSetUps).Contains(name)
                 || (_pytestFile && name is "setup" or "teardown"));
+
+    /// <summary>Whether <paramref name="name"/> is one Python keeps for what it calls itself: <c>__init__</c>, <c>__enter__</c>, <c>__getitem__</c>.</summary>
+    private static bool IsSpecial(string name) => name.Length > 4 && name.StartsWith("__", StringComparison.Ordinal) && name.EndsWith("__", StringComparison.Ordinal);
+
+    /// <summary>Whether Python itself calls <paramref name="node"/>, where code that has it do so writes no name of it: a special method of a class, or function of a module (<see cref="IsSpecial"/>).</summary>
+    internal static bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.SubKind is "constructor" or "method" or "function" && IsSpecial(node.Name);
+    }
 
     /// <summary>
     /// Says what of <see cref="Served"/> the function of <paramref name="key"/> is given, for its code to ask of it by that name: what
@@ -2977,6 +2988,7 @@ internal sealed class PythonReading
             BodyStart = suite.Count > 0 ? _scan[suite[0].From].Line : null,
             Summary = ScanComments.Summary(_scan, first) ?? Docstring(suite),
             Modifiers = [.. decorators.Select(DecoratorName)],
+            Skips = decorators.Count > 0 && ScanCalls.MaySkip(_scan, first, colon, marks: false),
         });
 
         _classes.Add(name);
@@ -4364,19 +4376,16 @@ internal sealed class PythonReading
             return scan.Is(next, "(") ? scan.CloseOf(next) - 1 : at;
         }
 
-        // mode = ..., and mode, count = ..., of a variable of the module the function's global names: given a value, and read by none of it.
-        if (scan == _scan && _givenGlobal.Contains(at))
-        {
-            if (!Local(word, bound) && key != _module && !_extract.Around)
-            {
-                _extract.GivenBy(key, word, scan[at].Start);
-            }
+        // mode = ..., and mode, count = ..., of a variable of the module the function's global names: given a value, as the reference made of it says (<see cref="ExtractReference.Gives"/>).
+        var given = scan == _scan && _givenGlobal.Contains(at);
 
+        if (given && (Local(word, bound) || key == _module || _extract.Around))
+        {
             return at;
         }
 
         // The name of a keyword argument - f(owner=x) - names no declaration: the value is the code's.
-        if (scan.Is(next, "=") && !Words.Contains(word))
+        if (!given && scan.Is(next, "=") && !Words.Contains(word))
         {
             return at;
         }
@@ -4412,8 +4421,8 @@ internal sealed class PythonReading
             }
 
             // type(self)(...): the class the method's receiver is, made again (<see cref="Remade"/>); what the call is given, the code's.
-            if (word == "type" && scan.Is(next, "(") && scan.Next(next) is var given && scan.IsName(given) && scan.Text(given) == "self"
-                && scan.Next(given) == scan.CloseOf(next) && scan.Is(scan.Next(scan.CloseOf(next)), "(") && Remade(key, owner, line))
+            if (word == "type" && scan.Is(next, "(") && scan.Next(next) is var taken && scan.IsName(taken) && scan.Text(taken) == "self"
+                && scan.Next(taken) == scan.CloseOf(next) && scan.Is(scan.Next(scan.CloseOf(next)), "(") && Remade(key, owner, line))
             {
                 return scan.CloseOf(next);
             }

@@ -42,6 +42,12 @@ public sealed class TreeFloorTests
         {
             Assert.True(TreeFloor.Covers(ofMoves, slot), slot);
             Assert.True(TreeFloor.Covers(ofMoves, slot + "/keys.env"), slot);
+
+            // In any letter case, on every system: a name Linux keeps apart lands in the slot on Windows and macOS.
+            Assert.True(TreeFloor.Covers(ofMoves, slot.ToUpperInvariant()), slot);
+            Assert.True(TreeFloor.Covers(ofMoves, slot.ToUpperInvariant() + "/keys.env"), slot);
+            Assert.True(TreeFloor.Covers(ofMoves, slot.Replace("ss", "\u017f\u017f", StringComparison.Ordinal) + "/keys.env"), slot);
+            Assert.False(TreeFloor.Covers(ofMoves, slot + "-beside/keys.env"), slot);
         }
     }
 

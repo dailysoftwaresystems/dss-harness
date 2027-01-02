@@ -6,12 +6,15 @@
     "kind",
     "summary",
     "touches",
+    "reading",
     "plan",
     "rebuilds",
     "preapproval",
     "ambiguities",
     "blockers",
     "stops",
+    "size",
+    "items",
     "preExisting"
   ],
   "properties": {
@@ -41,6 +44,28 @@
       "description": "The parts of the repository the work will touch, as paths or path patterns, as far as reading the code shows.",
       "items": {
         "type": "string"
+      }
+    },
+    "reading": {
+      "type": "array",
+      "description": "What you read that whoever plans this would look for again: each place, and what stands there. The planner has nothing else of what you read. A place looked at and found not to matter is one too, where it seemed to. Empty where you read no code.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "where",
+          "says"
+        ],
+        "properties": {
+          "where": {
+            "type": "string",
+            "description": "The place: its path from the repository's root, with the lines - src/a.cs:40-62 - and the name of what is declared there."
+          },
+          "says": {
+            "type": "string",
+            "description": "What stands there and what it means for the work, in a sentence or two: fact you read, and never how the work should be done."
+          }
+        }
       }
     },
     "plan": {
@@ -228,6 +253,46 @@
         }
       }
     },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "judged",
+        "why",
+        "owner",
+        "hours"
+      ],
+      "description": "How large the work is, judged once its cause and every place of its kind are known.",
+      "properties": {
+        "judged": {
+          "type": "string",
+          "enum": [
+            "small",
+            "planned"
+          ],
+          "description": "small: one cause, one owner that decides it at every place of the kind, nothing left open, no public shape changed beyond the words of the request. planned: any other, and wherever you are not sure."
+        },
+        "why": {
+          "type": "string",
+          "description": "What makes it that, in one sentence; the run's report says it."
+        },
+        "owner": {
+          "type": "string",
+          "description": "The one place that decides it, its file and its symbol; empty where there is none, or the work decides nothing."
+        },
+        "hours": {
+          "type": "number",
+          "description": "About how many of a person's hours it takes to build and test; it decides nothing."
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "description": "Where size says small, the one work item you go on to build, in the shape of a plan's; empty otherwise.",
+      "items": {
+        "$ref": "plan.schema.json#/$defs/workItem"
+      }
+    },
     "preExisting": {
       "type": "array",
       "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
@@ -240,7 +305,8 @@
           "where",
           "evidence",
           "blocks",
-          "reaches"
+          "reaches",
+          "belongsTo"
         ],
         "properties": {
           "title": {
@@ -285,6 +351,10 @@
               "more"
             ],
             "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
           }
         }
       }

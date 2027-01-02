@@ -61,6 +61,87 @@ internal sealed class ArrivingPieces(string said, string into, string whole)
     }
 
     /// <summary>
+    /// The directory <paramref name="directory"/> below <paramref name="top"/> held, or <see langword="null"/> where nothing is
+    /// there, or nothing at <paramref name="top"/> yet: none arrived. A file where one of them is to be is no such thing, and is raised.
+    /// </summary>
+    /// <param name="files">Holds it.</param>
+    /// <param name="top">The directory it is held from, no link below it gone through.</param>
+    /// <param name="directory">The directory.</param>
+    public static HeldDirectory? HeldIfThere(IFileSystem files, string top, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+
+        try
+        {
+            return files.Hold(top, directory, make: false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException and not NoDirectoryOnTheWayException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The hash of each piece kept in <paramref name="pieces"/> of a whole of <paramref name="length"/> bytes parted every
+    /// <paramref name="pieceBytes"/>, from its start and as far as each is there and holds what its name says, read now; what is
+    /// there beside them - a piece past one that is missing, one parted otherwise - is removed, for it follows nothing.
+    /// </summary>
+    /// <param name="pieces">The directory they are kept in, held.</param>
+    /// <param name="length">How many bytes the whole holds.</param>
+    /// <param name="pieceBytes">How many bytes each piece but the last holds.</param>
+    /// <param name="cancellationToken">Stops the reading between pieces.</param>
+    public static PiecesHeld Held(HeldDirectory pieces, long length, int pieceBytes, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(pieces);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pieceBytes);
+
+        var hashes = new List<string>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var start = 0L; start < length;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var end = Math.Min(length, start + pieceBytes);
+            var name = NameOf(end);
+
+            if (pieces.KindOf(name) != PathKind.File)
+            {
+                break;
+            }
+
+            using (var read = pieces.OpenRead(name))
+            {
+                if (read.Length != end - start)
+                {
+                    break;
+                }
+
+                hashes.Add(FileContentHash.OfStream(read));
+            }
+
+            names.Add(name);
+            start = end;
+        }
+
+        foreach (var entry in pieces.Entries().Where(entry => !names.Contains(entry.Said)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (entry.Kind == PathKind.Directory)
+            {
+                pieces.DeleteDirectory(entry, cancellationToken);
+            }
+            else
+            {
+                pieces.DeleteFile(entry);
+            }
+        }
+
+        return new PiecesHeld(hashes);
+    }
+
+    /// <summary>
     /// The pieces kept in <paramref name="pieces"/>, in the order they follow, and how many bytes of the whole they hold from
     /// its start: each must hold exactly the bytes between the end of the one before it and its own, or they are no whole sent.
     /// </summary>

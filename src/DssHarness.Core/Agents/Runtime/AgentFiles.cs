@@ -857,33 +857,7 @@ public sealed record AgentSearchUnread(string Path, string Reason)
 /// <param name="Text">The line.</param>
 /// <param name="Before">The lines before it given as context.</param>
 /// <param name="After">The lines after it given as context.</param>
-public sealed record AgentSearchHit(string Path, long Line, string Text, IReadOnlyList<AgentSearchLine> Before, IReadOnlyList<AgentSearchLine> After)
-{
-    /// <summary>
-    /// The hit's lines as an answer gives them, in order, its file said as <paramref name="said"/>: each line before it as
-    /// <c>path-line- text</c>, its own as <c>path:line: text</c>, each after it as those before it. The one form a search's hit
-    /// is given in, a directory's and a commit's alike.
-    /// </summary>
-    /// <param name="said">Its file, as the answer says it.</param>
-    public IEnumerable<string> Lines(string said)
-    {
-        ArgumentNullException.ThrowIfNull(said);
-
-        foreach (var line in Before)
-        {
-            yield return $"{said}-{Number(line.Line)}- {line.Text}";
-        }
-
-        yield return $"{said}:{Number(Line)}: {Text}";
-
-        foreach (var line in After)
-        {
-            yield return $"{said}-{Number(line.Line)}- {line.Text}";
-        }
-    }
-
-    private static string Number(long line) => line.ToString(System.Globalization.CultureInfo.InvariantCulture);
-}
+public sealed record AgentSearchHit(string Path, long Line, string Text, IReadOnlyList<AgentSearchLine> Before, IReadOnlyList<AgentSearchLine> After);
 
 /// <summary>
 /// The count a search keeps as it reads its files, and the one reading of a file's text for hits (<see cref="ReadAsync"/>):

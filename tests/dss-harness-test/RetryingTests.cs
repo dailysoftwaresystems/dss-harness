@@ -187,6 +187,39 @@ public sealed class RetryingTests
     }
 
     /// <summary>
+    /// What is held on this machine is looked at every second at the latest, however long it is held, so one let go is taken up
+    /// within a second; and its waits are not each told, but the first, then after five seconds, naming who holds it where that
+    /// can be said, then every five minutes. Red with the doubling every other wait keeps, whose looks grow to five minutes apart.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsHeldHere_IsLookedAtEverySecond_AndToldSeldom()
+    {
+        const string Held = "another program holds it";
+        var (clock, told, tries) = (new TimerClock(), new ConcurrentQueue<WaitTold>(), new ConcurrentQueue<TimeSpan>());
+
+        var run = Retrying.RunAsync(
+            (_, _) =>
+            {
+                tries.Enqueue(clock.Moved);
+                return Task.FromResult<RetryTry<string>>(clock.Moved < TimeSpan.FromSeconds(400) ? new RetryTry<string>.Passing(Held, null) : new RetryTry<string>.Done("free"));
+            },
+            new RetryWatch(Checks, told.Enqueue, TimeSpan.FromMilliseconds(250), null, clock) { Held = true, Holder = () => "pid 4242 (scanner)" },
+            Token);
+
+        var end = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromMilliseconds(250), 2_000, Token);
+
+        Assert.Equal(("free", TimeSpan.FromMilliseconds(400_750)), (end.Value, clock.Moved));
+        Assert.Equal([0, 250, 750, 1750, 2750], tries.Take(5).Select(at => at.TotalMilliseconds));
+        Assert.Equal(
+            [
+                new WaitTold(Checks, TimeSpan.Zero, null, $"{Held}; tries again now"),
+                new WaitTold(Checks, Waits.SaidSoon, "pid 4242 (scanner)", $"{Held}; tries again in 1s"),
+                new WaitTold(Checks, Waits.SaidSoon + Waits.SaidEvery, "pid 4242 (scanner)", $"{Held}; tries again in 1s"),
+            ],
+            told);
+    }
+
+    /// <summary>
     /// The doubling's one rule, for a run of tries and for a wait kept between runs: the first wait where there was none,
     /// the last doubled up to five minutes and then kept, and a first wait already past five minutes kept as given.
     /// </summary>

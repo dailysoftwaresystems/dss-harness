@@ -128,8 +128,8 @@ public sealed class HostAgentServiceTests
     /// <summary>
     /// What a request says of the command it asks for beside its line - the run it is a leg of, that run's priority, how
     /// many of its shards run at once, the drive its WSL disk grows on - is handed to the command, never added to its
-    /// arguments; a run that is not a run id, a priority below the least a run has, no shard at once, and a blank drive,
-    /// are refused, and nothing runs.
+    /// arguments; a run that is not a run id, a priority below the least a run has, no shard at once, a rest of its memory below no
+    /// seconds, and a blank drive, are refused, and nothing runs.
     /// </summary>
     [Theory]
     [InlineData("20261008-120000-0a1b2c3d", 8, 3, "C:\\", null)]
@@ -137,7 +137,8 @@ public sealed class HostAgentServiceTests
     [InlineData("20261008-120000-0a1b2c3d", 0, 3, "C:\\", "the request names its run's priority as 0, below the least a run has, 1")]
     [InlineData("20261008-120000-0a1b2c3d", 8, 0, "C:\\", "the request names its leg's shards at once as 0, and at least one always may run")]
     [InlineData("20261008-120000-0a1b2c3d", 8, 3, " ", "the request names a blank drive as where WSL keeps the distribution's disk")]
-    public async Task Run_HandsTheCommandWhatTheRequestSaysOfIt_AndRefusesARunThatIsNotARunId(string run, int priority, int shards, string drive, string? refusal)
+    [InlineData("20261008-120000-0a1b2c3d", 8, 3, "C:\\", "the request names the seconds its leg's memory rests after as -1, and they are 0 or more", -1)]
+    public async Task Run_HandsTheCommandWhatTheRequestSaysOfIt_AndRefusesARunThatIsNotARunId(string run, int priority, int shards, string drive, string? refusal, int rests = 15)
     {
         using var copy = new TempDirectory();
         using var error = new StringWriter();
@@ -154,6 +155,7 @@ public sealed class HostAgentServiceTests
                 Priority = priority,
                 ShardsAtOnce = shards,
                 AsksForShards = true,
+                MemoryRestSeconds = rests,
                 DiskImageDrive = drive,
             },
             HostAgentProtocol.JsonOptions);
@@ -175,6 +177,7 @@ public sealed class HostAgentServiceTests
             Assert.NotNull(ranFor);
             Assert.Equal((run, (int?)priority, (int?)shards, drive, Nonce), (ranFor.RunId?.ToString(), ranFor.Priority, ranFor.ShardsAtOnce, ranFor.DiskImageDrive, ranFor.Nonce));
             Assert.True(ranFor.AsksForShards);
+            Assert.Equal(TimeSpan.FromSeconds(rests), ranFor.MemoryRests);
             Assert.Equal(["build", "--json"], ranWith!);
         }
         else
@@ -1159,6 +1162,126 @@ public sealed class HostAgentServiceTests
         Assert.Equal(TimeSpan.FromSeconds(40), stepped.Clock.Moved);
         Assert.Contains("it wrote nothing on the input it holds open here for 40 s", error.ToString(), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// A connection whose machine falls silent between two requests ends the agent once the silence it lets pass has passed: a
+    /// machine that went to sleep there would leave it up for good otherwise. Red where silence ended only what was served.
+    /// </summary>
+    [Fact]
+    public async Task AConnectionSilentBetweenTwoRequests_EndsTheAgent()
+    {
+        using var copy = new TempDirectory();
+        using var input = new BeatingReader(Further("first", copy.Path));
+        var stepped = new SteppedPatience();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var ran = 0;
+
+        var serving = Service(patience: stepped.Patience).ServeAsync(
+            input,
+            new StringWriter(),
+            new StringWriter(),
+            (_, _, _, _) =>
+            {
+                ran++;
+                return Task.FromResult(HarnessExit.Success);
+            },
+            cancellationToken);
+
+        for (var look = 0; look < HostAgentProtocol.SilenceLooks; look++)
+        {
+            Assert.False(serving.IsCompleted, $"the agent ended at look {look}, before its silence had passed");
+            await stepped.StepAsync(meanwhile: null, cancellationToken);
+        }
+
+        Assert.Equal(HarnessExit.Success, await serving.WaitAsync(TestBound.Hang, cancellationToken));
+        Assert.Equal(1, ran);
+    }
+
+    /// <summary>
+    /// Requests on one connection are served one after another, in order, each marked by its own nonce on both streams, however
+    /// the lines are cut as they are read and with beats between; the end of the input ends the agent, as nothing is served.
+    /// Red where the one after the first was read as a beat: nothing answered it.
+    /// </summary>
+    [Fact]
+    public async Task FurtherRequests_AreServedInOrder_EachMarkedByItsOwnNonce_UntilTheInputEnds()
+    {
+        using var copy = new TempDirectory();
+        using var input = new BeatingReader(Further("first", copy.Path, "a"));
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var ran = new List<string>();
+        var second = Further("second", copy.Path, "b");
+
+        input.Beat();
+        input.Write(second[..10]);
+        input.Write(second[10..] + "\n" + HostAgentProtocol.BeatLine + "\n");
+
+        var serving = Service().ServeAsync(
+            input,
+            output,
+            error,
+            async (_, arguments, _, _) =>
+            {
+                ran.Add(arguments[1]);
+                await output.WriteLineAsync($"answer {arguments[1]}");
+
+                if (arguments[1] == "b")
+                {
+                    input.End();
+                }
+
+                return arguments[1] == "a" ? HarnessExit.Refused : HarnessExit.Success;
+            },
+            TestContext.Current.CancellationToken);
+
+        await serving.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a", "b"], ran);
+        Assert.Equal(
+            [
+                HostAgentProtocol.StartedLine("first"), "answer a", HostAgentProtocol.CompletionLine("first", HarnessExit.Refused),
+                HostAgentProtocol.StartedLine("second"), "answer b", HostAgentProtocol.CompletionLine("second", HarnessExit.Success),
+            ],
+            output.ToString().ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(HostAgentProtocol.CompletionLine("second", HarnessExit.Success), error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A further request that is none of a sync's operations, or that cannot be read, is refused and ends the connection, nothing
+    /// of it run: its machine hears that end, where one that went on would leave it waiting. Red where any command was served.
+    /// </summary>
+    [Theory]
+    [InlineData("verify-git", "a further request on a connection is one of a sync's operations ('sync-serve'), which this is not")]
+    [InlineData(null, "the request is not valid: ")]
+    public async Task AFurtherRequestThatIsNoneOfASyncs_IsRefused_AndEndsTheConnection(string? command, string why)
+    {
+        using var copy = new TempDirectory();
+        using var input = new BeatingReader(Further("first", copy.Path));
+        using var error = new StringWriter();
+        var ran = 0;
+
+        input.Write((command is null ? "{ cut" : Further("second", copy.Path).Replace("sync-serve", command, StringComparison.Ordinal)) + "\n");
+
+        var exitCode = await Service().ServeAsync(
+            input,
+            new StringWriter(),
+            error,
+            (_, _, _, _) =>
+            {
+                ran++;
+                return Task.FromResult(HarnessExit.Success);
+            },
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        Assert.Equal((HarnessExit.UsageError, 1), (exitCode, ran));
+        Assert.Contains(why, error.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A request after which its machine may ask another over the same connection.</summary>
+    private static string Further(string nonce, string directory, string operation = "inspect")
+        => JsonSerializer.Serialize(
+            new HostAgentRequest { Kind = HostAgentRequestKind.Run, Directory = directory, Arguments = [Core.Sync.SyncServe.CommandName, operation], Nonce = nonce, Further = true },
+            HostAgentProtocol.JsonOptions);
 
     /// <summary>
     /// A request saying a beat no machine writes - less than none - is refused before anything runs: watched for, it is a

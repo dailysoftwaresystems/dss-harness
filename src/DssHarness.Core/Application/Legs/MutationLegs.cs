@@ -119,6 +119,7 @@ public sealed class MutationLegs(MutationService sweeps) : IMutationLegs
         {
             Watch = request.Watch,
             WaitsForLocks = request.WaitsForLocks,
+            BringsLeftBack = request.BringsLeftBack,
             Isolation = request.Isolation,
             Priority = request.Priority,
         };

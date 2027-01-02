@@ -37,6 +37,7 @@ public sealed class NinjaRebuildGraphTests
             stopped,
             (stop, token, say) => NinjaRebuildGraph.ReadRecordsAsync(
                 UnreachingRunner.For(stop, _ => HostResults.Ok("a.o: #deps 1, deps mtime 1 (VALID)\n    a.cpp\n")),
+                new HarnessFactory().FileSystem,
                 "build",
                 ProgramDirectories.None,
                 null,
@@ -83,8 +84,8 @@ public sealed class NinjaRebuildGraphTests
         var cancellationToken = TestContext.Current.CancellationToken;
 
         var failure = await Assert.ThrowsAsync<HarnessException>(
-            () => NinjaRebuildGraph.ReadRecordsAsync(new Answering("ninja: no work to do.\n"), "build", ProgramDirectories.None, null, null, UnreachedSaid.Nowhere, null, TimeProvider.System, cancellationToken));
-        var records = await NinjaRebuildGraph.ReadRecordsAsync(new Answering("a.o: #deps 1, deps mtime 1 (VALID)\r\n    a.cpp\r\n"), "build", ProgramDirectories.None, null, null, UnreachedSaid.Nowhere, null, TimeProvider.System, cancellationToken);
+            () => NinjaRebuildGraph.ReadRecordsAsync(new Answering("ninja: no work to do.\n"), new HarnessFactory().FileSystem, "build", ProgramDirectories.None, null, null, UnreachedSaid.Nowhere, null, TimeProvider.System, cancellationToken));
+        var records = await NinjaRebuildGraph.ReadRecordsAsync(new Answering("a.o: #deps 1, deps mtime 1 (VALID)\r\n    a.cpp\r\n"), new HarnessFactory().FileSystem, "build", ProgramDirectories.None, null, null, UnreachedSaid.Nowhere, null, TimeProvider.System, cancellationToken);
 
         Assert.Equal(HarnessExit.CommandFailed, failure.ExitCode);
         Assert.Contains("'ninja -t deps' listed no objects for 'build'", failure.Message, StringComparison.Ordinal);

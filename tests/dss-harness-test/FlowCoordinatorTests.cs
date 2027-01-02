@@ -1731,6 +1731,25 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(1, Assert.Single(runner.Runs).Processes);
     }
 
+    /// <summary>A test step of automatic shards takes every process of its limit.</summary>
+    [Fact]
+    public async Task ATestStepOfAutomaticShards_TakesEveryProcessOfItsLimit()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 3
+            steps:
+              - name: suite
+                type: test
+                shards: auto
+            """);
+        var runner = new FakeRunner();
+
+        await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, Assert.Single(runner.Runs).Processes);
+    }
+
     /// <summary>
     /// A shard-form step counts for as many processes as the shards its expression yields as it starts, and no more than
     /// were left; one that yields a count its runner refuses counts for one. Its runner is handed what each of its
@@ -3031,7 +3050,7 @@ public sealed partial class FlowCoordinatorTests
 
         Assert.Equal(FlowInstanceState.Failed, suite.State);
         Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
-        Assert.Equal(["here"], suite.RedLegs.Select(red => red.Leg));
+        Assert.Contains("leg 'here'", suite.Error, StringComparison.Ordinal);
         Assert.Equal(FlowRunStatus.Failed, end.Status);
     }
 
@@ -3086,6 +3105,40 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(state, suite.State);
         Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
         Assert.Equal(state == FlowInstanceState.Done ? FlowRunStatus.Done : FlowRunStatus.Failed, end.Status);
+    }
+
+    /// <summary>
+    /// A leg red at its build before the item's changes too fails the step, for no test ran there: a flow that hands the
+    /// failure to nobody folds nothing. Red where the build counts as a test red before: the work is folded, never built.
+    /// </summary>
+    [Fact]
+    public async Task ALegRedAtItsBuildBeforeTheItemsChanges_FailsTheStep_AndNothingIsFolded()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: suite
+                type: test
+                in: made
+                dependsOn: [made]
+              - name: folded
+                type: fold
+                of: made
+                dependsOn: [suite]
+            """);
+        var build = new FlowProofTest("here", null, FlowProofVerdicts.Before, null, "its build failed without them too", new FlowProofRuns("red", "notRun", "red", "notRun") { InCopy = "red" });
+        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [build], null) { Told = true }]) { Ended = true };
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Failed)) with { Proof = proof });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.CommandFailed), (coordinator.Instances["suite"].State, coordinator.Instances["suite"].Exit));
+        Assert.Equal(FlowInstanceState.NotRun, coordinator.Instances["folded"].State);
+        Assert.Equal(FlowRunStatus.Failed, end.Status);
     }
 
     /// <summary>A step with no red leg and an incomplete one is run again by the table's row for its code, and a passing attempt ends it Done.</summary>
@@ -5304,7 +5357,7 @@ public sealed partial class FlowCoordinatorTests
               - name: suite
                 type: test
             """);
-        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.InputsMoved)));
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Unmeasured)));
         var clock = new JumpingClock();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
@@ -5565,9 +5618,10 @@ public sealed partial class FlowCoordinatorTests
     /// one question, answered once.
     /// </summary>
     [Theory]
-    [InlineData("choose", "1")]
-    [InlineData("retry", null)]
-    public async Task TwoStepsThatAskOneThing_WaitOnOneQuestion(string answer, string? text)
+    [InlineData(FlowQuestions.BuildOutputs, "choose", "1")]
+    [InlineData(FlowQuestions.BuildOutputs, "retry", null)]
+    [InlineData(FlowQuestions.PathTooLong, "retry", null)]
+    public async Task TwoStepsThatAskOneThing_WaitOnOneQuestion(string kind, string answer, string? text)
     {
         var definition = Parse("""
             name: flow
@@ -5590,8 +5644,10 @@ public sealed partial class FlowCoordinatorTests
                 ? FlowStepResult.Ended(passed: true, HarnessExit.Success)
                 : new FlowStepResult
                 {
-                    Asked = new FlowQuestion("x", FlowQuestions.BuildOutputs, run.Instance, "which file?", ["choose", "retry", "abort"]),
-                    AskedBy = run.Step.Name == "second" ? ["one whose question is withdrawn", coordinator!.Instances["first"].Id] : [],
+                    Asked = new FlowQuestion("x", kind, run.Instance, "which file?", FlowQuestions.OptionsOf(kind, run.Step)),
+
+                    // A path too long is one thing whoever meets it: no step says who asked it before.
+                    AskedBy = kind == FlowQuestions.BuildOutputs && run.Step.Name == "second" ? ["one whose question is withdrawn", coordinator!.Instances["first"].Id] : [],
                     Passed = false,
                     Exit = LegExit.Unwitnessed,
                 };
@@ -7368,7 +7424,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = Assert.Single(coordinator.OpenQuestions);
         Assert.Equal("failure", asked.Kind);
-        Assert.Equal("'two' failed (13): it could not start: it waits on open agents, and nothing left in the run frees it. What does the run do?", asked.Problem);
+        Assert.Equal("'two' failed (13): it could not start: it waits on open agents, and nothing left in the run frees it. No change of the code mends that, so no agent was set to it: put right what it names, then answer retry. What does the run do?", asked.Problem);
         Assert.Equal(["one"], runner.Started);
         Assert.False(coordinator.Instances.ContainsKey("after"));
     }

@@ -7,20 +7,68 @@ internal static class DotnetClasses
 {
     /// <summary>
     /// A unit for each class of <paramref name="tests"/>. Classes whose names differ by case alone are dealt as one: VSTest
-    /// reads no difference in what it is given by name, so in two shards each would run the tests of both.
+    /// reads no difference in what it is given by name, so in two shards each would run the tests of both. A step for each key
+    /// a class shares (<see cref="Work.Step"/>).
     /// </summary>
     /// <param name="tests">The tests of every assembly, each with its class.</param>
-    public static IReadOnlyList<TestUnit> Of(IEnumerable<(string Class, ListedTest Test)> tests)
+    /// <param name="marks">
+    /// What the marks of each assembly say of the classes it holds tests of (<see cref="DotnetMarks"/>), none where they are not
+    /// asked: classes two of which never run beside each other are dealt as one, and one that runs beside nothing runs alone, with all it is dealt with.
+    /// </param>
+    public static IReadOnlyList<TestUnit> Of(IEnumerable<(string Class, ListedTest Test)> tests, IReadOnlyList<(DotnetMarks Marks, IEnumerable<string> Classes)>? marks = null)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
         var classes = tests.GroupBy(test => test.Class, test => test.Test, StringComparer.Ordinal).ToList();
-        var alike = classes
-            .GroupBy(named => named.Key, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Skip(1).Any())
-            .ToDictionary(group => group.Key, group => group.First().Key, StringComparer.OrdinalIgnoreCase);
+        var ties = new Ties();
+        var alike = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var besideNothing = new HashSet<string>(StringComparer.Ordinal);
 
-        return [.. classes.Select(named => new TestUnit(named.Key, [.. named]) { Together = alike.GetValueOrDefault(named.Key) })];
+        foreach (var named in classes)
+        {
+            if (!alike.TryAdd(named.Key, named.Key))
+            {
+                ties.Tie(named.Key, alike[named.Key]);
+            }
+        }
+
+        // What two assemblies name alike they never share: each runs in a process of its own.
+        foreach (var (of, held) in marks ?? [])
+        {
+            var tiedBy = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            foreach (var name in held.Distinct(StringComparer.Ordinal))
+            {
+                var said = of.Of(name);
+
+                if (said.BesideNothing)
+                {
+                    besideNothing.Add(name);
+                }
+
+                foreach (var key in said.Keys)
+                {
+                    Work.Step();
+
+                    if (!tiedBy.TryAdd(key, name))
+                    {
+                        ties.Tie(name, tiedBy[key]);
+                    }
+                }
+            }
+        }
+
+        var groups = classes.Select(named => named.Key).GroupBy(ties.Of, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+        var alone = besideNothing.Select(ties.Of).ToHashSet(StringComparer.Ordinal);
+
+        return
+        [
+            .. classes.Select(named => new TestUnit(named.Key, [.. named])
+            {
+                Together = groups[ties.Of(named.Key)] is { Count: > 1 } group ? group[0] : null,
+                Alone = alone.Contains(ties.Of(named.Key)),
+            }),
+        ];
     }
 
     /// <summary>
@@ -38,6 +86,17 @@ internal static class DotnetClasses
         ArgumentNullException.ThrowIfNull(test);
 
         return NameOf(test) is { } name ? Named(listing, name) : [];
+    }
+
+    /// <summary>The name <paramref name="unit"/>, a class, lists <paramref name="test"/> by: the class and the method; <see langword="null"/> of one code gives its name (<see cref="ITestShardStrategy.NameIn"/>).</summary>
+    /// <param name="unit">The class.</param>
+    /// <param name="test">A test it holds.</param>
+    public static string? NameIn(TestUnit unit, AffectedTest test)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        ArgumentNullException.ThrowIfNull(test);
+
+        return test.Name is { Length: > 0 } method ? $"{unit.Name}.{method}" : null;
     }
 
     /// <summary>The units of <paramref name="listing"/> of a class the projects <paramref name="lack"/> has taken whole declare (<see cref="ITestShardStrategy.OfProjects"/>).</summary>

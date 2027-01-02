@@ -17,6 +17,9 @@ public sealed record GitCommandResult(
     /// <summary>Whether no git ran, for this tool would not run it there (<see cref="GitMirrors"/>): it says nothing of what was asked.</summary>
     public bool NotAsked { get; init; }
 
+    /// <summary>Whose launch, of another process, it was not run for (<see cref="NotAsked"/>); null where another process has no part in it.</summary>
+    public LaunchHold? HeldBy { get; init; }
+
     /// <summary>Whether git reported success.</summary>
     public bool Succeeded => !TimedOut && ExitCode == 0;
 

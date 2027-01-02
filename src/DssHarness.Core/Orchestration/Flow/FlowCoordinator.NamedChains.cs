@@ -588,6 +588,8 @@ public sealed partial class FlowCoordinator
     private bool WaitForItsIssues(FlowInstance step, bool takenUp = false)
     {
         var was = step.StoppedByAnIssue;
+        StayWithoutWhatWasLetGo(step);
+        GoOnBesideOlderFailures(step);
         var unsettled = UnsettledOf(step);
         var stays = (was || takenUp) && SettlesFirst;
         var waited = step.WaitsForIssues is not null;
@@ -632,7 +634,7 @@ public sealed partial class FlowCoordinator
 
         if (waited.Oldest is { } first)
         {
-            return FlowWaits.Issue(TitleOf(first), first.Spelling, waited.Count - 1);
+            return FlowWaits.Issue(TitleOf(first), first.Spelling, waited.Count - 1, FixedByWhom(first));
         }
 
         return IsToRunAgain(step) ? FlowWaits.NextAttempt

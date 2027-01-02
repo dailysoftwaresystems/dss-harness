@@ -1208,7 +1208,8 @@ public sealed class OrchestratorService(
     /// to the run read as its other records are (<see cref="OrchestrationStore.OfTheRun{T}"/>) - one not there, or that does
     /// not read, over a run gone since is why the run no longer stands, in <paramref name="gone"/>, and nothing is answered -
     /// and the owner's reads the owner's, raised as they came. The one hold of it, for every service: an ask and its status,
-    /// the read of a run's report and its analysis, and <c>list-orchestrator</c>.
+    /// the read of a run's report and its analysis, and <c>list-orchestrator</c> - what the run spent said up to its last turn
+    /// (<see cref="OrchestrationStore.ReadFlowAsSpent"/>).
     /// </summary>
     /// <param name="store">Reads the run's owner and its state.</param>
     /// <param name="owner">Tells whether a recorded owner still stands.</param>
@@ -1223,7 +1224,7 @@ public sealed class OrchestratorService(
         string? went = null;
         var read = EngineOf(store, owner, orchestrator, () =>
         {
-            var (flow, stateGone) = store.OfTheRun(orchestrator, () => store.ReadFlow(orchestrator));
+            var (flow, stateGone) = store.OfTheRun(orchestrator, () => store.ReadFlowAsSpent(orchestrator));
             went ??= stateGone;
             return flow;
         });

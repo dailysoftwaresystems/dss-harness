@@ -34,6 +34,9 @@ public sealed record WorkerPlan
     /// </summary>
     public string? Unchecked { get; }
 
+    /// <summary>Whether it runs none for the machine's path limit, which no room freed later mends.</summary>
+    public bool PathTooLong { get; private init; }
+
     /// <summary>Whether it runs none, which turns its leg away for <see cref="Fewer"/>.</summary>
     [MemberNotNullWhen(true, nameof(Fewer))]
     public bool RunsNone => Count == 0;
@@ -57,6 +60,10 @@ public sealed record WorkerPlan
 
         return new(0, why, null);
     }
+
+    /// <summary>A sweep that runs no worker, for a path in even its first would be too long for the machine.</summary>
+    /// <param name="why">Which path, and by how much, as the leg's detail says it.</param>
+    public static WorkerPlan TooDeep(string why) => None(why) with { PathTooLong = true };
 }
 
 /// <summary>
@@ -157,7 +164,7 @@ public static class WorkerRoom
 
         if (within == 0)
         {
-            return WorkerPlan.None(beyond!);
+            return WorkerPlan.TooDeep(beyond!);
         }
 
         // How many of those wanted the path limit alone leaves, said where the room keeps none of them out.

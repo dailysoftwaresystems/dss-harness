@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
@@ -44,6 +45,21 @@ public sealed record AgentToolDefinition(string Name, AgentCapability Needs, boo
     /// analyst, which read alone) is never offered it.
     /// </summary>
     public bool PastARoot { get; init; }
+
+    /// <summary>
+    /// Whether one of its operations edits a file though the tool is no barrier by its name: the graph's, where its
+    /// operations hold <c>edit</c>.
+    /// </summary>
+    public bool Edits { get; init; }
+
+    /// <summary>
+    /// Whether no call of it changes what another reads, so a client may ask it beside others: what a server's list says
+    /// of it (<c>readOnlyHint</c>), without which Claude Code asks one call after another, each once the one before is
+    /// answered. A tool that reads; <c>measure</c>, <c>list_tests</c> and <c>build_leg</c>, which write nothing an agent
+    /// reads but by their own answers (<see cref="AgentTools.LetsReadsBy"/>); and a wait for a call under way. Which of
+    /// those asked together then run together is the runtime's (<see cref="AgentToolRuntime.ServeAsync"/>).
+    /// </summary>
+    public bool ReadsAlone => Name != AgentTools.WebDownload && !Edits && Needs != AgentCapability.Write && (!Barrier || AgentTools.LetsReadsBy(Name));
 }
 
 /// <summary>
@@ -95,6 +111,9 @@ public sealed record AgentToolOffer
     /// <summary>Whether the run is given <c>run_program</c> and <c>run_programs</c>.</summary>
     public bool Programs { get; init; }
 
+    /// <summary>Whether a program of those writes the agent's tree, as the two tools tell the agent beforehand (<see cref="AgentPrograms.WritesTree"/>).</summary>
+    public bool ProgramsWriteTree { get; init; }
+
     /// <summary>The runners <c>run_runner</c> takes, by name; <see langword="null"/> where the run is given no <c>run_runner</c>.</summary>
     public IReadOnlyList<string>? Runners { get; init; }
 
@@ -142,6 +161,7 @@ public sealed record AgentToolOffer
             ListTests = run.Legs?.ListTests is not null,
             BuildLeg = run.Legs?.Build is not null,
             Programs = run.Legs?.Programs is not null,
+            ProgramsWriteTree = run.Legs?.Programs?.WritesTree == true,
             Runners = run.Legs is { RunRunner: not null } legs ? legs.Runners : null,
             Legs = run.Legs?.Legs ?? [],
             LegSets = run.Legs?.LegSets ?? [],
@@ -182,6 +202,13 @@ public static class AgentTools
 
     /// <summary>An advisor's ask for a tree to test in.</summary>
     public const string RequestTestTree = "request_test_tree";
+
+    /// <summary>The tool that gives the answer of a call whose program went on past its first answer (<see cref="AgentToolRuntime.AnswersWithin"/>).</summary>
+    public const string WaitCall = "wait_call";
+
+    /// <summary>Whether <paramref name="tool"/> runs a program - builds, tests, or runs one - and so may go on past its call's first answer.</summary>
+    /// <param name="tool">The tool, by the runtime's name.</param>
+    internal static bool RunsAProgram(string tool) => AgentLegCalls.IsOne(tool) || AgentProgramCalls.IsOne(tool);
 
     /// <summary>Looks up the issues that were there before the run which the run holds.</summary>
     public const string SearchIssues = "search_issues";
@@ -305,7 +332,7 @@ public static class AgentTools
     /// </summary>
     public static IReadOnlyList<AgentToolDefinition> Registry { get; } = Rows(new AgentToolOffer
     {
-        Graph = CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, mapPages: 1),
+        Graph = CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, map: true),
         TestTree = true,
         Measure = true,
         ListTests = true,
@@ -333,7 +360,7 @@ public static class AgentTools
     private static IReadOnlyList<AgentToolDefinition> Rows(AgentToolOffer offer)
     {
         var search = offer.WebSearch;
-        var graph = offer.Graph ?? CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, mapPages: 1);
+        var graph = offer.Graph ?? CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, map: true);
 
         return
         [
@@ -351,7 +378,7 @@ public static class AgentTools
                     ("pattern", Glob("The pattern a file's path relative to the directory must match."), true),
                     ("path", Text("The directory; your working directory where it is left out."), false))),
             new(SearchFiles, AgentCapability.Read, false,
-                $"Searches the text of a file, or of every file under a directory, for a .NET regular expression, a line at a time, as find_files lists them, the harness's own left out alike, glob narrowing them by their paths: each matching line as 'path:line: text', with as many context lines around it as context asks (none where it is left out) as 'path-line- text'. Every matching line is given. {PagedAnswer} Every file is read whatever its size; binary files and files that are no text this tool reads are passed over, and a file that could not be read is counted with why. The pattern is matched in time linear in each line, so one that needs backtracking - a backreference, a lookaround, an atomic group - is refused, naming what it holds.",
+                $"Searches the text of a file, or of every file under a directory, for a .NET regular expression, a line at a time, as find_files lists them, the harness's own left out alike, glob narrowing them by their paths: each file's path once and beneath it each matching line as 'line: text', with as many lines around it as context asks (none where it is left out) as 'line- text', each line once. Every matching line is given; a page that begins among a file's lines begins with its path again, marked '… goes on'. {PagedAnswer} Every file is read whatever its size; binary files and files that are no text this tool reads are passed over, and a file that could not be read is counted with why. The pattern is matched in time linear in each line, so one that needs backtracking - a backreference, a lookaround, an atomic group - is refused, naming what it holds.",
                 Schema(
                     ("pattern", Text("The regular expression, in .NET's grammar."), true),
                     ("path", Text("The file or the directory; your working directory where it is left out."), false),
@@ -418,7 +445,7 @@ public static class AgentTools
             // The run's graph: no barrier by its name - of its operations an edit, which writes, stands alone and holds a
             // side-task's lock, and a wholeFile, which changes what the reads beside it are answered, stands alone. Offered
             // wherever the run gives it, its operations chosen by the step's capabilities already.
-            new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true, ByCapability = false },
+            new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true, ByCapability = false, Edits = graph.Contains(GraphOp.Edit) },
 
             // An advisor's ask for a tree to test in, which its measure and list_tests then test: offered where the run gives it, whatever its
             // capabilities, for it reads alone and writes nothing of the repository's; alone in its turn, for those wait on it.
@@ -446,8 +473,15 @@ public static class AgentTools
 
             // One program with its words, or several in turn, each alone in its turn: it may write whatever the agent may, its
             // hold of the main tree for a side-task taken once it is let start.
-            new(AgentProgramCalls.ToolName, AgentCapability.Run, true, AgentProgramCalls.Told, AgentProgramCalls.Asked) { OfTheRun = true },
-            new(AgentProgramCalls.ListToolName, AgentCapability.Run, true, AgentProgramCalls.ListTold, AgentProgramCalls.ListAsked) { OfTheRun = true },
+            new(AgentProgramCalls.ToolName, AgentCapability.Run, true, AgentProgramCalls.Told(offer.ProgramsWriteTree), AgentProgramCalls.Asked) { OfTheRun = true },
+            new(AgentProgramCalls.ListToolName, AgentCapability.Run, true, AgentProgramCalls.ListTold(offer.ProgramsWriteTree), AgentProgramCalls.ListAsked) { OfTheRun = true },
+
+            // The answer of a call above whose program went on past it: wherever one of them is given, whatever the capabilities.
+            new(WaitCall, AgentCapability.Run, false,
+                $"Gives the answer of a call that builds, tests or runs a program and was answered that it still runs, by that call's id: as its program ends, or after {LedgerReport.FormatDuration(AgentToolRuntime.AnswersWithin)} with how far it is, to be asked again. Ask it at once: the wait costs you nothing, and the program is neither begun again nor held up by it. Of run_program and run_programs it says when the program last wrote a line and how much of the processor it used since you were told last: one that used none waits for something - an input, a lock, another program - and may never end, and one that used the processor all the while and wrote nothing may try the same thing again and again: end it, for it may be that nothing else does. With end the program is ended, and the answer is what it wrote until then.",
+                Schema(
+                    ("id", Text("The id of the call, as its answer gave it."), true),
+                    (AgentToolRuntime.EndMember, Flag("Whether to end the program now."), false))) { OfTheRun = true, ByCapability = false },
 
             // The run's issues: offered to a reason step that reports issues and to a triage, which look up what the run
             // holds in place of being told all of it - wherever the run gives it, whatever the step's capabilities, for it
@@ -648,7 +682,7 @@ public static class AgentTools
     /// runtime and server alike. Each tool its row gives the ground (<see cref="GivenOn(AgentPolicyGround, AgentToolDefinition)"/>)
     /// and of those the ones <paramref name="offer"/> gives: <c>web_search</c> where the step has a source to search, the
     /// graph where the run has one, each leg tool where the run gives it, <c>search_issues</c> where the run gives the step
-    /// a look at its issues, and the tools that file, change and close an issue where the step files them - and <c>read_result</c> to every step, for its own conversation's records. The runtime's own
+    /// a look at its issues, the tools that file, change and close an issue where the step files them, and <c>wait_call</c> beside a tool that runs a program (<see cref="RunsAProgram"/>) - and <c>read_result</c> to every step, for its own conversation's records. The runtime's own
     /// come first, by name, then the
     /// run's in the registry's order; where the run's graph was built, the reads say how it is in their answers
     /// (<see cref="InAGraphStep"/>).
@@ -661,6 +695,12 @@ public static class AgentTools
         ArgumentNullException.ThrowIfNull(offer);
 
         var given = Rows(offer).Where(tool => GivenOn(ground, tool) && Gives(offer, tool)).ToList();
+
+        // It waits for a call of one of these, so a step offered none has nothing to wait for, whatever its run gives.
+        if (!given.Exists(tool => RunsAProgram(tool.Name)))
+        {
+            given.RemoveAll(tool => tool.Name == WaitCall);
+        }
 
         IReadOnlyList<AgentToolDefinition> ordered =
         [
@@ -688,13 +728,16 @@ public static class AgentTools
     /// <param name="name">The tool's name.</param>
     public static bool ReadsBeside(string name) => name is ViewFile or FindFiles or SearchFiles or ReadResult or GitHistory;
 
-    /// <summary>What <c>view_file</c> says of its answers in a step that has a codebase graph: a range headed by the declarations its lines meet.</summary>
+    /// <summary>What <c>view_file</c> says of its answers in a step that has a codebase graph: a range said to be a part of its declarations.</summary>
     public const string ViewFileInAGraphStep =
-        "In this step a range of a file the codebase graph parsed begins with the declarations its lines meet, each as the graph names a node - handle, kind, signature, path:start-end #hash - so you can ask graph's body for one or read the lines beside it exactly.";
+        "In this step a range of a file the codebase graph parsed begins with the declarations it is a part of, each by its name and its lines - '[part of Cart 4-60, Cart.Add 12-20]' - so you know where the rest of each is; one whole within the range is not named.";
 
-    /// <summary>What <c>search_files</c> says of its answers in a step that has a codebase graph: each hit under the declaration it is in, a page that begins among them headed by its line again.</summary>
+    /// <summary>
+    /// What <c>search_files</c> says in a step that has a codebase graph: which looks the graph answers better - who uses a declared name, and a declaration's text, which measured on recorded runs took a quarter of a
+    /// search's characters -, and of its own answers each hit beneath the name and lines of the declaration it is in.
+    /// </summary>
     public const string SearchFilesInAGraphStep =
-        "In this step a hit inside a declaration of a file the codebase graph parsed is given under that declaration's line - handle, kind, signature, path:start-end #hash, as the graph names a node - with the declaration's hits and their context indented beneath it, so you know which declaration each hit is in and the lines to read next; a hit outside every declaration is given as it is. A page of the answer that begins among a declaration's hits begins with that declaration's line again, marked '… goes on', counted as no result.";
+        "In this step search for text: prose, a literal, a form of code. Who uses a declared name, or any of several, is graph's uses, all the names in one call: every use as the compiler bound it, by file and line, in about a quarter of a search's characters; the text of a declaration whose name you know is graph's body. A hit inside a declaration of a file the codebase graph parsed is given beneath that declaration's name and lines, 'Cart.Add 12-20', so you know what it is in and which lines to read next. What else the graph knows of it - its signature, summary, callers, tests - is asked of graph by that name.";
 
     /// <summary>What <c>view_file</c> says of a whole read in a step whose reads the graph narrows: such a read of a long file the graph parsed is answered with its outline.</summary>
     public static string ViewFileNarrowed { get; } =
@@ -702,8 +745,8 @@ public static class AgentTools
 
     /// <summary>
     /// <paramref name="tools"/> as a step that has a codebase graph is offered them: <c>view_file</c> and <c>search_files</c>
-    /// each saying how the graph is in its answers - a range headed by the declarations it meets, a search's hits under
-    /// theirs, and, where the step's reads are <paramref name="narrow"/>ed, a whole read of a long file the graph parsed
+    /// each saying how the graph is in its answers - a range said to be a part of its declarations, a search's hits
+    /// beneath theirs, and, where the step's reads are <paramref name="narrow"/>ed, a whole read of a long file the graph parsed
     /// answered with its outline - and every other tool as it is.
     /// </summary>
     /// <param name="tools">The tools the step is offered.</param>

@@ -38,7 +38,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// The compiler it binds through (<see cref="CSharpBinding"/>): an SDK's, where the front of C#'s binding made it in that SDK's
 /// load context (<see cref="Bound"/>), else the one the tool ships with (<see cref="CSharpBinding.Shipped"/>).
 /// </param>
-public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, IEnumerable<string>? own = null, Func<string, string, string, RegistryRead>? registry = null, CSharpBinding? binding = null) : ICodeGraphResolver
+public sealed partial class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, IEnumerable<string>? own = null, Func<string, string, string, RegistryRead>? registry = null, CSharpBinding? binding = null) : ICodeGraphResolver
 {
     /// <summary>The compiler it binds through.</summary>
     private readonly CSharpBinding _binding = binding ?? CSharpBinding.Shipped;
@@ -63,7 +63,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private CSharpBoundWith _boundWith => _binding.BoundWith;
 
     /// <summary>What asks the build tool of a project: one for the resolver, so what its preparation evaluated of a project is not evaluated again as it is asked.</summary>
-    private readonly CSharpProjects _asker = new(runner, fileSystem, system, own, registry);
+    internal readonly CSharpProjects Asker = new(runner, fileSystem, system, own, registry);
 
     /// <summary>What it holds of each place's tree as its last bind left it (<see cref="Held"/>), by the place: a sync by a change of one judges and binds what the change reaches alone.</summary>
     private readonly Dictionary<string, Held> _held = new(StringComparer.Ordinal);
@@ -172,7 +172,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     internal static ICodeGraphResolver Bound(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, string sdk, string compiler, ICompilerLoader compilers)
     {
         var resolver = new CSharpResolver(runner, fileSystem, store, system, binding: CSharpBinding.Of(sdk, compiler)) { Compilers = compilers };
-        resolver._asker.AskThrough(CSharpBuildTool.Program, compilers.SdkFolderAsync);
+        resolver.Asker.AskThrough(CSharpBuildTool.Program, compilers.SdkFolderAsync);
         return resolver;
     }
 
@@ -199,6 +199,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var position = seen.Position;
         var told = (CSharpGeneratorsTold?)request.Told;
 
+        // A tree lent the main checkout's binding is told by that one's records, which are its own but for where they stand.
+        var lender = new Lazy<string?>(() => LentIndex(request.Tree, PathCase.In(fileSystem, request.Tree.Root), out _) is not null ? request.Tree.MadeFrom!.Place : null);
+
         // Where no file of the tree is one it binds, no bind keeps a record current, so no move of one is seen: each project
         // whose telling read outside the tree is told again, as though its record moved, every other by the change alone - a
         // step each such project, never a walk of the tree.
@@ -213,7 +216,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             request.Files,
             request.Changed,
             moved,
-            project => Stored(place, project) is { } record ? (true, record.Read.Assets, record.Inputs) : (false, null, null),
+            project => (Stored(place, project) ?? (lender.Value is { } theirs ? Stored(theirs, project) : null)) is { } record ? (true, record.Read.Assets, record.Inputs) : (false, null, null),
             position,
             request.Telling));
     }
@@ -261,7 +264,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     internal static readonly IReadOnlyList<string> Written = ["intermediate", "generating"];
 
     /// <inheritdoc/>
-    public IResolverPreparationEntry Preparation => new CSharpPreparation(fileSystem, _asker);
+    public IResolverPreparationEntry Preparation => new CSharpPreparation(fileSystem, Asker);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -284,7 +287,17 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             return new CodeGraphJudgement([]);
         }
 
-        return await JudgedAsync(tree, cancellationToken).ConfigureAwait(false);
+        // An agent's tree that is the main checkout's still holds what that one's bind gave its files: nothing of it is asked, or kept.
+        var (lent, otherwise) = await LentWholeAsync(tree, cancellationToken).ConfigureAwait(false);
+
+        if (lent)
+        {
+            return new CodeGraphJudgement([]) { LentWhole = true };
+        }
+
+        var judged = await JudgedAsync(tree, cancellationToken).ConfigureAwait(false);
+        judged.NotLent = otherwise;
+        return judged;
     }
 
     /// <summary>
@@ -637,15 +650,60 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             cancellationToken.ThrowIfCancellationRequested();
 
             listing.Toolsets[toolset] = folder;
-            var answers = await _asker.MachineAsync(folder, Path.Combine(listing.Place, "machine", FileContentHash.HalfOf(Digest(toolset)) + ".proj"), probed, cancellationToken).ConfigureAwait(false);
+
+            // What stood as each was asked, told before it is: one that moves meanwhile is asked again the next time.
+            var stands = new Dictionary<CSharpMovedBy, string?>();
+            var left = new List<string>();
 
             foreach (var each in probed)
             {
                 Work.Step();
+
+                if (Moved(each) is { } moves && (stands.TryGetValue(moves, out var now) || Told(moves, now = await Asker.StandsOnAsync(folder, moves, cancellationToken).ConfigureAwait(false)))
+                    && now is not null && _answered.TryGetValue((toolset, each), out var kept) && kept.Stands == now)
+                {
+                    listing.Machine[(toolset, each)] = (kept.State, null);
+                    continue;
+                }
+
+                left.Add(each);
+            }
+
+            if (left.Count == 0)
+            {
+                continue;
+            }
+
+            var answers = await Asker.MachineAsync(folder, Path.Combine(listing.Place, "machine", FileContentHash.HalfOf(Digest(toolset)) + ".proj"), left, cancellationToken).ConfigureAwait(false);
+
+            foreach (var each in left)
+            {
+                Work.Step();
                 listing.Machine[(toolset, each)] = answers[each] is ({ } answer, _) ? ("machine\0" + answer, null) : (null, answers[each].Why);
+
+                if (listing.Machine[(toolset, each)].State is { } state && !answers[each].Answer!.StartsWith(CSharpProjects.Throws, StringComparison.Ordinal) && Moved(each) is { } by && stands[by] is { } stood)
+                {
+                    _answered[(toolset, each)] = (stood, state);
+                }
+            }
+
+            bool Told(CSharpMovedBy moves, string? now)
+            {
+                stands[moves] = now;
+                return true;
             }
         }
     }
+
+    /// <summary>What moves the answer of <paramref name="probed"/>, a probe of the machine (<see cref="CSharpFunctions.MovedBy"/>); null where it is asked each time.</summary>
+    private static CSharpMovedBy? Moved(string probed) => CSharpFunctions.MovedBy(CSharpProbes.Parts(probed[CSharpFunctions.Machine.Length..])[0]);
+
+    /// <summary>
+    /// What the build tool answered of each call of the machine whose movers are known, by its toolset, with what it stood on
+    /// (<see cref="CSharpProjects.StandsOnAsync"/>): taken again while that is unchanged, so a sync starts no build tool only to be told
+    /// which system it runs on. Kept for the life of the process, whichever tree asks.
+    /// </summary>
+    private readonly ConcurrentDictionary<(string Toolset, string Probed), (string Stands, string State)> _answered = new();
 
     /// <summary>
     /// <paramref name="judged"/> judged again once the projects' preparation ran, or what it read of a project's restore moved
@@ -979,7 +1037,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
                 var full = Full(root, project);
                 var ready = preparedOf[project] = readied.GetValueOrDefault(project);
-                var held = ReadBeforeAsked(project, full, _asker.AssetsOf(full) ?? judged.AssetsRead(project));
+                var held = ReadBeforeAsked(project, full, Asker.AssetsOf(full) ?? judged.AssetsRead(project));
                 answers[project] = await AskedAsync(project, full, ready).ConfigureAwait(false);
 
                 // Its build named its assets elsewhere than what was read before it was asked: those it named read now, and
@@ -1016,7 +1074,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         async Task<CSharpProjectRead> AskedAsync(string project, string full, ResolverPrepared? ready)
             => ready?.Doubt is { } failed
                 ? CSharpProjectRead.Unread(full, $"{CSharpProjects.NotRestored}: {failed}{CSharpPreparation.ToHaveIt(ready, project)}")
-                : await _asker.AskAsync(full, IntermediatePlace(place, project), restoreRan: ready is not null, root, Kept(listing, judged.Stored(project)), listing.Holds, cancellationToken).ConfigureAwait(false);
+                : await Asker.AskAsync(full, IntermediatePlace(place, project), restoreRan: ready is not null, root, Kept(listing, judged.Stored(project)), listing.Holds, cancellationToken).ConfigureAwait(false);
 
         // What a restore of a project writes beside the assets its build names (CSharpPreparation.Outputs), read before it is
         // asked, one read each at most (Listing.Look): as it stands where the record the judgement read named other assets, or
@@ -2040,7 +2098,11 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         {
             var paths = PathCase.In(fileSystem, tree.Root);
             var of = tree.DigestFor(Bindings);
-            return BuildUnits.Of(paths, PublishedOf(tree.Place, paths, of) ?? (ReadIndex(tree.Place, paths, out _) is { } read && StandsFor(read.Tree, of) ? read.Snapshot : null), tree, held, changed);
+
+            var own = PublishedOf(tree.Place, paths, of) ?? (ReadIndex(tree.Place, paths, out _) is { } read && StandsFor(read.Tree, of) ? read.Snapshot : null);
+            return own is null && LentIndex(tree, paths, out _) is { } lent && Lender(tree, lent) is { } lender
+                ? BuildUnits.Of(paths, lent.Snapshot, lender, held, changed)
+                : BuildUnits.Of(paths, own, tree, held, changed);
         });
         return Task.FromResult<Func<string, CodeGraphUnits>>(path => UnitsOf(held(path), path, builds, (project, path) => ClassAt(tree, project, path)));
     }
@@ -2250,7 +2312,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var made = by.Compiling(planned, state.Writers);
             var each = new Dictionary<string, List<CSharpPlanned>>(paths);
             var wrote = new HashSet<string>(paths);
-            var writing = new CSharpRazorVersion(_asker, fileSystem, paths, texts, generating, running, by.AsGiven, by.Root);
+            var writing = new CSharpRazorVersion(Asker, fileSystem, paths, texts, generating, running, by.AsGiven, by.Root);
 
             foreach (var full in made.Order)
             {
@@ -3153,7 +3215,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                 : listing.IdOf(fileSystem, of, assembly: false)),
             ProbeInput => Said(listing.ProbeOf(fileSystem, of, registry)),
             MachineInput => Halves(of) is var (toolset, probed) && listing.Machine.GetValueOrDefault((toolset, probed)) is var (state, why) ? $"{state}\0{why}" : string.Empty,
-            VariableInput => CSharpFunctions.ValueOf(of, listing.Variables ??= _asker.Variables()),
+            VariableInput => CSharpFunctions.ValueOf(of, listing.Variables ??= Asker.Variables()),
             GlobalJsonInput => GlobalJsonsOf(listing, of) is var (found, line, unfound) ? $"{string.Join('\0', found)}\0{line}\0{unfound}" : string.Empty,
             SdkInput => Halves(of) is var (dotnet, global) && SdkOf(listing, dotnet, global.Length == 0 ? null : global) is var (sdk, untold) ? $"{sdk}\0{untold}" : string.Empty,
             RespondedInput => Responded(listing, of),
@@ -4499,10 +4561,10 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         foreach (var name in (types.Sharing ?? (types.Shared is { } of ? SharedOf(listing, of)! : [])).Concat(types.Unset))
         {
             Work.Step();
-            key.Append("unset\0").Append(name).Append('\0').Append(listing.VariableOf(name, _asker.Variables)).Append('\n');
+            key.Append("unset\0").Append(name).Append('\0').Append(listing.VariableOf(name, Asker.Variables)).Append('\n');
         }
 
-        var responded = listing.Responded(project, _asker.Responded);
+        var responded = listing.Responded(project, Asker.Responded);
 
         if (responded.Refused is { } refused)
         {
@@ -4605,7 +4667,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var reads = new StringBuilder();
             var why = searched is null
                 ? unsearched
-                : CSharpSdkReads.Key(reads, dotnet, searched, listing.Variables ??= _asker.Variables(), path => listing.ProbeOf(fileSystem, path, registry), path => listing.IdOf(fileSystem, path, assembly: false));
+                : CSharpSdkReads.Key(reads, dotnet, searched, listing.Variables ??= Asker.Variables(), path => listing.ProbeOf(fileSystem, path, registry), path => listing.IdOf(fileSystem, path, assembly: false));
             listing.Sdk[(dotnet, file)] = told = why is null ? (Digest(reads.ToString()), null) : (null, why);
         }
 
@@ -4717,7 +4779,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// </summary>
     private string Responded(Listing listing, string project)
     {
-        var responded = listing.Responded(project, _asker.Responded);
+        var responded = listing.Responded(project, Asker.Responded);
 
         return $"response\0{string.Join('\0', responded.Carried)}\0restore\0{string.Join('\0', responded.Restored)}\0{responded.Refused ?? "told"}";
     }
@@ -4978,7 +5040,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                     compilations.Reads.Give(input);
                 }
 
-                var run = await resolver._asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, compilations.AsGiven, compilations.Root, cancellationToken).ConfigureAwait(false);
+                var run = await resolver.Asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, compilations.AsGiven, compilations.Root, cancellationToken).ConfigureAwait(false);
                 generated.Add(new CSharpGeneratedRecord(from, run with { Why = run.Why is { } failed ? compilations.Said(failed) : null, Stopped = run.Stopped is { } stopped ? compilations.Said(stopped) : null, Without = without, Razor = CSharpRazor.SourcesOf(run.Files, resolver.Text) }));
             }
 

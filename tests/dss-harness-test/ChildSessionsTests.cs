@@ -2389,13 +2389,13 @@ public sealed class ChildSessionsTests
         const long Least = 1 << 20;
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        using var mine = new ChildrenMemory();
+        using var mine = new ChildrenTake();
 
         // A second handle to the one job of that name.
         using var job = Containment.CountingJob(mine.Job()!);
         Task<ProcessResult>[] runs;
 
-        using (ChildrenMemory.Enter(mine))
+        using (ChildrenTake.Enter(mine))
         {
             runs =
             [
@@ -2442,14 +2442,14 @@ public sealed class ChildSessionsTests
     public async Task WhatAnOperationsChildrenTake_IsCounted_AndNeverAnothers()
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        using var mine = new ChildrenMemory();
-        using var others = new ChildrenMemory();
+        using var mine = new ChildrenTake();
+        using var others = new ChildrenTake();
         Task<ProcessResult> run;
 
         Assert.Null(mine.Peak());
 
-        using (ChildrenMemory.Enter(others))
-        using (ChildrenMemory.Enter(mine))
+        using (ChildrenTake.Enter(others))
+        using (ChildrenTake.Enter(mine))
         {
             run = ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token);
         }
@@ -2469,6 +2469,41 @@ public sealed class ChildSessionsTests
 
         Assert.True(mine.Peak() >= Least);
         Assert.Null(others.Peak());
+    }
+
+    /// <summary>
+    /// What the children an operation starts take is told as it grows, once it rests, and as the counting ends, the most of all then, on every system - and this process can
+    /// read what one holds.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnOperationsChildrenTake_IsTold_AsItGrows_Rests_AndEnds()
+    {
+        Assert.Null(ChildrenTake.Unread());
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var told = new System.Collections.Concurrent.ConcurrentQueue<MemoryNote>();
+        Task<ProcessResult> run;
+
+        using (new ToldMemory(TimeSpan.FromSeconds(1), (_, text) => told.Enqueue(MemoryNote.Read(text)!)))
+        {
+            run = ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token);
+
+            try
+            {
+                await TestWaits.UntilAsync(() => told.Any(note => note.Rests), Token, run, () => $"told {string.Join(", ", told)}");
+            }
+            finally
+            {
+                await stop.CancelAsync();
+                _ = await Record.ExceptionAsync(() => run);
+            }
+        }
+
+        var all = told.ToList();
+        Assert.False(all[0].Rests || all[0].Ended);
+        Assert.True(all[^1].Ended && all[^1].Took >= 1 << 20, $"told {string.Join(", ", all)}");
+        Assert.Equal(all.Max(note => note.Took), all[^1].Took);
+        Assert.Single(all, note => note.Ended);
     }
 
     /// <summary>A child that says its id and sleeps for <paramref name="milliseconds"/>, named by the whole path of its program.</summary>

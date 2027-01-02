@@ -246,6 +246,7 @@ public sealed record FlowAnswerRecord(
 /// <param name="Withdrawn">Why it was withdrawn, where what it asked was settled another way; null otherwise.</param>
 /// <param name="Loop">The repeat, by its instance, that goes round once more where an option that says so is answered (<see cref="FlowQuestionOption.Round"/>); null where none does.</param>
 /// <param name="Approves">Which submodules an answer to it lets the run change; null for a question that lets none.</param>
+/// <param name="Before">The reason step a <c>runBudget</c> question was asked before, by its instance; null for every other question, and where none was known.</param>
 public sealed record FlowQuestionEntry(
     string Id,
     string State,
@@ -265,7 +266,8 @@ public sealed record FlowQuestionEntry(
     FlowBlocker? Blocks = null,
     string? Withdrawn = null,
     string? Loop = null,
-    FlowApproves? Approves = null) : IRecordEntry
+    FlowApproves? Approves = null,
+    string? Before = null) : IRecordEntry
 {
     /// <summary>What an answer to the question <paramref name="id"/>, withdrawn for <paramref name="why"/> (<see cref="Withdrawn"/>), is refused with: by the engine, and by the command that finds it withdrawn already.</summary>
     internal static string WithdrawnSaid(string id, string why) => $"question '{id}' was withdrawn and takes no answer: {why}";
@@ -822,7 +824,7 @@ public static class FlowAnswerDoes
         [("recoveryBound", FlowQuestions.Fix)] = "the recovery tries once more, told the solution",
         [("loopBound", FlowQuestions.Fix)] = "the loop goes round once more, its agents told the solution",
         [("visitBound", FlowQuestions.Fix)] = "the step that puts it right runs once more, its agent told the solution",
-        [("failure", FlowQuestions.Fix)] = "it is put right by the solution: an agent's own step starts over told it, any other step's failure goes to the run's recovery with it, and the step runs again",
+        [("failure", FlowQuestions.Fix)] = "it is put right by the solution: an agent's own step starts over told it, a triage's issue is fixed by it, any other step's failure goes to the run's recovery with it, and the step runs again",
         [("foldConflicts", FlowQuestions.Fix)] = FixesTheFold,
         [("foldTwoChanges", FlowQuestions.Fix)] = FixesTheFold,
         [("foldNewRows", FlowQuestions.Fix)] = FixesTheFold,
@@ -875,6 +877,7 @@ public static class FlowAnswerDoes
         [("checksPending", "accept")] = "the run goes on with the checks as they stand",
         [("checksPending", "fail")] = Fails,
         [("failure", "retry")] = "the step runs again, which helps once what made it fail was put right",
+        [("failure", FlowQuestions.GoOn)] = "the step runs again and waits for that fix no more, whichever of its visits meets the issue: the fix is made after it",
         [("failure", "skip")] = Skips,
         [("ask", "decide")] = "the agent goes on with what it recommended",
         [(FlowQuestions.BuildOutputs, FlowQuestions.Choose)] = "the file the text names, by its number in the list or its path, is written into config.json as what the build makes, committed, and the step runs again",
@@ -886,6 +889,9 @@ public static class FlowAnswerDoes
         [(FlowQuestions.Submodule, FlowQuestions.No)] = "nothing is written there: the step fails, and the run goes on from that as its workflow says",
         [(FlowQuestions.SubmoduleKept, "retry")] = "the plan is checked again, which helps once you put right what the question names",
         [(FlowQuestions.SubmoduleKept, FlowQuestions.Without)] = "the plan is to do without it: the check gives what the question names as a problem of the plan, which is then made anew",
+        [(FlowQuestions.PathTooLong, "retry")] = "the step runs again, which helps once you put right what the question names",
+        [(FlowQuestions.LaunchElsewhere, "retry")] = "the step runs again now, and waits again where the other launch still runs; the run does this itself once that has ended",
+        [(FlowQuestions.LaunchElsewhere, "fail")] = Fails,
         [(FlowQuestions.OlderIssue, "fix")] = "this run builds, reviews and folds the solution, as a piece of work of its own; with a text, the solution the text gives",
         [(FlowQuestions.OlderIssue, FlowQuestions.Workaround)] = "this run builds, reviews and folds the workaround, not the solution; what it leaves unsolved is kept as still open",
         [(FlowQuestions.OlderIssue, FlowQuestions.Plan)] = "this run makes a plan of the fix and gives you its file, changing no code; with a text, a plan of the solution the text gives",

@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Runners;
 
@@ -41,6 +42,14 @@ public static class HarnessDirectorySync
 
     private const string Actions = HarnessLayout.RunnerActionsDirectoryRelative;
 
+    // The way down to the actions, keyed as a check that refuses compares: a directory spelt in another letter case is the
+    // harness's own on Windows and macOS, and what it holds is withheld by any spelling, on every system alike.
+    private static readonly RefusingKey HarnessKey = PathCase.Refusing(Harness);
+
+    private static readonly RefusingKey RunnerKey = PathCase.Refusing(Runner);
+
+    private static readonly RefusingKey ActionsKey = PathCase.Refusing(Actions);
+
     private const string Runs = HarnessLayout.RunsDirectoryRelative;
 
     private const string HostCopies = HarnessLayout.HostCopiesDirectoryRelative;
@@ -66,24 +75,27 @@ public static class HarnessDirectorySync
     /// False for a path outside that directory, which the ordinary rules decide, and false for the
     /// directories a walk has to open on its way to the actions and for everything under the
     /// actions that is not an action's own <c>build</c> or <c>artifacts</c>: those are decided by
-    /// the ordinary rules too, exactly as the rest of the tree is.
+    /// the ordinary rules too, exactly as the rest of the tree is. Compared in any spelling a file system takes for the
+    /// directory (<see cref="PathCase.Refusing"/>), on both sides of a sync alike.
     /// </remarks>
     public static bool Withholds(string relativePath)
     {
         ArgumentNullException.ThrowIfNull(relativePath);
 
-        if (!IsAt(relativePath, Harness))
+        var path = PathCase.Refusing(relativePath);
+
+        if (!PathCase.RefusingAtOrBelow(HarnessKey, path))
         {
             return false;
         }
 
         // The way down to the actions has to be opened, or nothing under it is ever seen.
-        if (relativePath == Harness || relativePath == Runner || relativePath == Actions)
+        if (path == HarnessKey || path == RunnerKey || path == ActionsKey)
         {
             return false;
         }
 
-        return !relativePath.StartsWith(Actions + "/", StringComparison.Ordinal) || InAnActionsRunState(relativePath);
+        return PathCase.RefusingBeneath(Actions, relativePath) is not { } ofActions || ofActions.Split('/').Any(ActionPath.Reserved);
     }
 
     /// <summary>

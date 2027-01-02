@@ -18,6 +18,9 @@ public sealed class ConnectionLivenessTests
     /// <summary>Asked after a second of stillness, gone after a second unanswered.</summary>
     private static readonly ConnectionLiveness Quick = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 1);
 
+    /// <summary>Asked after a second of stillness too, but gone only once a test has hung: how soon a live end answers is this machine's doing, not the connection's.</summary>
+    private static readonly ConnectionLiveness Patient = Quick with { Between = TestBound.Hang.Span };
+
     /// <summary>Past which a wait of these tests has hung.</summary>
     private static readonly TestBound Bound = TestBound.Hang;
 
@@ -40,21 +43,22 @@ public sealed class ConnectionLivenessTests
     }
 
     /// <summary>
-    /// A server that answers only after several times as long as a gone one is known by, and is as long still within the body
-    /// of its answer, as a model that thinks is, is waited for and read whole: each ping of it was answered. Red where a
+    /// A server that answers only once it was pinged several times over, and is silent through as many pings again within the body
+    /// of its answer, as a model that thinks is, is waited for and read whole: each ping of it was answered. The silence is counted in
+    /// pings, so it holds as many of them however slow this machine is, and a ping answered late is no cut one. Red where a
     /// silent answer, not the connection, is what ends the wait.
     /// </summary>
     [Fact]
     public async Task ASlowLiveOtherEnd_IsNeverCut()
     {
-        await using var server = new Http2Server(answersPings: true, answersAfter: Quick.Known * 3);
-        using var client = new HttpMessageInvoker(ApiConnection.Connecting(Quick));
+        await using var server = new Http2Server(answersPings: true, answersAfter: 3);
+        using var client = new HttpMessageInvoker(ApiConnection.Connecting(Patient));
 
         using var answered = await client.SendAsync(server.Asked(), Token).WaitAsync(Bound, Token);
 
         Assert.Equal((HttpStatusCode.OK, true), (answered.StatusCode, server.Pinged));
 
-        // The body came, so a ping came in its silence too: the server sends neither before it was pinged (SilentAsync).
+        // The body came, so the pings came in its silence too: the server sends neither before them (SilentAsync).
         Assert.Equal("late", await answered.Content.ReadAsStringAsync(Token).WaitAsync(Bound, Token));
     }
 
@@ -193,7 +197,7 @@ public sealed class ConnectionLivenessTests
 
     /// <summary>
     /// A server of one HTTP/2 connection on this machine, by its frames alone (RFC 9113): it takes the connection and the
-    /// request, answers each ping or none, and answers the request 200 after a time, its body after as long again, or never.
+    /// request, answers each ping or none, and answers the request 200 after so many pings, its body after as many again, or never.
     /// </summary>
     private sealed class Http2Server : IAsyncDisposable
     {
@@ -206,13 +210,13 @@ public sealed class ConnectionLivenessTests
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _ends = CancellationTokenSource.CreateLinkedTokenSource(Token);
         private readonly SemaphoreSlim _writes = new(1);
+        private readonly SemaphoreSlim _answered = new(0);
         private readonly bool _answersPings;
-        private readonly TimeSpan? _answersAfter;
+        private readonly int? _answersAfter;
         private readonly Task _serving;
         private volatile bool _pinged;
-        private volatile TaskCompletionSource _ping = Awaited();
 
-        public Http2Server(bool answersPings, TimeSpan? answersAfter)
+        public Http2Server(bool answersPings, int? answersAfter)
         {
             (_answersPings, _answersAfter) = (answersPings, answersAfter);
             _listener.Start();
@@ -236,6 +240,7 @@ public sealed class ConnectionLivenessTests
             await _serving;
             _listener.Stop();
             _writes.Dispose();
+            _answered.Dispose();
             _ends.Dispose();
         }
 
@@ -264,11 +269,11 @@ public sealed class ConnectionLivenessTests
                             break;
                         case PingFrame when (head[4] & Acknowledged) == 0:
                             _pinged = true;
-                            _ping.TrySetResult();
 
                             if (_answersPings)
                             {
                                 await FrameAsync(stream, PingFrame, Acknowledged, 0, payload);
+                                _answered.Release();
                             }
 
                             break;
@@ -286,8 +291,8 @@ public sealed class ConnectionLivenessTests
             }
         }
 
-        /// <summary>The request answered 200 - the one indexed field of the header table that says it - and, as long after, its body, the stream ended.</summary>
-        private async Task AnswerAsync(NetworkStream stream, TimeSpan after, byte id)
+        /// <summary>The request answered 200 - the one indexed field of the header table that says it - and, as many pings after, its body, the stream ended.</summary>
+        private async Task AnswerAsync(NetworkStream stream, int after, byte id)
         {
             const byte StreamEnded = 0x1;
             const byte HeadersEnded = 0x4;
@@ -298,16 +303,19 @@ public sealed class ConnectionLivenessTests
             await FrameAsync(stream, DataFrame, StreamEnded, id, "late"u8.ToArray());
         }
 
-        /// <summary>Says nothing of the answer for <paramref name="after"/>, and on until the client has pinged within it, however late its machine lets it.</summary>
-        private async Task SilentAsync(TimeSpan after)
+        /// <summary>Says nothing of the answer until <paramref name="pings"/> more of the client's were answered, however late its machine lets them come.</summary>
+        private async Task SilentAsync(int pings)
         {
-            var ping = _ping = Awaited();
+            while (_answered.Wait(TimeSpan.Zero, _ends.Token))
+            {
+                // One answered before this silence.
+            }
 
-            await Task.Delay(after, _ends.Token);
-            await ping.Task.WaitAsync(_ends.Token);
+            for (var answered = 0; answered < pings; answered++)
+            {
+                await _answered.WaitAsync(_ends.Token);
+            }
         }
-
-        private static TaskCompletionSource Awaited() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private async Task FrameAsync(NetworkStream stream, byte type, byte flags, byte id, byte[] payload)
         {

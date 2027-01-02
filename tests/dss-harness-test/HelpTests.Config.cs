@@ -95,7 +95,7 @@ public sealed partial class HelpTests
                 + "lane's minute; cacheTtl, claude-api's and claude-code's, how long their requests are cached (5m where nothing is "
                 + "said); betas, claude-api's alone, the betas sent beside the tool's own; preserveThinking, glm's alone, whether Z.AI keeps the model's reasoning across turns; maxParallel, "
                 + "every client's, the requests of one provider and key under way at once - a claude-code launch counting as one "
-                + "(claude-code 3, claude-api 4, glm 2 where "
+                + "(as many as the workflow's maxReasoningAgents has at work where "
                 + "nothing is said) - the gate of 'help agent-clients'; a client holds no model, size or price - contextTokens and "
                 + "maxOutputTokens are a model's ('help agent-clients')",
             config,

@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
 
@@ -62,8 +63,8 @@ public sealed class PlanValidatorTests : IDisposable
     {
         var harness = new HarnessFactory();
 
-        return new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform)
-            .Check(items, await harness.ContextLoader.LoadAsync(repository.Path, Token), "r1", Flow, startTree);
+        return new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output)
+            .Check(items, await harness.ContextLoader.LoadAsync(repository.Path, Token), "r1", Flow, startTree, PathReserves.None);
     }
 
     /// <summary>
@@ -136,10 +137,10 @@ public sealed class PlanValidatorTests : IDisposable
         var (harness, repository) = await RepositoryAsync();
         var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
         var startTree = await harness.StartTreeAsync(repository.Path, Token);
-        var validator = new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform);
+        var validator = new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output);
 
         // A first check reads once what every check after it shares, so the counted ones weigh the paths alone.
-        Assert.Empty(validator.Check([Item()], context, "r1", Flow, startTree));
+        Assert.Empty(validator.Check([Item()], context, "r1", Flow, startTree, PathReserves.None));
 
         LinearWork.Holds(
             size =>
@@ -148,7 +149,7 @@ public sealed class PlanValidatorTests : IDisposable
                 item["ownedPaths"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)$"src/owned{at}/**"), "src/one/**"]);
                 item["forbiddenPaths"] = new JsonArray([.. Enumerable.Range(0, size).Select(at => (JsonNode?)$"lib/kept{at}/**")]);
 
-                return () => Assert.Empty(validator.Check([item], context, "r1", Flow, startTree));
+                return () => Assert.Empty(validator.Check([item], context, "r1", Flow, startTree, PathReserves.None));
             },
             20,
             "the paths an item names");

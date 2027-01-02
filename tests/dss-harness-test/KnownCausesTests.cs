@@ -817,6 +817,22 @@ public sealed class KnownCausesTests
     }
 
     /// <summary>
+    /// Work stopped part way by a step that answered a refusal keeps why, in whatever words it says it, where a person is to put
+    /// that right; a cause that ends by itself stays the step's own, for only the work's owner can say that asking again goes on.
+    /// Red where the cause is dropped: a run then fails a step it has to ask its person about.
+    /// </summary>
+    [Fact]
+    public void WorkStoppedPartWayByARefusal_KeepsACauseAPersonPutsRight_AndNoneThatEndsByItself()
+    {
+        foreach (var cause in Enum.GetValues<OutcomeCause>())
+        {
+            var answer = KnownCauses.PartWay(CommandOutcome.Refused("the step was refused") with { Cause = cause }, HarnessExit.Incomplete).Outcome("the work's own words");
+
+            Assert.Equal((HarnessExit.Incomplete, cause.IsWaited() ? OutcomeCause.None : cause), (answer.ExitCode, answer.Cause));
+        }
+    }
+
+    /// <summary>
     /// A file failure a catch hands to the one owner of saying an end in other words (<see cref="KnownCauses.InOtherWords"/>)
     /// - an ask's write that failed, a read that could not be made - is said in those words in its own code,
     /// <see cref="HarnessExit.FileFailed"/>, the failure kept as the cause: never taken for a defect, which alone is

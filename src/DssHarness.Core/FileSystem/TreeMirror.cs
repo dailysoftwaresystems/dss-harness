@@ -280,6 +280,9 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>Whether git runs on Windows, where an address that starts with a drive's name is a path (<see cref="GitTransport.Of"/>).</summary>
     private readonly bool _windows;
 
+    /// <summary>Whether a directory of the tree, whole, whose <c>.git</c> file names the git directory given is the checkout of another repository (<see cref="OtherCheckouts"/>).</summary>
+    private readonly Func<string, string, bool> _others;
+
     /// <summary>What the syncs know of the mirror's work tree, from its root down (<see cref="Known"/>).</summary>
     private Known _known = new();
 
@@ -302,7 +305,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>The hash of the tree's index's bytes the copy was made from, as they were before any refresh; null while none is.</summary>
     private byte[]? _takenHash;
 
-    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, GitObjectStore?> submoduleObjects, Func<string, WrittenAnswer> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment, bool windows)
+    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, GitObjectStore?> submoduleObjects, Func<string, WrittenAnswer> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment, bool windows, Func<string, string, bool> others)
     {
         _native = native;
         _hidden = hidden;
@@ -319,6 +322,7 @@ internal sealed partial class TreeMirror : IDisposable
         _configurations = configurations;
         _environment = environment;
         _windows = windows;
+        _others = others;
     }
 
     /// <summary>The configuration files the isolation seals, the person's own, whole, as the mirror was told them now.</summary>
@@ -456,13 +460,14 @@ internal sealed partial class TreeMirror : IDisposable
     /// <param name="environment">Reads the environment git reads its home from; this process's own where null, which every git of the tool's inherits.</param>
     /// <param name="platform">Says which system git runs on, for how it reads a remote's address (<see cref="GitTransport.Of"/>); this machine where null.</param>
     /// <param name="submoduleObjects">Answers for an object directory that is a submodule's of a pinned repository, which an alternates may name as it may one of <paramref name="objects"/>; none is where null.</param>
+    /// <param name="others">Whether a directory of the tree whose <c>.git</c> file names the git directory given is the checkout of another repository; none is where null.</param>
     /// <exception cref="ArgumentException"><paramref name="place"/> is no whole path below a root.</exception>
     /// <exception cref="IOException">
     /// What was there could not be removed, or the place could not be made; or <paramref name="gitDirectory"/> is neither its
     /// common directory nor a linked worktree's record in it, which no mirror holds.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not remove what was there, or make the place.</exception>
-    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, WrittenAnswer>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null, Platform.IHostPlatform? platform = null, Func<string, GitObjectStore?>? submoduleObjects = null)
+    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, WrittenAnswer>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null, Platform.IHostPlatform? platform = null, Func<string, GitObjectStore?>? submoduleObjects = null, Func<string, string, bool>? others = null)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(hidden);
@@ -509,7 +514,7 @@ internal sealed partial class TreeMirror : IDisposable
                 ex);
         }
 
-        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), submoduleObjects ?? (_ => null), workWrites ?? (_ => WrittenAnswer.Written), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable, (platform ?? new Platform.HostPlatform()).Current == Platform.PlatformId.Windows) { Finished = finished };
+        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), submoduleObjects ?? (_ => null), workWrites ?? (_ => WrittenAnswer.Written), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable, (platform ?? new Platform.HostPlatform()).Current == Platform.PlatformId.Windows, others ?? ((_, _) => false)) { Finished = finished };
     }
 
     /// <summary>
@@ -751,8 +756,8 @@ internal sealed partial class TreeMirror : IDisposable
     }
 
     /// <summary>
-    /// Each linked worktree of the tree's own repository that stands inside the tree, as the last <see cref="Sync"/> met it where
-    /// the work writes the git directory, by its path from the tree: what git is asked of before <see cref="StandIn"/>.
+    /// Each linked worktree of the tree's own repository, and each checkout of another one (<see cref="OtherCheckouts"/>), that stands
+    /// inside the tree, as the last <see cref="Sync"/> met it, by its path from the tree: what git is asked of before <see cref="StandIn"/>.
     /// </summary>
     internal IReadOnlyList<string> WorktreesInside { get; private set; } = [];
 
@@ -1083,6 +1088,76 @@ internal sealed partial class TreeMirror : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether a link that stands in a mirror's place is one a mirror holds, by where it stands and what it says, so that one put there by another is told from it: the mirror's own
+    /// <c>.git</c>, to the mirror of the git directory in that very place; or, below its work tree and in no git directory there, one that says a path staying in that work tree and
+    /// meeting no link on its way, as a link of the tree is held (<see cref="Walking.HeldAsLink"/>, <see cref="Walking.Weighed"/>): two that each stay there by their letters may lead out together. A mirror kept below the place, of a repository of its own, is judged the same from its own. It may be of a sync before this one.
+    /// None is on Windows, where a mirror holds no link (<see cref="IHeldNative.MakeLink"/>), and where one says its path in another separator than this reads.
+    /// </summary>
+    /// <param name="places">The mirror's place, by each path it may have been made by.</param>
+    /// <param name="relative">The directory the link is in, from the place, its names parted by <c>/</c>.</param>
+    /// <param name="name">The link's name.</param>
+    /// <param name="target">What it says; null where that is not told.</param>
+    /// <param name="hold">Holds a directory of the place, by its path from it; the caller's to let go. One that cannot be held has the link taken for another's.</param>
+    internal static bool Holds(IReadOnlyList<string> places, string relative, string name, LinkTarget? target, Func<string, HeldDirectory> hold)
+    {
+        ArgumentNullException.ThrowIfNull(hold);
+
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        var root = Work;
+        var way = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        if (way is [Below, var key, ..])
+        {
+            places = [.. places.Select(place => System.IO.Path.Join(place, Below, key))];
+            root = System.IO.Path.Join(Below, key, Work);
+            way = way[2..];
+        }
+
+        if (target is null || way is not [Work, .. var within])
+        {
+            return false;
+        }
+
+        if (within.Length == 0 && name == GitFile.Name)
+        {
+            return target.Kind == LinkTargetKind.Whole && places.Any(place => PathContainment.IsInsideOrSame(System.IO.Path.Join(place, GitRoot), System.IO.Path.GetFullPath(target.Path), PathCase.Compared));
+        }
+
+        if (target.Kind != LinkTargetKind.Relative
+            || within.Append(name).Any(part => Names.Equals(part, GitFile.Name))
+            || !StaysInTheMirror(target.Path, string.Join('/', within.Append(name))))
+        {
+            return false;
+        }
+
+        var held = new List<HeldDirectory>();
+
+        try
+        {
+            held.Add(hold(root));
+
+            foreach (var part in within)
+            {
+                held.Add(held[^1].Below(part, make: false));
+            }
+
+            return !Walking.ThroughALink(held, target.Path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
+        finally
+        {
+            held.ForEach(static directory => directory.Dispose());
+        }
     }
 
     /// <summary>Removes from <paramref name="mirror"/> whatever is held under <paramref name="name"/>, a link as itself and a directory whole.</summary>
@@ -2427,29 +2502,28 @@ internal sealed partial class TreeMirror : IDisposable
             var full = System.IO.Path.Join(level.Relative, newName);
             HeldStanding? standing;
 
-            if (owner._gitMirrored)
+            // Judged at each sync, as below: the work can rewrite it with nothing of its directory's times.
+            level.Unstandable = true;
+
+            if (level.InGit is null && NamesAnotherTree(level, real, name))
             {
-                // Judged at each sync, as below: the work can rewrite it with nothing of its directory's times.
-                level.Unstandable = true;
-
-                if (level.InGit is null && NamesOwnWorktree(level, real, name))
+                // What stands in for it is the tool's to make or take away once git said what the index holds below it.
+                if (mirror.KindOf(newName) != PathKind.Directory)
                 {
-                    // What stands in for it is the tool's to make or take away once git said what the index holds below it.
-                    if (mirror.KindOf(newName) != PathKind.Directory)
-                    {
-                        Gone(mirror, newName);
-                    }
-
-                    Inside.Add(PathContainment.Forward(level.Relative));
-                    level.Now.LeftOut[newName] = OthersOut;
-                    return;
+                    Gone(mirror, newName);
                 }
 
+                Inside.Add(PathContainment.Forward(level.Relative));
+                level.Now.LeftOut[newName] = owner._gitMirrored ? OthersOut : GitFileOut;
+                return;
+            }
+
+            if (owner._gitMirrored)
+            {
                 LeaveOut(level, newName, OthersOut);
                 return;
             }
 
-            level.Unstandable = true;
             Gone(mirror, newName);
 
             try
@@ -2522,22 +2596,30 @@ internal sealed partial class TreeMirror : IDisposable
             }
         }
 
-        /// <summary>Each directory that is a linked worktree of the tree's own repository, by its path from the tree, its names parted by <c>/</c>.</summary>
+        /// <summary>Each directory that is a linked worktree of the tree's own repository or the checkout of another, by its path from the tree, its names parted by <c>/</c>.</summary>
         public List<string> Inside { get; } = [];
 
         /// <summary>
         /// Whether the <c>.git</c> file <paramref name="name"/> of the tree's directory <paramref name="real"/> is that of a linked
-        /// worktree of the very repository the mirror holds: it names a record in the common directory's <c>worktrees/</c>, which
-        /// stands there and names this file back. Nothing but that record is looked at, whatever the file names, and what cannot be
-        /// read is none.
+        /// worktree of the very repository the mirror holds - it names a record in the common directory's <c>worktrees/</c>, which
+        /// stands there and names this file back - or of the checkout of another one, as the mirror is told (<see cref="OtherCheckouts"/>).
+        /// What cannot be read is neither.
         /// </summary>
-        private bool NamesOwnWorktree(Level level, HeldDirectory real, string name)
+        private bool NamesAnotherTree(Level level, HeldDirectory real, string name)
         {
             try
             {
-                if (Small(real, name) is not { } content
-                    || GitFile.Named(content, level.Named) is not { } named
-                    || !PathContainment.AreSame(System.IO.Path.GetDirectoryName(named) ?? named, System.IO.Path.Join(owner._commonDirectory, Worktrees), PathCase.Compared)
+                if (Small(real, name) is not { } content || GitFile.Named(content, level.Named) is not { } named)
+                {
+                    return false;
+                }
+
+                if (owner._others(level.Named, named))
+                {
+                    return true;
+                }
+
+                if (!PathContainment.AreSame(System.IO.Path.GetDirectoryName(named) ?? named, System.IO.Path.Join(owner._commonDirectory, Worktrees), PathCase.Compared)
                     || System.IO.Path.GetFileName(named) is not { Length: > 0 } record)
                 {
                     return false;
@@ -2773,7 +2855,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// ended where it is nothing or a file. Each directory entered is added to <paramref name="way"/>, for the caller to let
         /// go, and stays there when a <c>..</c> leaves it.
         /// </summary>
-        private static bool ThroughALink(List<HeldDirectory> way, string says)
+        internal static bool ThroughALink(List<HeldDirectory> way, string says)
         {
             var parts = says.Split('/').Where(part => part.Length > 0 && part != ".").ToList();
             var at = new Stack<HeldDirectory>(way);

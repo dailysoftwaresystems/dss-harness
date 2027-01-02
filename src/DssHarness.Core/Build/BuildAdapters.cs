@@ -10,6 +10,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Text;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Build;
 
@@ -95,6 +96,22 @@ public interface IBuildAdapter
     /// <param name="project">The project built.</param>
     /// <param name="variant">The variant it is built as.</param>
     string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant);
+
+    /// <summary>
+    /// The longest path below its build directory the build system itself makes in every build and removes again, which what a build left there never shows: no build is counted to need less
+    /// (<see cref="PathReserves"/>). 0 where it removes none.
+    /// </summary>
+    int LongestRemoved { get; }
+
+    /// <summary>
+    /// How long a path below its build directory a build of <paramref name="project"/> as <paramref name="variant"/> would make, reckoned without a build: what a check of a path
+    /// counts until one was made on this machine, where the configuration declares none (<see cref="PathReserves"/>).
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project built.</param>
+    /// <param name="variant">The variant it is built as.</param>
+    /// <param name="tree">The files the repository tracks.</param>
+    UnbuiltReserve Unbuilt(HarnessConfig config, ProjectConfig project, VariantKey variant, UnbuiltTree tree);
 
     /// <summary>
     /// What a leg's build is given, where this build system's own test command must be given it to test that build;
@@ -647,10 +664,34 @@ public sealed class CMakeAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     /// <remarks>
-    /// None: where a CMake build puts what it makes is the project's own <c>CMakeLists.txt</c>'s to say, a configuration's
-    /// directory included, and a build output names it as written.
+    /// The object of its check of the C++ compiler, which its first configure in a directory compiles in a project of its own there. Where that path is too long the configure ends saying that the
+    /// compiler cannot build a simple program. Measured with CMake 4.3.2 and Ninja, with GCC and with cl alike.
     /// </remarks>
-    public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant) => null;
+    public int LongestRemoved => CompilerCheck.Length;
+
+    /// <summary>Where that object is, the two names CMake draws as long as it draws them.</summary>
+    private const string CompilerCheck = "CMakeFiles/CMakeScratch/TryCompile-xxxxxx/CMakeFiles/cmTC_xxxxx.dir/CMakeCXXCompilerABI.cpp.obj";
+
+    /// <inheritdoc/>
+    /// <remarks>Its generated dependency files are the longest, named by targets no one text tells: so one project's, as it was measured.</remarks>
+    public UnbuiltReserve Unbuilt(HarnessConfig config, ProjectConfig project, VariantKey variant, UnbuiltTree tree)
+        => new(MeasuredOfOneProject, "as long as those of the one CMake project built with Ninja that was measured for it");
+
+    /// <summary>The longest path below its build directory CMake and Ninja made of the one project they were measured with.</summary>
+    internal const int MeasuredOfOneProject = 163;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The leg's build type, where the toolchain names a generator that holds several configurations (<see cref="HoldsSeveral"/>): each puts what it makes in a directory of that name. None with any other: where a
+    /// build puts what it makes is the project's own <c>CMakeLists.txt</c>'s to say, and a build output names it as written.
+    /// </remarks>
+    public string? ConfigDirectoryOf(HarnessConfig config, ProjectConfig project, VariantKey variant)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(variant);
+
+        return HoldsSeveral(GeneratorOf(config, variant.Toolchain)) && BuildTypeOf(config, variant.Config) is { Length: > 0 } buildType ? buildType : null;
+    }
 
     /// <inheritdoc/>
     /// <remarks>None: ctest needs the build directory alone, which its settings name.</remarks>
@@ -768,6 +809,25 @@ public sealed class CMakeAdapter : IBuildAdapter
     /// <summary>The cache entries each configure of a variant is given: its build type, where the configuration names one, and its cache variables.</summary>
     private IEnumerable<KeyValuePair<string, string>> Cached(HarnessConfig config, VariantKey variant, IEnumerable<KeyValuePair<string, string>> cacheVars)
         => BuildTypeOf(config, variant.Config) is { Length: > 0 } buildType ? cacheVars.Prepend(new("CMAKE_BUILD_TYPE", buildType)) : cacheVars;
+
+    /// <summary>
+    /// Whether one build directory of <paramref name="generator"/> holds several configurations, each made in a directory of its name, and takes which to build from the build and not from the configure's build type: Ninja
+    /// Multi-Config, Visual Studio's and Xcode.
+    /// </summary>
+    /// <param name="generator">The generator, as configuration or CMake's cache names it; null of none named.</param>
+    internal static bool HoldsSeveral(string? generator) => VisualStudio(generator) || IsNinjaOfSeveral(generator) || string.Equals(generator, "Xcode", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The configuration a build of <paramref name="variant"/> is told, as <c>cmake --build --config</c>: its build type, where its toolchain names a generator that holds several, or none, which CMake or the machine then chooses. Null where it is
+    /// told none.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="variant">The leg's variant.</param>
+    internal string? ConfigurationTold(HarnessConfig config, VariantKey variant)
+        => BuildTypeOf(config, variant.Config) is { Length: > 0 } buildType && GeneratorOf(config, variant.Toolchain) is var generator && (generator is null || HoldsSeveral(generator)) ? buildType : null;
+
+    /// <summary>Whether <paramref name="generator"/> is the one of ninja's that holds several configurations.</summary>
+    internal static bool IsNinjaOfSeveral(string? generator) => string.Equals(generator, "Ninja Multi-Config", StringComparison.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     /// <remarks>ctest runs the tests the last configure and build found.</remarks>
@@ -913,6 +973,13 @@ public sealed class CMakeAdapter : IBuildAdapter
             "--build", buildDirectory,
             "--parallel", request.Cores.ToString(System.Globalization.CultureInfo.InvariantCulture),
         };
+
+        // A generator of one configuration passes it over, so it is said too where the toolchain names none: CMake's own choice, or the machine's, may hold several.
+        if (ConfigurationTold(config, request.Variant) is { } buildType)
+        {
+            build.Add("--config");
+            build.Add(buildType);
+        }
 
         foreach (var target in request.Project.Targets ?? [])
         {
@@ -1128,6 +1195,68 @@ public sealed class DotnetAdapter : IBuildAdapter
 
     /// <summary>The configuration <c>dotnet build</c> builds where it is given none.</summary>
     private const string DefaultConfiguration = "Debug";
+
+    /// <inheritdoc/>
+    /// <remarks>None is known: what MSBuild writes below the artifacts directory stays there.</remarks>
+    public int LongestRemoved => 0;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The artifacts layout names every directory by the project's file, so the two longest paths are told by it: in <c>obj</c>, the longest name the SDK gives a file it keeps there; in <c>bin</c>, the
+    /// longest a test project's packages bring, or a package the repository names, where its native and its translated files are put. What a package brings of its own packages no file here tells.
+    /// Measured with the .NET SDK 11.0.101.
+    /// </remarks>
+    public UnbuiltReserve Unbuilt(HarnessConfig config, ProjectConfig project, VariantKey variant, UnbuiltTree tree)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(tree);
+
+        var built = tree.Files.Where(file => file.EndsWith("proj", StringComparison.OrdinalIgnoreCase)).ToList();
+        var named = built.Select(file => Path.GetFileNameWithoutExtension(file).Length).DefaultIfEmpty(project.Name.Length).Max();
+        var (framework, runtime, package, assembly) = (0, 0, 0, 0);
+
+        foreach (var file in built.Concat(tree.Files.Where(file => file.EndsWith(".props", StringComparison.OrdinalIgnoreCase))))
+        {
+            foreach (var (name, value) in MSBuildXml.Values(tree.Read(file)))
+            {
+                switch (name)
+                {
+                    case "TargetFrameworks":
+                        framework = Math.Max(framework, 1 + value.Split(';', StringSplitOptions.TrimEntries).Max(one => one.Length));
+                        break;
+
+                    case "RuntimeIdentifier" or "RuntimeIdentifiers":
+                        runtime = Math.Max(runtime, 1 + value.Split(';', StringSplitOptions.TrimEntries).Max(one => one.Length));
+                        break;
+
+                    case "PackageReference" or "PackageVersion":
+                        package = Math.Max(package, value.Length);
+                        break;
+
+                    case "AssemblyName":
+                        assembly = Math.Max(assembly, value.Length);
+                        break;
+                }
+            }
+        }
+
+        // bin/<project>/<configuration>[_<framework>][_<runtime>]/, as long as in obj.
+        var pivot = "bin/".Length + named + 1 + ConfigDirectoryOf(config, project, variant)!.Length + framework + runtime + 1;
+        var kept = Math.Max(named, assembly) + LongestKept.Length;
+        var put = Math.Max(LongestOfATest.Length, Math.Max(package, assembly) + LongestOfAPackage.Length);
+
+        return new(pivot + Math.Max(kept, put), "reckoned from the names of the repository's projects and packages");
+    }
+
+    /// <summary>The longest end the SDK gives the name of a file it keeps in <c>obj</c>, after the project's.</summary>
+    private const string LongestKept = ".gentestingplatformentrypointinputcache.cache";
+
+    /// <summary>The longest path below its output directory a test project's own packages bring.</summary>
+    private const string LongestOfATest = "zh-Hans/Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll";
+
+    /// <summary>What stands around a package's name in the longest place its files are put in below an output directory.</summary>
+    private const string LongestOfAPackage = "runtimes/linux-musl-arm64/lib/netstandard2.0/.dll";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -1747,6 +1876,14 @@ public sealed class DartAdapter : IBuildAdapter
 
         return null;
     }
+
+    /// <inheritdoc/>
+    public int LongestRemoved => 0;
+
+    /// <inheritdoc/>
+    /// <remarks>The program it compiles is the one file of the build's own there: what is longer is the record kept of every build.</remarks>
+    public UnbuiltReserve Unbuilt(HarnessConfig config, ProjectConfig project, VariantKey variant, UnbuiltTree tree)
+        => new(BuildRecord.FileName.Length, "for a Dart build puts one file there");
 
     /// <inheritdoc/>
     /// <remarks>None: a Dart build's outputs are where its project's own tools put them, named as written.</remarks>

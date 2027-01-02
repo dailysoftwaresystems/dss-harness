@@ -32,7 +32,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>Whether <paramref name="triage"/> may be checked in another's visit, or have others in its own: its issue is small, no visit was given it yet, and nothing said it is to have its own.</summary>
     private static bool MayGoTogether(FlowInstance triage)
-        => IsTriage(triage) && triage is { Issue.IsSmall: true, CheckedAlone: false, CheckedIn: null, ChecksToo.Count: 0, FirstAttemptBegan: 0 };
+        => IsTriage(triage) && triage is { Issue: { IsSmall: true, BelongsTo: null }, CheckedAlone: false, CheckedIn: null, ChecksToo.Count: 0, FirstAttemptBegan: 0 };
 
     /// <summary>Keeps whether <paramref name="triage"/>, just asked what holds it, is a small issue's that may start.</summary>
     /// <param name="triage">A step.</param>
@@ -149,6 +149,8 @@ public sealed partial class FlowCoordinator
     /// <summary>What the event of <paramref name="triage"/>'s start says of the visit it shares: the others it checks, or the visit that checked it; null where it shares none.</summary>
     private string? TogetherSaid(FlowInstance triage)
         => triage is { Verdict: not null, CheckedIn: { } visit } ? $"checked in the visit of '{_ids.Said(visit)}'"
+            : triage.Verdict is { } repeat && TextOf(repeat["duplicates"]) is { } first ? $"the failure '{first}' holds already, by the engine's own proof: one fix serves both"
+            : triage.Verdict is { } joined && JoinsIn(joined) is { } problem ? $"it was reported as part of '{problem}', which stands at the same place: one mend serves both"
             : BesideOf(triage) is { Count: > 0 } beside ? $"its visit checks the {ReportText.Counted(beside.Count, "issue")} of {ReportText.Listed([.. beside.Select(other => $"'{other.Spelling}'")], "and")} too"
             : null;
 
@@ -176,9 +178,13 @@ public sealed partial class FlowCoordinator
             return answer;
         }
 
-        triage.Verdicts = new JsonObject(beside.Select(other => KeyValuePair.Create(other.Id, answer?[MemberOf(other)].Copy())));
+        var own = answer?[MemberOf(triage)].Copy();
+        var others = beside.Select(other => (Triage: other, Verdict: answer?[MemberOf(other)].Copy())).ToList();
+        JoinTheSmall([(triage, own), .. others]);
+
+        triage.Verdicts = new JsonObject(others.Select(other => KeyValuePair.Create(other.Triage.Id, other.Verdict)));
         GiveTheVerdicts(triage);
-        return answer?[MemberOf(triage)].Copy();
+        return own;
     }
 
     /// <summary>Gives each triage <paramref name="visit"/> answered for its verdict, or, where it was found larger, a visit of its own; never one that has ended.</summary>

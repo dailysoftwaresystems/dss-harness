@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -49,6 +50,18 @@ internal sealed record ClangUnitRecord(string Stands, string Main, IReadOnlySet<
 
     /// <summary>Each name it read a graph file by that is not the file's own path, from the root where it is below that, with the file: a link on the way may come to lead to another, and neither file move.</summary>
     public IReadOnlyList<(string Name, string Path)> Links { get; init; } = [];
+
+    /// <summary>The C++20 module its file gives; empty of every other.</summary>
+    public string Module { get; init; } = string.Empty;
+
+    /// <summary>Each module its file takes in, with the graph's path of the file that gives it; empty where none is told.</summary>
+    public IReadOnlyList<(ClangModuleNamed Named, string Path)> Takes { get; init; } = [];
+
+    /// <summary>What the modules it takes in were read of, digested (<see cref="ClangModules.Through"/>); empty where it takes in none.</summary>
+    public string Through { get; init; } = string.Empty;
+
+    /// <summary>Which module it takes in could not be made, and why, where it is left out for that: said of each that takes in what this one gives.</summary>
+    public string? Cause { get; init; }
 
     /// <summary>What it says of each graph file it read.</summary>
     public IReadOnlyList<ClangKeptShare> Shares { get; init; } = [];
@@ -156,6 +169,43 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
 
     /// <summary>Whether all <paramref name="record"/>, kept of <paramref name="unit"/>, was read of stands as it did.</summary>
     internal bool IsStanding(ClangUnitAsked unit, ClangUnitRecord record) => record.Stands.Length > 0 && record.Stands == StandingOf(unit.Question, record);
+
+    /// <summary>
+    /// What the file <paramref name="unit"/> compiles says of modules: as <paramref name="record"/> kept it, which stands, where that was read of the file; else by <paramref name="textOf"/>, handed the file's path from the root, null of one outside it. None
+    /// of a file of C, of one that does not read, and of one no option of which is let through, which is never read.
+    /// </summary>
+    internal ClangModuleText ModulesOf(ClangUnitAsked unit, ClangUnitRecord? record, Func<string?, string?> textOf)
+    {
+        if (record is { Main.Length: > 0 } && record.Read.Contains(record.Main, StringComparer.Ordinal))
+        {
+            return new(record.Module, [.. record.Takes.Select(taken => taken.Named)]);
+        }
+
+        if (unit.Question.File.EndsWith(".c", StringComparison.Ordinal))
+        {
+            return ClangModuleText.None;
+        }
+
+        string? text;
+
+        try
+        {
+            text = textOf(MainOf(unit).Path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is LinkCycleException)
+        {
+            return ClangModuleText.None;
+        }
+
+        if (text is null || !(text.Contains("import", StringComparison.Ordinal) || text.Contains("module", StringComparison.Ordinal)))
+        {
+            return ClangModuleText.None;
+        }
+
+        using var code = CodeText.Of(text);
+        var said = CFamilyReading.ModulesOf(code);
+        return unit.Question.Refused is null ? said : said with { Takes = [] };
+    }
 
     /// <summary>What is kept of a file by the name <paramref name="share"/>; null where nothing whole is, whose units are asked again.</summary>
     internal ClangShare? ShareOf(string share) => Held("read", share, ClangShare.Read);
@@ -308,6 +358,11 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
         }
     }
 
+    /// <summary>Whether any of the tree's files <paramref name="record"/> was read of is no longer what the tree lists: asked once a program read them again.</summary>
+    internal async Task<bool> IsMovedAsync(ClangUnitRecord record, CancellationToken cancellationToken)
+        => tree.ListedStillAsync is { } listed
+            && !await listed([.. record.Read.Where(tree.Entries.ContainsKey).Select(path => Path.Combine(tree.Root, path)).Select(path => (path, files.StandingOf(path)))], cancellationToken).ConfigureAwait(false);
+
     private string Hold(Action<Utf8JsonWriter> write)
     {
         using var stream = new MemoryStream();
@@ -441,6 +496,13 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
             writer.WriteNumber("failure", (int)record.Failure);
         }
 
+        if (record.Cause is { } cause)
+        {
+            writer.WriteString("cause", cause);
+        }
+
+        writer.WriteString("module", record.Module);
+        writer.WriteString("through", record.Through);
         ClangUnit.WriteTexts(writer, "targets", record.Targets.Order(StringComparer.Ordinal));
         ClangUnit.WriteTexts(writer, "read", record.Read);
         writer.WriteString("outside", record.Outside);
@@ -450,6 +512,7 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
         ClangUnit.WriteTexts(writer, "tests", record.Tests);
         ClangUnit.WriteTexts(writer, "around", record.Around);
         Rows("links", record.Links.Select(link => new[] { link.Name, link.Path }));
+        Rows("takes", record.Takes.Select(taken => new[] { taken.Named.Name, taken.Named.Line.ToString(CultureInfo.InvariantCulture), taken.Path }));
         Rows("shares", record.Shares.Select(share => new[] { share.Path, share.Share, share.Opens, share.Bodies }));
         Rows("defines", record.Defines.Select(defines => new[] { defines.Symbol, defines.Node, defines.Path }));
         Rows("gives", record.Gives.Select(gives => new[] { gives.Suite, gives.Node }));
@@ -475,6 +538,10 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
         {
             Problem = record.TryGetProperty("problem", out var problem) ? ClangShare.Text(problem) : null,
             Failure = record.TryGetProperty("failure", out var failure) ? (ClangFailure)failure.GetInt32() : default,
+            Cause = record.TryGetProperty("cause", out var cause) ? ClangShare.Text(cause) : null,
+            Module = ClangShare.Text(record.GetProperty("module")),
+            Through = ClangShare.Text(record.GetProperty("through")),
+            Takes = [.. Rows("takes").Select(row => (new ClangModuleNamed(row[0], int.Parse(row[1], CultureInfo.InvariantCulture)), row[2]))],
             Read = ClangUnit.TextsOf(record, "read"),
             Outside = ClangShare.Text(record.GetProperty("outside")),
             Missing = ClangUnit.TextsOf(record, "missing"),

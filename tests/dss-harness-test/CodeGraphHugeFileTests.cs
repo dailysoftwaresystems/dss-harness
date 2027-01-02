@@ -40,7 +40,7 @@ public sealed class CodeGraphHugeFileTests
     {
         using var directory = new TempDirectory();
         var path = Write(directory, "huge.c", "int first(void)\n{\n    return 1;\n}\n", new string(' ', 1 << 20) + "\n", "int last(void)\n{\n    return 2;\n}\n");
-        var (extract, length, lines, growth, where) = await ReadAsync(path, "huge.c", new CExtractor());
+        var (extract, length, lines, growth, where) = await ReadAsync(path, "huge.c", new CExtractor(), FileBytes / 48);
 
         Assert.True(length > int.MaxValue, $"the file holds {length:N0} characters, no more than an Int32 counts");
         Assert.True(growth <= FileBytes / 48, $"the heap grew by {growth:N0} bytes as a file of {FileBytes:N0} was read, past a forty-eighth of it: {where}");
@@ -74,7 +74,7 @@ public sealed class CodeGraphHugeFileTests
         const string First = "/// <summary>The first.</summary>\npublic class First\n{\n    public void Go()\n    {\n    }\n}\n";
         const string Last = "/// <summary>The last.</summary>\npublic class Last\n{\n    public void Stop()\n    {\n    }\n}\n";
         var path = Write(directory, "Huge.cs", First, new string('　', 41) + "\n", Last);
-        var (extract, length, lines, growth, where) = await ReadAsync(path, "Huge.cs", new CSharpExtractor());
+        var (extract, length, lines, growth, where) = await ReadAsync(path, "Huge.cs", new CSharpExtractor(), FileBytes / 2);
 
         Assert.True(length is > LongestString and <= int.MaxValue, $"the file holds {length:N0} characters, not more than a string holds and as many as the compiler counts");
         Assert.True(growth <= FileBytes / 2, $"the heap grew by {growth:N0} bytes as a file of {FileBytes:N0} was read, past half of it: {where}");
@@ -93,12 +93,12 @@ public sealed class CodeGraphHugeFileTests
 
     /// <summary>
     /// The file <paramref name="path"/> read as a sync reads it - decoded streamed into its text, extracted by
-    /// <paramref name="extractor"/>, every node digested - under a watch of the heap: the extract, how many characters and
+    /// <paramref name="extractor"/>, every node digested - under a watch of the heap for a growth past <paramref name="bound"/>: the extract, how many characters and
     /// lines the text holds, and the most the heap grew by, with where it held it.
     /// </summary>
-    private static async Task<(FileExtract Extract, long Length, int Lines, long Growth, string Where)> ReadAsync(string path, string name, ICodeGraphExtractor extractor)
+    private static async Task<(FileExtract Extract, long Length, int Lines, long Growth, string Where)> ReadAsync(string path, string name, ICodeGraphExtractor extractor, long bound)
     {
-        using var heap = new HeapWatch();
+        using var heap = new HeapWatch(bound);
         using var decoded = await CodeFileText.DecodeAsync(Disk, path, new FileInfo(path).Length, TestContext.Current.CancellationToken);
 
         Assert.True(decoded.IsRead, $"the file is not read: {decoded.Why}");

@@ -26,6 +26,9 @@ internal sealed class WindowsListings(IFileSystem fileSystem)
     /// <summary>These, each directory asked of once however many places are in it: for one command line.</summary>
     public WindowsListings ForOneCommand() => new(fileSystem, this);
 
+    /// <summary>Held while many names are looked at: how many looks wait at once is bounded for every command these serve together.</summary>
+    private readonly Lock _looking = new();
+
     /// <summary>How many looks wait on that machine at once.</summary>
     private const int LooksAtOnce = 16;
 
@@ -67,7 +70,7 @@ internal sealed class WindowsListings(IFileSystem fileSystem)
         return listing;
     }
 
-    /// <summary>Looks at each of <paramref name="names"/> not looked at yet, several at once.</summary>
+    /// <summary>Looks at each of <paramref name="names"/> not looked at yet, several at once: as many for every command together as for one.</summary>
     /// <param name="names">The names, each of one listing.</param>
     public void Look(IEnumerable<(Listing Listing, string Name)> names)
     {
@@ -79,7 +82,11 @@ internal sealed class WindowsListings(IFileSystem fileSystem)
         }
         else
         {
-            _ = OwnThreads.Each(left, one => Look(one.Listing, one.Name), CancellationToken.None, LooksAtOnce);
+            lock ((_behind ?? this)._looking)
+            {
+                // Each already looked at while another held it answers from what was seen.
+                _ = OwnThreads.Each(left, one => Look(one.Listing, one.Name), CancellationToken.None, LooksAtOnce);
+            }
         }
     }
 

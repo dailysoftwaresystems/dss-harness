@@ -296,7 +296,7 @@ public sealed partial class BuildService
             {
                 try
                 {
-                    return OfItsRecords(VisualStudioRecords.In(_fileSystem, now.Build, now.Tree), now, paths, libraries(), changed, runs);
+                    return OfItsRecords(VisualStudioRecords.In(_fileSystem, now.Build, now.Tree, CMakeCache.BuiltIn(_fileSystem, now.Build)), now, paths, libraries(), changed, runs);
                 }
                 catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
@@ -424,7 +424,7 @@ public sealed partial class BuildService
         }
 
         await using var floor = request.Floor is { } least
-            ? RoomFloorWatch.Start(_fileSystem, least, request.BuildDirectory, _floorWait, message => _output.Warn(CommandName, $"{request.Leg}: {message}"), cancellationToken)
+            ? await RoomFloorWatch.StartAsync(_fileSystem, least, request.BuildDirectory, _floorWait, message => _output.Warn(CommandName, $"{request.Leg}: {message}"), cancellationToken).ConfigureAwait(false)
             : null;
         using var making = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, floor?.Stopping ?? CancellationToken.None);
 

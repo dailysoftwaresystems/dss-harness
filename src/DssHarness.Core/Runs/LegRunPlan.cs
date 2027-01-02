@@ -73,6 +73,11 @@ public sealed record PlacedLeg(
     /// <summary>Whether another machine's process runs the leg's work: a WSL distribution's, or an ssh host's.</summary>
     public bool Dispatched => Host.Host.Kind != HostKind.Local;
 
+    /// <summary>Whether where its work is left is kept (<see cref="LegMachines"/>): it names no host, so another machine may have run it, or may next.</summary>
+    /// <param name="config">The configuration.</param>
+    /// <param name="here">The host this machine is to the machine that sent the leg here, which keeps that itself; <see langword="null"/> where this machine placed it.</param>
+    public bool MayMove(HarnessConfig config, HostId? here) => here is null && LegPlacement.Named(config, Leg) is null;
+
     /// <summary>Whether this machine makes the tree the leg works in, by a sync from the run's reading of <see cref="TreeRoot"/>.</summary>
     public bool Synced => Dispatched || LocalCopy;
 
@@ -105,6 +110,12 @@ public sealed record PlacedLeg(
     /// <summary>Each try made of a host asked for this leg before it was placed whose connection was lost, as <see cref="LegPlacement.Outages"/> says.</summary>
     public IReadOnlyList<HostOutage> Outages { get; init; } = [];
 
+    /// <summary>Why it was placed on its host, as <see cref="LegPlacement.Chosen"/> says.</summary>
+    public LegChosen? Chosen { get; init; }
+
+    /// <summary>Whether no build of its variant was where it was placed, as <see cref="LegPlacement.Cold"/> says.</summary>
+    public bool Cold { get; init; }
+
     /// <summary>
     /// What the leg's build still needs on its host, as it was placed there: what its admission claims of the room on
     /// that machine; <see langword="null"/> where nothing says, or the command does not build the leg.
@@ -124,6 +135,12 @@ public sealed record PlacedLeg(
     /// run says no count, and where its tests are not split.
     /// </summary>
     public int? ShardsAtOnce { get; init; }
+
+    /// <summary>
+    /// After how long without growth its memory is at rest on the machine it is dispatched to, which then tells this one of it
+    /// (<see cref="Hosts.HostAgentRequest.MemoryRestSeconds"/>), decided as it is; <see langword="null"/> where it is not told.
+    /// </summary>
+    public TimeSpan? MemoryRests { get; init; }
 
     /// <summary>
     /// Whether it waits, on the machine it is dispatched to, for a lock another run holds there
@@ -389,9 +406,9 @@ public sealed record PlacedLeg(
 
         // Where this machine's leg works, as its starting line says it; a host's leg says nothing of it, since the
         // machine that sent it says where.
-        WorksIn = !Dispatched
+        WorksIn = (!Dispatched
             ? LocalCopy ? $", in its copy '{HostTreeRoot}'" : $", in '{TreeRoot}' itself"
-            : string.Empty,
+            : string.Empty) + (Chosen is { } chosen ? $": {chosen.Describe()}" : string.Empty),
     };
 }
 
@@ -418,7 +435,7 @@ public static class LegRunPlan
         LegsReport report,
         IHostPlatform platform,
         out IReadOnlyList<LegEntry> skipped)
-        => From(context, report, platform, null, out skipped);
+        => From(context, report, platform, null, PathReserves.None, out skipped);
 
     /// <summary>
     /// Builds the placed legs for a report, with the legs no host can run recorded as skipped, refusing before anything
@@ -430,6 +447,7 @@ public static class LegRunPlan
     /// <param name="pathBudget">
     /// Reckons a copy's paths against this machine's limit; <see langword="null"/> where the command makes no copies.
     /// </param>
+    /// <param name="reserves">How long a path below its build directory each variant's build is counted to make.</param>
     /// <param name="skipped">Receives one ledger entry per leg that cannot run.</param>
     /// <exception cref="HarnessException">
     /// Two selected legs resolve to the same build directory, or a leg is to work in a copy whose build passes this
@@ -442,6 +460,7 @@ public static class LegRunPlan
         LegsReport report,
         IHostPlatform platform,
         IPathBudget? pathBudget,
+        PathReserves reserves,
         out IReadOnlyList<LegEntry> skipped)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -466,12 +485,12 @@ public static class LegRunPlan
                 continue;
             }
 
-            placed.Add(Place(context, placement.Leg, placement.Host, report.Here, report.LocalTrees, report.CopyOnHosts, platform.PathComparison) with { Need = placement.Need, Outages = placement.Outages });
+            placed.Add(Place(context, placement.Leg, placement.Host, report.Here, report.LocalTrees, report.CopyOnHosts, platform.PathComparison) with { Need = placement.Need, Chosen = placement.Chosen, Cold = placement.Cold, Outages = placement.Outages });
         }
 
         RefuseSharedBuildDirectories(placed, platform);
         RefuseSharedHostCopies(placed, platform);
-        RefusePathsTooLong(context, placed, pathBudget);
+        RefusePathsTooLong(context, placed, pathBudget, reserves);
 
         skipped = notRun;
         return placed;
@@ -491,6 +510,11 @@ public static class LegRunPlan
 
         foreach (var leg in placed)
         {
+            if (leg.Chosen is { } chosen)
+            {
+                ledger.Placed(leg.Name, chosen);
+            }
+
             foreach (var outage in leg.Outages)
             {
                 ledger.Outage(leg.Name, outage);
@@ -574,27 +598,28 @@ public static class LegRunPlan
     /// Refuses a leg whose copy would pass this machine's path limit, before anything starts: a copy whose build passes
     /// it fails as compile errors in files nobody touched, so it is never made.
     /// </summary>
-    private static void RefusePathsTooLong(HarnessContext context, IReadOnlyList<PlacedLeg> placed, IPathBudget? budget)
+    private static void RefusePathsTooLong(HarnessContext context, IReadOnlyList<PlacedLeg> placed, IPathBudget? budget, PathReserves reserves)
     {
         if (budget is null)
         {
             return;
         }
 
-        foreach (var leg in placed.Where(leg => leg.LocalCopy))
+        foreach (var leg in placed.Where(leg => leg.LocalCopy && leg.Variant.Buildable))
         {
             var settings = context.Config.Worktrees;
-            PathBudgetResult Budget(int reserve) => CopyPathBudget.Check(budget, settings, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), reserve);
-            var reckoned = Budget(settings.PathBudgetReserve);
+            PathBudgetResult Budget(PathReserves from) => CopyPathBudget.Check(budget, settings, leg.HostTreeRoot, leg.Variant.DirectoryUnder(leg.HostTreeRoot), from.For(leg.Variant)?.Length ?? 0);
+            var reckoned = Budget(reserves);
 
             if (!reckoned.IsWithinBudget && reckoned.Limit is { } limit)
             {
                 throw new HarnessException(
                     HarnessExit.Refused,
                     $"Leg '{leg.Name}' is to work in a copy of '{leg.TreeRoot}', kept at '{leg.HostTreeRoot}', where its build "
-                    + $"needs paths of {reckoned.RequiredLength} characters, as worktrees.pathBudgetReserve and pathBudgetMargin "
-                    + $"reckon them, and every path must stay under {limit}. Keep the tree at a shorter path, set worktrees.pathLimit "
-                    + $"where every tool its build runs takes longer ones, or run it with --in-place.{PathReserve.Mend(settings, reckoned, Budget)} Nothing was run.");
+                    + $"needs paths of {reckoned.RequiredLength} characters, worktrees.pathBudgetMargin counted, "
+                    + $"and every path must stay under {limit}. Keep the tree at a shorter path, set worktrees.pathLimit "
+                    + $"where every tool its build runs takes longer ones, or run it with --in-place.{PathReserves.Mend(reckoned, reserves.For(leg.Variant), reserve => Budget(reserves.With(reserve)))} Nothing was run.")
+                { PathTooLong = true };
             }
         }
     }

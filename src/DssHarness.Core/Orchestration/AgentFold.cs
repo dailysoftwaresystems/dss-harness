@@ -55,6 +55,9 @@ public sealed record FoldPlan
     /// </summary>
     public required IReadOnlyList<MergedPath> Merged { get; init; }
 
+    /// <summary>What the agent's git lists changed in the places no move of work takes (<see cref="TreeFloor"/>), by any spelling of them: left where it is, and said.</summary>
+    public IReadOnlyList<string> Floored { get; init; } = [];
+
     /// <summary>Why the fold cannot be applied, a line for each path; while there is one, nothing is written.</summary>
     public required IReadOnlyList<string> Refusals { get; init; }
 
@@ -500,7 +503,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     {
         ArgumentNullException.ThrowIfNull(policy);
 
-        var candidates = await CandidatesAsync(worktree, seed, floor, "what the agent did with it cannot be measured", cancellationToken).ConfigureAwait(false);
+        var floored = new SortedSet<string>(StringComparer.Ordinal);
+        var candidates = await CandidatesAsync(worktree, seed, floor, "what the agent did with it cannot be measured", cancellationToken, floored).ConfigureAwait(false);
         var shared = new Baselines(seed, PathCase.In(_fileSystem, worktree));
         var roots = new Roots(main, _fileSystem.ResolveLinks(main), worktree);
 
@@ -1010,6 +1014,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
         return new FoldPlan
         {
+            Floored = [.. floored],
             Written = written,
             Deleted = deleted,
             Inherited = inherited,
@@ -1511,6 +1516,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <param name="consequence">What cannot be done with a path no record can keep, to end a sentence.</param>
     /// <param name="within">Only the paths these cover (<see cref="PathPatterns"/>); every path where null.</param>
     /// <param name="cancellationToken">Stops the question.</param>
+    /// <param name="floored">Given each path listed there that <paramref name="floor"/> covers; told to nobody where null.</param>
     /// <exception cref="HarnessException">
     /// git could not read the status, or a path is not named in UTF-8, or is one no record can keep - rooted, or with an
     /// empty, <c>.</c> or <c>..</c> part, on some platform - refused before anything is written.
@@ -1521,12 +1527,18 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         IReadOnlyList<string> floor,
         string consequence,
         IReadOnlyList<string>? within,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ISet<string>? floored = null)
     {
-        var names = (await _gitClient.ReadStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false)).SelectMany(entry => entry.Paths);
+        var entries = await _gitClient.ReadStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false);
+        floored?.UnionWith(entries.SelectMany(entry => entry.Paths).Select(name => name.Text.TrimEnd('/')).Where(path => TreeFloor.Covers(floor, path)));
 
-        return [.. Weighed(directory, names, floor, within, consequence).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        return Changed(entries, directory, floor, consequence, within);
     }
+
+    /// <summary>The paths <paramref name="entries"/>, the status of the work tree at <paramref name="directory"/>, change, as <see cref="ChangedAsync"/> names them.</summary>
+    private static IReadOnlyList<string> Changed(IReadOnlyList<GitStatusEntry> entries, string directory, IReadOnlyList<string> floor, string consequence, IReadOnlyList<string>? within)
+        => [.. Weighed(directory, entries.SelectMany(entry => entry.Paths), floor, within, consequence).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     /// <summary>
     /// Every path the agent's worktree at <paramref name="worktree"/> changes, off <paramref name="floor"/>, as
@@ -1541,13 +1553,14 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <param name="floor">The paths never moved between trees.</param>
     /// <param name="consequence">What cannot be done with a path no record can keep, to end a sentence.</param>
     /// <param name="cancellationToken">Stops the walk and the question.</param>
+    /// <param name="floored">Given each path its status lists that <paramref name="floor"/> covers; told to nobody where null.</param>
     /// <exception cref="HarnessException">
     /// A directory of the worktree could not be looked in, or a volume is mounted on one (<see cref="HarnessExit.FileFailed"/>);
     /// or git could not read the status, or a path is not named in UTF-8, or is one no record can keep.
     /// </exception>
-    public async Task<IReadOnlyList<string>> AgentChangedAsync(string worktree, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> AgentChangedAsync(string worktree, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken, ISet<string>? floored = null)
     {
-        var listed = await ChangedAsync(worktree, _local.HostCopiesIn(worktree, cancellationToken), floor, consequence, within: null, cancellationToken).ConfigureAwait(false);
+        var listed = await ChangedAsync(worktree, _local.HostCopiesIn(worktree, cancellationToken), floor, consequence, within: null, cancellationToken, floored).ConfigureAwait(false);
         var marked = await _gitClient.ListMarkedChangedAsync(worktree, cancellationToken).ConfigureAwait(false);
 
         return marked.Count == 0 ? listed : [.. listed.Concat(Weighed(worktree, marked, floor, within: null, consequence)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
@@ -1623,8 +1636,27 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// (<see cref="MainChangedAsync"/>).
     /// </exception>
     public async Task<Handable> HandableAsync(string main, IReadOnlyList<string> floor, IReadOnlyList<string>? within, CancellationToken cancellationToken)
+        => (await UncommittedAsync(main, floor, within, atHead: null, cancellationToken).ConfigureAwait(false))!;
+
+    /// <summary>
+    /// <see cref="HandableAsync(string, IReadOnlyList{string}, IReadOnlyList{string}?, CancellationToken)"/> of the whole main tree where its HEAD is
+    /// <paramref name="head"/>, told by the status it is weighed by; null where HEAD is another commit, or none, for then what is uncommitted is not all it holds
+    /// otherwise.
+    /// </summary>
+    /// <param name="main">The main checkout's root.</param>
+    /// <param name="floor">The paths never moved between trees.</param>
+    /// <param name="head">The commit.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    public Task<Handable?> HandableAtAsync(string main, IReadOnlyList<string> floor, string head, CancellationToken cancellationToken) => UncommittedAsync(main, floor, within: null, head, cancellationToken);
+
+    private async Task<Handable?> UncommittedAsync(string main, IReadOnlyList<string> floor, IReadOnlyList<string>? within, string? atHead, CancellationToken cancellationToken)
     {
-        var (changed, mounts) = await MainChangedAsync(main, floor, within, cancellationToken).ConfigureAwait(false);
+        var (changed, mounts, head) = await MainChangedAsync(main, floor, within, withHead: atHead is not null, cancellationToken).ConfigureAwait(false);
+
+        if (atHead is not null && head != atHead)
+        {
+            return null;
+        }
 
         var (handed, marked) = await UnmarkedAsync(main, changed, cancellationToken).ConfigureAwait(false);
 
@@ -1638,24 +1670,28 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// ignored by git or not: a copy of another's tree is no work of the main tree's, and nothing of it is ever handed to an
     /// agent, nor named as not handed - and less what lies on a volume mounted there, which that walk passed over: each is
     /// answered, for every other list a hand-over is made from to leave out what lies on one too. The one read of it, for
-    /// every hand-over.
+    /// every hand-over, told with the commit HEAD named as it was read where <paramref name="withHead"/> asks for it.
     /// </summary>
     /// <param name="main">The main checkout's root.</param>
     /// <param name="floor">The paths never moved between trees.</param>
     /// <param name="within">Only the paths these cover; every path where null.</param>
+    /// <param name="withHead">Whether HEAD is told too, of the same git; a HEAD nobody asked for is never why the changes are not told.</param>
     /// <param name="cancellationToken">Stops the walk and the question.</param>
     /// <exception cref="HarnessException">
     /// A directory of the main checkout off the floor could not be looked in, which is named - a volume mounted in it is
     /// passed over as a link is (<see cref="LocalSyncTransport.HostCopiesInOff"/>); or as <see cref="ChangedAsync"/> says.
     /// </exception>
-    private async Task<(IReadOnlyList<string> Paths, MountsPassed Mounts)> MainChangedAsync(string main, IReadOnlyList<string> floor, IReadOnlyList<string>? within, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<string> Paths, MountsPassed Mounts, string? Head)> MainChangedAsync(string main, IReadOnlyList<string> floor, IReadOnlyList<string>? within, bool withHead, CancellationToken cancellationToken)
     {
         var (claimed, mounts) = _local.HostCopiesInOff(main, floor, cancellationToken);
-        var changed = await ChangedAsync(main, [.. claimed, .. mounts.Mounts.Select(mount => Path.Combine(main, mount))], floor, HandingConsequence, within, cancellationToken)
-            .ConfigureAwait(false);
+        IReadOnlyList<string> leftOut = [.. claimed, .. mounts.Mounts.Select(mount => Path.Combine(main, mount))];
+        var (entries, head) = withHead
+            ? await _gitClient.ReadStatusAtHeadAsync(main, leftOut, cancellationToken).ConfigureAwait(false)
+            : new GitStatusAtHead(await _gitClient.ReadStatusAsync(main, leftOut, cancellationToken).ConfigureAwait(false), Head: null);
+        var changed = Changed(entries, main, floor, HandingConsequence, within);
 
         // git leaves out the name as the disk spells it, byte for byte; here goes what it keeps under another spelling of it.
-        return ([.. changed.Where(path => mounts.Holding(path) is null)], mounts);
+        return ([.. changed.Where(path => mounts.Holding(path) is null)], mounts, head);
     }
 
     /// <summary>
@@ -1699,7 +1735,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     {
         ArgumentNullException.ThrowIfNull(seed);
 
-        var (uncommitted, mounts) = await MainChangedAsync(main, floor, within, cancellationToken).ConfigureAwait(false);
+        var (uncommitted, mounts, _) = await MainChangedAsync(main, floor, within, withHead: false, cancellationToken).ConfigureAwait(false);
         var sinceNamed = await _gitClient.ListNamesChangedSinceAsync(main, baseCommit, cancellationToken).ConfigureAwait(false);
         var sinceBase = GitName.PathsOf(sinceNamed);
 
@@ -3581,8 +3617,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// Every path a fold of the agent weighs: each its status lists, and each it shares with the main tree, whether its
     /// status lists it or not - one it put back as its base holds leaves its status, and is still its change to fold.
     /// </summary>
-    private async Task<IReadOnlyList<string>> CandidatesAsync(string worktree, SeedRecord? seed, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken)
-        => [.. (await AgentChangedAsync(worktree, floor, consequence, cancellationToken).ConfigureAwait(false))
+    private async Task<IReadOnlyList<string>> CandidatesAsync(string worktree, SeedRecord? seed, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken, ISet<string>? floored = null)
+        => [.. (await AgentChangedAsync(worktree, floor, consequence, cancellationToken, floored).ConfigureAwait(false))
             .Concat((seed?.Weighed ?? []).Where(path => !TreeFloor.Covers(floor, path)))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)];

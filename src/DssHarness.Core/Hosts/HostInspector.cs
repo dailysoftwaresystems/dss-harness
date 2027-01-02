@@ -154,6 +154,12 @@ public sealed record HostReport
     public MachineSettingsAnswer? MachineSettings { get; init; }
 
     /// <summary>
+    /// The heavy legs that stand on the machine that admits its legs, as that machine answered them: its own, for this machine
+    /// and an ssh host, and this machine's for a WSL distribution; <see langword="null"/> where it was not reached.
+    /// </summary>
+    public HeavyLine? HeavyLine { get; init; }
+
+    /// <summary>
     /// The rule its heavy legs are admitted by, each field with where it came from, as the survey reads it from
     /// <see cref="MachineSettings"/> and the configuration; <see langword="null"/> where none is in force, or it could not be
     /// read (<see cref="AdmissionUnread"/>).
@@ -174,6 +180,12 @@ public sealed record HostReport
     /// in order: on the line of each leg that asked for it; empty where it never was, and for this machine.
     /// </summary>
     public IReadOnlyList<HostOutage> Outages { get; init; } = [];
+
+    /// <summary>
+    /// Why what a leg's processes there take of the memory cannot be told (<see cref="HostAgentInfo.MemoryUnread"/>); <see langword="null"/> where it can. Of a WSL
+    /// distribution, whose legs this machine admits by its own memory, such a leg is weighed by no guess and waited for by the settle.
+    /// </summary>
+    public string? MemoryUnread { get; init; }
 
     /// <summary>How to reach DssHarness there; <see langword="null"/> for this machine and for a host that is unavailable.</summary>
     public HostSession? Session { get; init; }
@@ -276,7 +288,9 @@ public sealed class HostInspector(
     IWslDiskImages wslDiskImages,
     IFileSystem fileSystem,
     IHarnessOutput? output = null,
-    TimeProvider? clock = null) : IHostInspector
+    TimeProvider? clock = null,
+    IRunningPackage? package = null,
+    OwnBuildUses? ownBuilds = null) : IHostInspector
 {
     /// <summary>The program every host needs before DssHarness can be installed or run there.</summary>
     public const string DotnetProgram = "dotnet";
@@ -291,6 +305,9 @@ public sealed class HostInspector(
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput? _output = output;
     private readonly TimeProvider? _clock = clock;
+
+    /// <summary>What the running build was installed from; taken for a release where nothing says.</summary>
+    private readonly IRunningPackage? _package = package;
 
     public Task<HostReport> InspectAsync(
         HarnessContext context,
@@ -569,7 +586,18 @@ public sealed class HostInspector(
         // runs there; the kind of shell alone cannot say, since PowerShell runs on both.
         var windowsHost = listed.Any(sdk => sdk.OnWindows);
 
-        var (reason, brought) = await BringToThisBuildAsync(found.Host, connection, windowsHost, root, cancellationToken).ConfigureAwait(false);
+        var package = _package?.Current ?? RunningPackage.Release;
+
+        if (package.Refused is { } refused)
+        {
+            return found with { Reason = refused };
+        }
+
+        // A build of one's own is on no feed a host could install it from, and is not the release the host has: it is kept
+        // beside that one, which is neither read nor changed.
+        var (reason, brought) = package.Own is { } own
+            ? await HandOver(connection).BringAsync(own, connection, windowsHost, cancellationToken).ConfigureAwait(false)
+            : await BringToThisBuildAsync(found.Host, connection, windowsHost, root, cancellationToken).ConfigureAwait(false);
 
         if (reason is not null)
         {
@@ -578,7 +606,25 @@ public sealed class HostInspector(
 
         taken.Said = brought ?? taken.Said;
 
-        return await AskAsync(found, taken.Said, connection, windowsHost, questions, root, cancellationToken).ConfigureAwait(false);
+        return await AskAsync(found, taken.Said, connection, ToolThere(package.Own?.FolderOf(ownBuilds!.By(connection)), windowsHost, connection.Shell), questions, root, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Hands a build of one's own to the host of <paramref name="connection"/>, each program it runs there waited for to its end (<see cref="ChangedAsync"/>).</summary>
+    private OwnBuildHandOver HandOver(HostConnection connection)
+        => new((asked, input, doing, token) => ChangedAsync(connection, asked.Program, asked.Arguments, doing, token, input), _fileSystem, ownBuilds!, line => _output?.Warn(ToolPackage.Command, line));
+
+    /// <summary>
+    /// Where this build is on the host, as a command there is given it, as a reader is shown it and what is said of the place. Global tools are installed
+    /// under the home directory, and a build of one's own is kept there, which is where programs start on every kind of host. Neither is
+    /// usually on the PATH of a command run over ssh or with wsl.exe --exec, which reads no login profile, so the path is spelt out.
+    /// </summary>
+    private static (string Path, string Shown, string Where) ToolThere(string? own, bool windowsHost, RemoteShell shell)
+    {
+        var program = ToolPackage.ProgramOn(windowsHost);
+
+        return own is null
+            ? (ToolPackage.PathFromHome(windowsHost, shell), ToolPackage.ShownFromHome(windowsHost), "where global tools are installed")
+            : (OwnBuildPlace.At(shell, own, program), $"~/{string.Join('/', [.. OwnBuildPlace.Directories, own, program])}", "where this machine's own build was put");
     }
 
     /// <summary>
@@ -741,7 +787,7 @@ public sealed class HostInspector(
     /// <see langword="null"/> where it took nothing.
     /// </param>
     /// <param name="connection">The connection to the host.</param>
-    /// <param name="windowsHost">Whether the host runs Windows.</param>
+    /// <param name="tool">Where this build is there (<see cref="ToolThere"/>).</param>
     /// <param name="questions">What the host is asked about itself.</param>
     /// <param name="root">This machine's build.</param>
     /// <param name="cancellationToken">Stops the question.</param>
@@ -755,7 +801,7 @@ public sealed class HostInspector(
         HostReport found,
         string? brought,
         HostConnection connection,
-        bool windowsHost,
+        (string Path, string Shown, string Where) tool,
         HostQuestions questions,
         ToolIdentity root,
         CancellationToken cancellationToken)
@@ -768,11 +814,7 @@ public sealed class HostInspector(
 
         var emulators = questions.Emulators;
 
-        // Global tools are installed under the home directory, which is where programs start on every
-        // kind of host. They are usually not on the PATH of a command run over ssh or with wsl.exe
-        // --exec, which reads no login profile, so the path is spelt out.
-        var toolPath = ToolPackage.PathFromHome(windowsHost, connection.Shell);
-        var shownTool = ToolPackage.ShownFromHome(windowsHost);
+        var (toolPath, shownTool, where) = tool;
 
         // Carried so the host marks where its own answer begins: an inspection that fails quotes what the
         // host said into this host's reason, and unmarked that quotation is whatever reached its streams ahead of
@@ -833,7 +875,7 @@ public sealed class HostInspector(
 
         if (!answer.Succeeded)
         {
-            return Stopped(unread, HostProbes.Failure($"{ToolPackage.Id} did not answer from {shownTool}, where global tools are installed", answer, connection));
+            return Stopped(unread, HostProbes.Failure($"{ToolPackage.Id} did not answer from {shownTool}, {where}", answer, connection));
         }
 
         var start = answer.StandardOutput.IndexOf('{', StringComparison.Ordinal);
@@ -919,6 +961,9 @@ public sealed class HostInspector(
                 MachineSettings = connection.Host.Kind == HostKind.Wsl
                     ? _agent.MachineSettings()
                     : info.MachineSettings is { } settings ? settings with { Problem = Said(settings.Problem, connection) } : null,
+                HeavyLine = connection.Host.Kind == HostKind.Wsl
+                    ? _agent.HeavyLine()
+                    : info.HeavyLine is { } line ? line with { Unread = Said(line.Unread, connection) } : null,
             }, new HostSession(connection, toolPath));
     }
 
@@ -1201,8 +1246,8 @@ public sealed class HostInspector(
     /// The host lost under it is lost for this command: nothing here can ask whether the change goes on there still, so it is
     /// not begun again beside itself, and what was under way (<paramref name="doing"/>) is said with the loss.
     /// </summary>
-    private Task<ProcessResult> ChangedAsync(HostConnection connection, string program, IReadOnlyList<string> arguments, string doing, CancellationToken cancellationToken)
-        => HostOutages.AnsweredAsync(StartedAsync(connection, program, arguments, cancellationToken), connection, doing);
+    private Task<ProcessResult> ChangedAsync(HostConnection connection, string program, IReadOnlyList<string> arguments, string doing, CancellationToken cancellationToken, ChildInput? input = null)
+        => HostOutages.AnsweredAsync(StartedAsync(connection, program, arguments, cancellationToken, input), connection, doing);
 
     /// <summary>
     /// Runs <paramref name="program"/> on the host, waited for to its end (<see cref="ProgramWait"/>): an install of the
@@ -1276,6 +1321,8 @@ public sealed class HostInspector(
         Builds = [.. info.Builds.Select(build => new ReportedBuildRoom(build.Path, build.Exists, build.RecordedBytes, build.Room.ToldOrRaised()))],
         Held = info.Held,
         MachineSettings = info.MachineSettings,
+        HeavyLine = info.HeavyLine,
+        MemoryUnread = info.MemoryUnread,
         Session = session,
     };
 

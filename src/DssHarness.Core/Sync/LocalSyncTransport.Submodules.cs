@@ -274,7 +274,7 @@ public sealed partial class LocalSyncTransport
                 named = GitFile.Named(content, standing.Directory);
             }
 
-            if (named is null || _fileSystem.StandsAtNameOrUnlooked(named) || NestedRepository.SharedBy(named) != named)
+            if (named is null || Stands(named, standing.Directory) || NestedRepository.SharedBy(named) != named)
             {
                 throw SyncRefusals.Unmade(NotMadeByASync(root, standing.Path));
             }
@@ -306,6 +306,12 @@ public sealed partial class LocalSyncTransport
         }
     }
 
+    /// <summary>
+    /// Whether something stands at <paramref name="named"/>, the git directory a <c>.git</c> file in <paramref name="directory"/> names, or may: one on another
+    /// machine's share is not looked at, for the file can be one that work wrote in the tree the copy is of (<see cref="NestedRepository.IsOnAnotherShare"/>).
+    /// </summary>
+    private bool Stands(string named, string directory) => NestedRepository.IsOnAnotherShare(named, directory) || _fileSystem.StandsAtNameOrUnlooked(named);
+
     /// <summary>The git directory the <c>.git</c> file of <paramref name="directory"/> names, where that is not there; <see langword="null"/> where it is no such file.</summary>
     private async Task<string?> NamedNowhereAsync(string root, string directory)
     {
@@ -313,7 +319,7 @@ public sealed partial class LocalSyncTransport
         {
             return _fileSystem.KindOf(Path.Combine(directory, GitFile.Name)) == PathKind.File
                 && await GitFile.NamedAsync(_fileSystem, directory, CancellationToken.None).ConfigureAwait(false) is { } named
-                && !_fileSystem.StandsAtNameOrUnlooked(named)
+                && !Stands(named, directory)
                     ? named
                     : null;
         }
@@ -474,7 +480,7 @@ public sealed partial class LocalSyncTransport
 
     /// <summary>
     /// Runs git on the submodule at <paramref name="directory"/> of the copy, through the copy's own door to git
-    /// (<see cref="RepositoryOf"/>): its <c>.git</c> a directory whose history is in it. One more is let through: a file naming
+    /// (<see cref="RepositoryOf(string)"/>): its <c>.git</c> a directory whose history is in it. One more is let through: a file naming
     /// a git directory the copy's own <c>.git/modules</c> keeps, as git keeps a submodule's in a clone a sync took over - in
     /// the copy as any other, by where its links lead. No git there fetches what it lacks (<see cref="IGitClient.FetchingNothing"/>): what it lacks is sent, whatever
     /// that repository's own settings say.
@@ -493,26 +499,42 @@ public sealed partial class LocalSyncTransport
     /// The git directory the <c>.git</c> file of <paramref name="directory"/> names, where the copy's own <c>.git/modules</c>
     /// keeps it and its history is its own; <see langword="null"/> otherwise, which the copy's door to git then refuses.
     /// </summary>
+    /// <exception cref="HarnessException">It holds a link (<see cref="GitOwnReach.LinkIn"/>), refused as one in the copy's own is; or it could not be looked at.</exception>
     private async Task<string?> KeptAmongModulesAsync(string root, string directory)
     {
+        string kept;
+        string? link;
+
         try
         {
             if (_fileSystem.KindOf(Path.Combine(directory, GitFile.Name)) != PathKind.File
-                || await GitFile.NamedAsync(_fileSystem, directory, CancellationToken.None).ConfigureAwait(false) is not { } named)
+                || await GitFile.NamedAsync(_fileSystem, directory, CancellationToken.None).ConfigureAwait(false) is not { } named
+                || NestedRepository.IsOnAnotherShare(named, directory))
             {
                 return null;
             }
 
-            var kept = _fileSystem.ResolveLinks(named);
+            kept = _fileSystem.ResolveLinks(named);
 
-            return PathContainment.IsStrictlyInside(_fileSystem.ResolveLinks(Path.Combine(RepositoryOf(root), GitFile.Name, "modules")), kept, _platform.PathComparison)
-                && Agents.Isolation.AgentIsolation.LeadsToItself(_fileSystem, kept)
-                    ? kept
-                    : null;
+            if (!(PathContainment.IsStrictlyInside(_fileSystem.ResolveLinks(Path.Combine(RepositoryOf(root, throughout: false), GitFile.Name, "modules")), kept, _platform.PathComparison)
+                && Agents.Isolation.AgentIsolation.LeadsToItself(_fileSystem, kept)))
+            {
+                return null;
+            }
+
+            link = GitOwnReach.LinkIn(_fileSystem, kept);
+
+            // Never read through a link of the copy's own.
+            if (link is null && GitOwnReach.WorkTreeElsewhere(_fileSystem, kept, directory) is not null)
+            {
+                return null;
+            }
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             throw SyncRefusals.Unread($"git was not run in '{directory}': what its '.git' is could not be looked at", ex);
         }
+
+        return link is null ? kept : throw SyncRefusals.Unwritten($"git was not run in '{directory}', whose repository is '{kept}'", new LinkOnTheWayException(link, link));
     }
 }

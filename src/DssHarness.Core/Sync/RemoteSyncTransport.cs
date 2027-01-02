@@ -73,6 +73,15 @@ public sealed class RemoteSyncTransport(
     /// </summary>
     private string? _unsettled;
 
+    /// <summary>
+    /// The connection this transport's requests are asked over, from the first until it ends or the transport is disposed;
+    /// <see langword="null"/> where none is open.
+    /// </summary>
+    private HostAgentConnection? _connection;
+
+    /// <summary>Held by the one request under way: the host serves a connection's requests one after another, each answered before the next is asked.</summary>
+    private readonly SemaphoreSlim _oneAtATime = new(1, 1);
+
     /// <inheritdoc/>
     public int PieceBytes { get; } = pieceBytes is { } given
         ? given > 0 ? given : throw new ArgumentOutOfRangeException(nameof(pieceBytes), given, "A piece of a file holds at least one byte.")
@@ -225,11 +234,11 @@ public sealed class RemoteSyncTransport(
     /// and its words, marked so (<see cref="HarnessException.MarkerUnread"/>): its message names the host, its cause is the
     /// host's words alone. One a run there keeps is raised carrying that (<see cref="HarnessException.KeptBy"/>).
     /// </remarks>
-    public async Task<CopyRemoval> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
+    public async Task<CopyRemoved> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
         => await AskAsync<SyncRemoveAnswer>(SyncServe.RemoveCopy, root, [], cancellationToken).ConfigureAwait(false) switch
         {
             null => throw Unanswered($"whether it removed '{root}'"),
-            { Removal: { } removal } => removal,
+            { Removal: { } removal } answer => new CopyRemoved(removal, answer.Bytes),
             { Kept: { } kept } => throw kept.Keeps($"{Host}: '{root}' was left whole: {kept.Told()}"),
             var unread => throw new HarnessException(unread.ProblemCode!.Value, $"{Host}: {unread.Problem}")
             {
@@ -378,9 +387,12 @@ public sealed class RemoteSyncTransport(
     {
         byte[] Piece(long offset) => contents.AsSpan((int)offset, (int)Math.Min(PieceBytes, contents.LongLength - offset)).ToArray();
 
+        SyncFilePiece Starting() => SyncFilePiece.Starting(new FileContent(contents.LongLength, FileContentHash.Of(contents)), Piece(0));
+
         return SyncPieces.SendAsync(
-            SyncFilePiece.Starting(new FileContent(contents.LongLength, FileContentHash.Of(contents)), Piece(0)),
-            (offset, _) => Task.FromResult(SyncFilePiece.Following(contents.LongLength, Piece(offset))),
+            Starting(),
+            (offset, _) => Task.FromResult(offset == 0 ? Starting() : SyncFilePiece.Following(contents.LongLength, Piece(offset))),
+            (count, _) => Task.FromResult(new PiecesHeld([.. Enumerable.Range(0, count).Select(at => FileContentHash.Of(Piece((long)at * PieceBytes)))])),
             this,
             root,
             relativePath,
@@ -398,12 +410,47 @@ public sealed class RemoteSyncTransport(
     /// which the host checks them against as they arrive (<see cref="SyncServe.PieceIn"/>), keeping nothing of a piece
     /// that arrived otherwise.
     /// </remarks>
-    public Task WritePieceAsync(string root, string relativePath, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
+    public Task WritePieceAsync(string root, string relativePath, string content, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
         => AskAsync<object>(
             SyncServe.WritePiece,
             root,
-            [relativePath, offset.ToString(CultureInfo.InvariantCulture), FileContentHash.Of(piece.Span), HostArgument.Carrying(piece)],
+            [relativePath, offset.ToString(CultureInfo.InvariantCulture), FileContentHash.Of(piece.Span), HostArgument.Carrying(piece), content],
             cancellationToken);
+
+    /// <inheritdoc/>
+    public async Task<PiecesHeld> BeginPiecesAsync(string root, string relativePath, FileContent whole, int pieceBytes, CancellationToken cancellationToken = default)
+        => await AskAsync<PiecesHeld>(
+                SyncServe.BeginPieces,
+                root,
+                [relativePath, whole.Length.ToString(CultureInfo.InvariantCulture), whole.Content, pieceBytes.ToString(CultureInfo.InvariantCulture)],
+                cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw Unanswered($"what of '{relativePath}' it holds in '{root}'");
+
+    /// <inheritdoc/>
+    public async Task<PiecesHeld> HashPiecesAsync(string root, string relativePath, int pieceBytes, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken = default)
+        => await AskAsync<PiecesHeld>(
+                SyncServe.HashPieces,
+                root,
+                [
+                    relativePath,
+                    pieceBytes.ToString(CultureInfo.InvariantCulture),
+                    count.ToString(CultureInfo.InvariantCulture),
+                    .. (hidden is null ? [] : SyncServe.Hiding(hidden)).Select(HostArgument.Of),
+                ],
+                cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw Unanswered($"what the pieces of '{relativePath}' in '{root}' hold");
+
+    /// <inheritdoc/>
+    public async Task<PiecesHeld> BeginHistoryAsync(string root, string? submodule, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default)
+        => await AskAsync<PiecesHeld>(
+                SyncServe.BeginHistory,
+                root,
+                [submodule ?? SyncServe.Nothing, pack, bytes.ToString(CultureInfo.InvariantCulture), pieceBytes.ToString(CultureInfo.InvariantCulture)],
+                cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw Unanswered($"what of the history sent to '{root}' it holds");
 
     /// <inheritdoc/>
     public async Task<PiecesPlaced> PlacePiecesAsync(string root, string relativePath, FileContent whole, bool? executable, CancellationToken cancellationToken = default)
@@ -558,6 +605,89 @@ public sealed class RemoteSyncTransport(
         CancellationToken cancellationToken = default)
         => ReadAsync(SyncServe.Read, root, relativePath, offset, count, cancellationToken, []);
 
+    /// <inheritdoc/>
+    /// <remarks>Each file's bytes are checked against the hash the host took of them, as one asked for alone is (<see cref="ReadAsync"/>).</remarks>
+    public async Task<IReadOnlyList<SyncFilePiece>> PullFilesAsync(string root, IReadOnlyList<string> relativePaths, int pieceBytes, IReadOnlyList<IsolatedPath> hidden, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        ArgumentNullException.ThrowIfNull(hidden);
+
+        List<string> asked = [.. relativePaths.Take(SyncServe.MostFilesInABatch)];
+        var files = new List<(SyncFileAnswer Told, byte[] Bytes)>();
+        var filled = 0;
+        string? otherwise = null;
+
+        await AskAsync<SyncFileAnswer>(
+                SyncServe.PullMany,
+                root,
+                [
+                    pieceBytes.ToString(CultureInfo.InvariantCulture),
+                    asked.Count.ToString(CultureInfo.InvariantCulture),
+                    .. asked.Select(HostArgument.Of),
+                    .. SyncServe.Hiding(hidden).Select(HostArgument.Of),
+                ],
+                cancellationToken,
+                following: (_, line) => filled += SyncServe.ReadContentLine(line, files[^1].Bytes.AsSpan(filled), asked[files.Count - 1]),
+                arrived: _ =>
+                {
+                    Whole();
+                    return otherwise;
+                },
+                each: told =>
+                {
+                    Whole();
+
+                    if (files.Count == asked.Count)
+                    {
+                        throw SyncServe.Unreadable("a file was answered where every file asked for had been.");
+                    }
+
+                    files.Add((told, new byte[Told(told, 0, pieceBytes)]));
+                    filled = 0;
+                })
+            .ConfigureAwait(false);
+
+        if (files.Count == 0)
+        {
+            throw Unanswered($"with the content of '{relativePaths[0]}'");
+        }
+
+        return [.. files.Select((file, at) => SyncFilePiece.Starting(
+            new FileContent(file.Told.Length, file.Told.ContentHash ?? throw NoWholeHash(asked[at], 0)),
+            file.Bytes,
+            file.Told.Executable))];
+
+        // The last file answered, once another is or the answer ends: every byte of it, as it was read.
+        void Whole()
+        {
+            if (files.Count > 0 && otherwise is null)
+            {
+                otherwise = Otherwise(asked[files.Count - 1], 0, files[^1].Bytes, filled, files[^1].Told);
+            }
+        }
+    }
+
+    /// <summary>
+    /// What of the piece <paramref name="told"/> answered arrived otherwise than it was sent, or <see langword="null"/>. Fewer
+    /// bytes than it said is a piece cut short on the way - lines of it lost - and said so rather than as a file that changed.
+    /// Checked after against the hash the far side took of what it read, not against what arrived here: a piece whose bytes
+    /// changed on the way - as many as it said arrived, not as they were read - can only be caught by a number computed before the
+    /// journey. Either arrived otherwise than it was sent: the connection's, never a command's failure.
+    /// </summary>
+    private string? Otherwise(string relativePath, long offset, byte[] bytes, int filled, SyncFileAnswer told)
+        => filled != bytes.Length
+            ? $"'{relativePath}' did not arrive whole from {Host}: {filled.ToString(CultureInfo.InvariantCulture)} of the "
+                + $"{bytes.Length.ToString(CultureInfo.InvariantCulture)} bytes of its piece at byte {offset.ToString(CultureInfo.InvariantCulture)} did."
+            : SyncServe.PieceChanged(relativePath, offset, bytes, told.PieceHash, $"{Host} and here");
+
+    /// <summary>
+    /// A piece that starts a file says what all of it holds, which the rest of it is held to; one that does not, never: the one
+    /// refusal of either, so every reader of a piece has it.
+    /// </summary>
+    private HarnessException NoWholeHash(string relativePath, long offset)
+        => SyncServe.DifferentBuilds($"{Host} answered with a piece of '{relativePath}' at byte {offset.ToString(CultureInfo.InvariantCulture)} in a shape "
+            + "this build cannot read: the hash of the whole file comes with the piece that starts it, and only with that one.");
+
     /// <summary>
     /// One piece of a file read out of the host's copy by <paramref name="operation"/>, checked against the hash the host took
     /// of it; <paramref name="after"/> what the request carries after the piece asked.
@@ -584,15 +714,7 @@ public sealed class RemoteSyncTransport(
                 {
                     bytes ??= new byte[Told(told, offset, count)];
 
-                    // Fewer bytes than it said is a piece cut short on the way - lines of it lost - and said so rather than as
-                    // a file that changed. Checked after against the hash the far side took of what it read, not against what
-                    // arrived here: a piece whose bytes changed on the way - as many as it said arrived, not as they were
-                    // read - can only be caught by a number computed before the journey. Either arrived otherwise than it was
-                    // sent: the connection's, never a command's failure.
-                    return filled != bytes.Length
-                        ? $"'{relativePath}' did not arrive whole from {Host}: {filled.ToString(CultureInfo.InvariantCulture)} of the "
-                            + $"{bytes.Length.ToString(CultureInfo.InvariantCulture)} bytes of its piece at byte {offset.ToString(CultureInfo.InvariantCulture)} did."
-                        : SyncServe.PieceChanged(relativePath, offset, bytes, told.PieceHash, $"{Host} and here");
+                    return Otherwise(relativePath, offset, bytes, filled, told);
                 })
             .ConfigureAwait(false);
 
@@ -601,12 +723,9 @@ public sealed class RemoteSyncTransport(
             throw Unanswered($"with the content of '{relativePath}'");
         }
 
-        // A piece that starts the file says what all of it holds, which the rest of it is held to; one that does not, never:
-        // the one refusal of either, so every reader of a piece has it.
         if ((offset == 0) != (answer.ContentHash is not null))
         {
-            throw SyncServe.DifferentBuilds($"{Host} answered with a piece of '{relativePath}' at byte {offset.ToString(CultureInfo.InvariantCulture)} in a shape "
-                + "this build cannot read: the hash of the whole file comes with the piece that starts it, and only with that one.");
+            throw NoWholeHash(relativePath, offset);
         }
 
         return answer.ContentHash is { } content
@@ -694,15 +813,58 @@ public sealed class RemoteSyncTransport(
     {
         try
         {
+            await _oneAtATime.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException stopped)
+        {
+            // Stopped before its turn: never sent.
+            HostOutages.MarkNeverServed(stopped);
+            throw;
+        }
+
+        try
+        {
+            return await AskAloneAsync(operation, root, operands, cancellationToken, following, arrived, each).ConfigureAwait(false);
+        }
+        finally
+        {
+            _oneAtATime.Release();
+        }
+    }
+
+    /// <summary>Asks one operation, no other of this transport's under way (<see cref="AskAsync{T}"/>).</summary>
+    private async Task<T?> AskAloneAsync<T>(
+        string operation,
+        string root,
+        IReadOnlyList<HostArgument> operands,
+        CancellationToken cancellationToken,
+        Action<T, string>? following,
+        Func<T, string?>? arrived,
+        Action<T>? each)
+        where T : class
+    {
+        try
+        {
             await SettleAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (Exception ex)
         {
-            // However the wait for an earlier request ended, this one was never sent.
+            // However the wait for an earlier request ended, or a stop that came before this one was sent, it never was.
             HostOutages.MarkNeverServed(ex);
             throw;
         }
 
+        T? answer = null;
+        string? arrivedOtherwise = null;
+
+        // One that ended with nothing asked of it lost nothing: the next request opens another.
+        if (_connection is { TakesRequests: false })
+        {
+            await EndConnectionAsync().ConfigureAwait(false);
+        }
+
+        var opens = _connection is null;
         var nonce = HostAgentProtocol.NewNonce();
 
         var request = new HostAgentRequest
@@ -716,42 +878,19 @@ public sealed class RemoteSyncTransport(
             // agent refuses a directory that is not there, and the sync fails as a host keeping no copy.
             Directory = HomeDirectory,
             Arguments = [SyncServe.CommandName, operation, SyncServe.OperandsFollow, root, .. operands],
-            KeepAwake = [.. _keepAwake],
-            KeepAwakeEnvironment = new(_keepAwakeEnvironment),
-            KeepAwakeDirectories = [.. _keepAwakeDirectories],
+
+            // The first holds the host awake for every request of the connection.
+            KeepAwake = opens ? [.. _keepAwake] : [],
+            KeepAwakeEnvironment = opens ? new(_keepAwakeEnvironment) : new(),
+            KeepAwakeDirectories = opens ? [.. _keepAwakeDirectories] : [],
             Nonce = nonce,
+            Further = true,
         };
 
-        T? answer = null;
-        string? arrivedOtherwise = null;
-        var lines = new HostAgentLines(nonce, ownWordsAlone: true);
-
-        var command = new HostCommand
-        {
-            Program = _session.ToolPath,
-            Arguments = [HostAgentProtocol.CommandName],
-            StandardInput = HostAgentProtocol.Input(request),
-            HoldStandardInputOpen = true,
-            StandardInputBeat = HostAgentProtocol.BeatOf(request),
-
-            // The answer arrives on standard output as one line, read whole, and a file's content
-            // after it a line at a time, each taken as it comes and kept nowhere else; standard error
-            // is shown line by line as it comes. Only the end of either is kept, for the message that
-            // says how the operation ended.
-            OutputKept = StreamKept.TailOfWholeLines,
-            ErrorKept = StreamKept.Tail,
-
-            // The agent ends every line it writes, so a last one with no end is one a lost connection cut short: read as an
-            // answer, half of one would say the two ends are different builds, which no trying again changes, of a host that
-            // was lost.
-            DropsUnendedLastLine = true,
-            OnOutputLine = line =>
+        var ask = new HostAgentAsk(
+            request,
+            output: line =>
             {
-                if (!lines.Output(line))
-                {
-                    return;
-                }
-
                 // Answered in place of the answer: what the request carried arrived otherwise than it was sent.
                 if (SyncServe.ArrivedOtherwiseIn(line) is { } otherwise)
                 {
@@ -766,6 +905,10 @@ public sealed class RemoteSyncTransport(
                         answer = one;
                         each(one);
                     }
+                    else if (answer is not null)
+                    {
+                        following?.Invoke(answer, line);
+                    }
 
                     return;
                 }
@@ -778,26 +921,20 @@ public sealed class RemoteSyncTransport(
 
                 following?.Invoke(answer, line);
             },
-            OnErrorLine = line =>
-            {
-                if (!lines.Error(line))
-                {
-                    return;
-                }
 
-                // ssh writes here too, and names the address it dialled - one the host's name resolved
-                // to - rather than the one the configuration declares.
-                _output.RawError(HostProbes.AsConfigured(line, _session.Connection));
-            },
-        };
+            // ssh writes here too, and names the address it dialled - one the host's name resolved
+            // to - rather than the one the configuration declares.
+            error: line => _output.RawError(HostProbes.AsConfigured(line, _session.Connection)));
 
-        ProcessResult result;
+        var connection = _connection ??= new HostAgentConnection(ask, _session.ToolPath, ReachingAsync, cancellationToken);
+        ProcessResult? result;
 
         try
         {
-            result = await ReachingAsync(command, () => lines.Started, cancellationToken).ConfigureAwait(false);
+            result = await connection.AskAsync(ask, cancellationToken).ConfigureAwait(false);
+            ask.RaiseFailure();
         }
-        catch (Exception ex) when (lines.Finished is null)
+        catch (Exception ex) when (ask.Finished is null)
         {
             // Ended here with no completion line heard - by a stop, by output that could be read no more, by anything else
             // raised, the agent's first line heard or not. As after any end with no report below, its agent may serve it on
@@ -806,32 +943,37 @@ public sealed class RemoteSyncTransport(
             // or wsl.exe was started, as the runner that starts it marks (HostCommandRunner), or between two tries.
             if (!HostOutages.NeverServed(ex))
             {
-                _unsettled = nonce;
+                _unsettled = connection.Nonce;
             }
 
             throw;
         }
 
-        if (HostProbes.BeatLost(result) is { } unheard)
+        if (result is not null && HostProbes.BeatLost(result) is { } unheard)
         {
             _output.Warn(SyncService.CommandName, $"{Host}: {unheard}");
         }
 
-        if (lines.Finished is not { } exitCode)
+        if (ask.Finished is not { } exitCode)
         {
-            var said = $"{Host}: {HostProbes.NeverFinished($"'{operation}'", result, _session.Connection)}";
+            // Not answered, so the connection ended: AskAsync waits for the one or the other.
+            var ending = result!;
 
-            var end = HostOutages.NoReport(result, lines.Start, _session.Connection);
+            // A further request is given to an agent that said it started: whether it read it is untold, so it may have been served.
+            var start = opens ? ask.Lines.Start : connection.Start;
+            var said = $"{Host}: {HostProbes.NeverFinished($"'{operation}'", ending, _session.Connection)}";
 
-            var neverServed = HostOutages.NeverServed(result, lines.Start, _session.Connection);
+            var end = HostOutages.NoReport(ending, start, _session.Connection);
+
+            var neverServed = HostOutages.NeverServed(ending, start, _session.Connection);
 
             // No completion line was heard, whatever the end is called - a host lost over ssh, or an end over WSL that no
             // waiting changes: the agent may serve it on until it hears this machine has gone, so the next request waits for it
             // to end first. One known never to have been served runs nothing there, nor does one whose agent said it failed as
             // a defect: that agent has ended, and a wait made of the same build would meet its defect.
-            if (!neverServed && !HostOutages.EndedAsADefect(result, lines.Start, _session.Connection))
+            if (!neverServed && !HostOutages.EndedAsADefect(ending, start, _session.Connection))
             {
-                _unsettled = nonce;
+                _unsettled = connection.Nonce;
             }
 
             var ended = HostOutages.Unreported(said, nonce, end);
@@ -854,7 +996,7 @@ public sealed class RemoteSyncTransport(
             throw RefusedThere(
                 exitCode,
                 $"{Host}: '{operation}' exited {exitCode}"
-                + HostProbes.Detail(HostProbes.AsConfigured(HostAgentProtocol.Said(result.StandardError, nonce), _session.Connection)));
+                + HostProbes.Detail(HostProbes.AsConfigured(HostAgentProtocol.Said(result?.StandardError ?? ask.Said, nonce), _session.Connection)));
         }
 
         if (arrivedOtherwise is { } atTheHost)
@@ -983,6 +1125,23 @@ public sealed class RemoteSyncTransport(
         var said = $"{Host}: {HostProbes.NeverFinished("the wait for the request lost or stopped before to end there", result, _session.Connection)}";
 
         throw HostOutages.Unreported(said, nonce, HostOutages.NoReport(result, opening.Start, _session.Connection));
+    }
+
+    /// <summary>
+    /// Ends the connection this transport's requests were asked over: its agent on the host has ended once this returns. A
+    /// request asked after it opens another.
+    /// </summary>
+    public ValueTask DisposeAsync() => EndConnectionAsync();
+
+    private async ValueTask EndConnectionAsync()
+    {
+        if (_connection is not { } connection)
+        {
+            return;
+        }
+
+        _connection = null;
+        await connection.DisposeAsync().ConfigureAwait(false);
     }
 
     /// <summary>The home directory, as the agent is asked to start in it.</summary>

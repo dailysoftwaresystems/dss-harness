@@ -1441,6 +1441,7 @@ public static class WorkflowFileParser
                     Independent = BooleanIn(keys, $"{where}.independent", problems),
                     OnPreExisting = ScalarIn(keys, $"{where}.onPreExisting", problems),
                     FilesIssues = BooleanIn(keys, $"{where}.filesIssues", problems),
+                    FromTriage = BooleanIn(keys, $"{where}.fromTriage", problems),
                     NamesTests = EnumIn(keys, $"{where}.namesTests", problems, [.. Testing.Affected.AffectedNamers.Audits]),
                     Raised = EnumIn(keys, $"{where}.raised", problems, [WorkflowStep.RaisedByPreExisting, WorkflowStep.RaisedByPlan]),
                     OnAddress = EnumIn(keys, $"{where}.onAddress", problems, [WorkflowStep.Recover]),
@@ -1475,9 +1476,11 @@ public static class WorkflowFileParser
                     Exclude = StringListIn(keys, $"{where}.exclude", problems) ?? [],
                     Labels = StringListIn(keys, $"{where}.labels", problems) ?? [],
                     SkipBuild = BooleanIn(keys, $"{where}.skipBuild", problems),
-                    Shards = IntIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    Shards = SaysAuto(keys, $"{where}.{ShardSplit.ShardsKey}") ? null : IntIn(keys, $"{where}.{ShardSplit.ShardsKey}", problems),
+                    ShardsAuto = SaysAuto(keys, $"{where}.{ShardSplit.ShardsKey}"),
                     IsolatedShards = BooleanIn(keys, $"{where}.{ShardSplit.IsolatedKey}", problems),
                     KeepGoing = BooleanIn(keys, $"{where}.keepGoing", problems),
+                    OnPreExisting = ScalarIn(keys, $"{where}.onPreExisting", problems),
                 };
 
                 RefuseGivenEmpty(keys, $"{where}.filter", "name the units it runs", "every test of its legs", problems);
@@ -1592,6 +1595,7 @@ public static class WorkflowFileParser
                 {
                     Classes = ScalarIn(keys, $"{where}.classes", problems),
                     Record = ScalarIn(keys, $"{where}.record", problems),
+                    TestsChanged = ScalarIn(keys, $"{where}.testsChanged", problems),
                     Arms = FlowListIn(keys, $"{where}.arms", problems),
                     Base = ScalarIn(keys, $"{where}.base", problems),
                     Touches = IntIn(keys, $"{where}.touches", problems),
@@ -1930,6 +1934,10 @@ public static class WorkflowFileParser
 
     private static int? IntIn(IReadOnlyList<(string Key, YamlNode Value)> keys, string what, List<string> problems)
         => keys.Where(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal)).Select(entry => RequireInt(entry.Value, what, problems)).FirstOrDefault();
+
+    /// <summary>Whether the key <paramref name="what"/> names says <see cref="ShardSplit.Auto"/> in the place of a count.</summary>
+    private static bool SaysAuto(IReadOnlyList<(string Key, YamlNode Value)> keys, string what)
+        => keys.Any(entry => string.Equals(entry.Key, KeyNameOf(what), StringComparison.Ordinal) && entry.Value is YamlScalarNode { Value: ShardSplit.Auto });
 
     private static long? RequireLong(YamlNode node, string what, List<string> problems)
     {

@@ -137,7 +137,7 @@ public sealed record PathBudgetResult
             return $"'{directory}' needs {RequiredLength} characters, under the limit of {limit}.";
         }
 
-        return $"'{directory}' needs {RequiredLength} characters but must stay under {limit}. "
+        return $"'{directory}' needs {RequiredLength} characters but must stay under {limit}, {RequiredLength - limit + 1} too many. "
             + (AvailableNameLength > 0
                 ? $"A name of at most {AvailableNameLength} characters would fit here."
                 : "No name fits here; move the repository to a shorter path.");

@@ -246,6 +246,10 @@ public sealed class ResultsInIsolationTests
             Results = ["{resultsDir}/*.trx"],
         });
 
+        // The runner's own exit: red where the isolation started nothing, which leaves no report either.
+        Assert.Contains("exited 1", result.Verdict.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain($"exited {ContainExec.Failed}", result.Verdict.Detail, StringComparison.Ordinal);
+
         var said = LegRed.Unwritten(["{resultsDir}/*.trx"], TestResults.DirectoryFor(RunOf(launch.Worktree), Leg, "test"), []);
         Assert.Equal((LegVerdict.Failed, said), (result.Verdict.Verdict, result.Entry.Red!.Unknown));
         Assert.EndsWith("where nothing is there, so which of its tests are red is not known from one: what its runner printed says it alone", said, StringComparison.Ordinal);

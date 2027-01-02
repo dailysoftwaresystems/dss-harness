@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
@@ -20,7 +22,9 @@ public static class CliRunner
     /// </summary>
     private static readonly TimeSpan Budget = TimeSpan.FromMinutes(15);
 
-    private static readonly Lazy<string> CliAssembly = new(LocateCliAssembly, LazyThreadSafetyMode.PublicationOnly);
+    private static readonly Lazy<string> Built = new(LocateCliAssembly, LazyThreadSafetyMode.PublicationOnly);
+
+    private static readonly Lazy<string> CliAssembly = new(OnTrial, LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>
     /// The variables that give a CLI <paramref name="directory"/> for this tool's per-user state, in place of the test
@@ -50,8 +54,14 @@ public static class CliRunner
     /// </summary>
     public static string NpmCache => Path.Combine(TestHost.UserStateDirectory, "npm-cache");
 
-    /// <summary>The CLI assembly the tests run: the build a host's DssHarness is compared with.</summary>
+    /// <summary>
+    /// The CLI assembly the tests run: the build a host's DssHarness is compared with, laid as one on trial (<see cref="LaidOnTrial"/>), so what it keeps in the
+    /// account's isolation directory, which no variable moves, it keeps in a folder of this test process's own.
+    /// </summary>
     public static string CliAssemblyPath => CliAssembly.Value;
+
+    /// <summary>The CLI assembly where it was built: what is read, or loaded, and never started - started there, it would read and write the machine user's own records of what launches write.</summary>
+    public static string BuiltAssemblyPath => Built.Value;
 
     /// <summary>
     /// The program that starts that assembly, beside it, as a host starts its DssHarness: what a host whose agent is this
@@ -241,5 +251,72 @@ public static class CliRunner
 
         Assert.True(File.Exists(path), $"The CLI assembly is not at '{path}'. Build the solution first.");
         return path;
+    }
+
+    /// <summary>The CLI laid for this test process, by its id, beside those of the processes that run now; what one that has ended left is taken away.</summary>
+    private static string OnTrial()
+    {
+        var trials = Trials;
+
+        foreach (var left in Directory.Exists(trials) ? Directory.GetDirectories(trials) : [])
+        {
+            if (int.TryParse(Path.GetFileName(left).Split('-')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var id) && !Runs(id))
+            {
+                Remove(left);
+            }
+        }
+
+        return LaidOnTrial(Environment.ProcessId.ToString("x", CultureInfo.InvariantCulture));
+
+        static bool Runs(int id)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(id);
+                return id != Environment.ProcessId;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>Where the builds on trial are laid: beside the CLI's own build, on its volume, so each file of one is a file of the build under another name.</summary>
+    private static string Trials => Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(BuiltAssemblyPath))!, OwnBuildPlace.Directories[0], OwnBuildPlace.TrialDirectory);
+
+    /// <summary>Lays the CLI as a build on trial named <paramref name="name"/>, and gives its assembly there; it goes as this process ends.</summary>
+    /// <param name="name">This process's id in hexadecimal, and what tells it from another of the process's after a hyphen.</param>
+    internal static string LaidOnTrial(string name)
+    {
+        var from = Path.GetDirectoryName(BuiltAssemblyPath)!;
+        var folder = Path.Combine(Trials, name);
+        Remove(folder);
+
+        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        {
+            var to = Path.Combine(folder, Path.GetRelativePath(from, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            TestLinks.FileLink(to, file);
+        }
+
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Remove(folder);
+
+        return Path.Combine(folder, Path.GetFileName(BuiltAssemblyPath));
+    }
+
+    private static void Remove(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A program a test started still runs from it: the next test process takes it away.
+        }
     }
 }

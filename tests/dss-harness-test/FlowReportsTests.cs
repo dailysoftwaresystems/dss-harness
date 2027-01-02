@@ -197,6 +197,57 @@ public sealed class FlowReportsTests
     }
 
     /// <summary>
+    /// The tests a run's legs left out as they ran inside an isolation are left for a person, each named once with every leg that did not run it, though every leg passed:
+    /// red where such a run ends with nothing said of them.
+    /// </summary>
+    [Fact]
+    public void TheTestsThatNeedAnIsolationOfTheirOwn_AreLeftForAPerson_ThoughTheirLegsPassed()
+    {
+        var layout = OrchestratorLayout.Of(new HarnessLayout("/repo", "/repo"), "r1");
+        FlowStepRecord Tested(string step, params IReadOnlyList<FlowStepLeg> legs)
+            => new(step, step, false, "Done", 1, 1, [], [], Type: "test", Measure: new FlowStepMeasure(Attempts: [new FlowStepAttempt(1, Outcome: "Done", Legs: legs)]));
+        var file = new FlowFile(
+            2,
+            "r1",
+            "flow",
+            "digest",
+            new Dictionary<string, string>(),
+            "Done",
+            new FlowBudgetRecord(0, 0, 0),
+            0,
+            [
+                Tested("test", new FlowStepLeg("linux", "passed", NotRunIsolated: ["*.ContainerTests"]), new FlowStepLeg("windows", "passed", NotRunIsolated: ["*.ContainerTests"])),
+                Tested("gate", new FlowStepLeg("linux", "passed", NotRunIsolated: ["*.ContainerTests"]), new FlowStepLeg("macos", "passed")),
+            ],
+            [],
+            DateTimeOffset.UnixEpoch);
+
+        Assert.Equal(
+            [
+                "tests '*.ContainerTests' were not run on 'linux', 'windows': each needs an isolation of its own, and the system makes none inside the one the run's legs work in - "
+                    + "they are owed to a run outside it, as CI's is, and no leg that passed says anything of them",
+            ],
+            FlowReports.LeftForAPerson(layout, file, questions: null, FlowEngineState.NoEngine));
+        Assert.Equal("run 'r1' is done; not run, and owed to a run outside its isolation: 1 test(s)", FlowReports.WithNotRun("run 'r1' is done.", file));
+        Assert.Contains("- `*.ContainerTests` (`linux`, `windows`)", FlowReports.NotRunInPullRequest(file, 1000), StringComparison.Ordinal);
+        Assert.Equal("run 'r1' is done.", FlowReports.WithNotRun("run 'r1' is done.", file with { Steps = [] }));
+        Assert.Null(FlowReports.NotRunInPullRequest(file with { Steps = [] }, 1000));
+
+        // A name stays on its line and is code whatever it holds, and no more of them are said than there is room for.
+        FlowFile Left(params IReadOnlyList<string> tests) => file with { Steps = [Tested("test", new FlowStepLeg("linux", "passed", NotRunIsolated: tests))] };
+        Assert.EndsWith("\n- ``` \"T(\\\"``a\\n@name\\\")\" ``` (`linux`)\n", FlowReports.NotRunInPullRequest(Left("T(\"``a\n@name\")"), 1000), StringComparison.Ordinal);
+        var many = Left([.. Enumerable.Range(0, 5000).Select(at => $"Suite.Row(number: {at})")]);
+        var said = FlowReports.NotRunInPullRequest(many, 10_000)!;
+        var named = said.Split('\n').Count(line => line.StartsWith("- `Suite.Row", StringComparison.Ordinal));
+        Assert.InRange(said.Length, 9_900, 10_000);
+        Assert.Contains("5000 test(s) needed", said, StringComparison.Ordinal);
+        Assert.EndsWith($"And {5000 - named} test(s) more, each in the run's own report (report.md).\n", said, StringComparison.Ordinal);
+        var least = FlowReports.NotRunInPullRequest(many, 0)!;
+        Assert.DoesNotContain("Suite.Row", least, StringComparison.Ordinal);
+        Assert.EndsWith("And 5000 test(s) more, each in the run's own report (report.md).\n", least, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Each path the run's folds changed that git ignores - as its commit steps answered them, once however many did, and
     /// none a later commit took once git no longer ignored it - is left for a person in one line, before the questions and
     /// the loops: folded, ignored by git, never committed, and never in what the run pushed.

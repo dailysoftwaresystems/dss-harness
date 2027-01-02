@@ -187,21 +187,33 @@ public sealed class RobotsTxtTests
     public void ARuleOfManyStars_MatchesInTime()
         => Assert.True(RobotsTxt.Matches("/" + string.Concat(Enumerable.Repeat("*a", 50)) + "b$", "/" + new string('a', 5000) + "b"));
 
-    /// <summary>Rules a site writes as long as it likes decide an address in time - each rule one pass of the path.</summary>
+    /// <summary>
+    /// Rules a site writes as long as it likes decide an address with each rule one pass of the path: work linear in the
+    /// rules, and in the path, by the characters looked through, never by a clock.
+    /// </summary>
     [Fact]
-    public void ManyLongRules_DecideInTime()
+    public void ManyLongRules_DecideWithOnePassOfThePathEach()
     {
-        var robots = RobotsTxt.Read("User-agent: *\n" + string.Concat(Enumerable.Range(0, 2_000).Select(at => $"Disallow: /*{new string('a', 200)}{at}b\n")), Agent);
-        var path = "/" + new string('a', 2_000);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        static RobotsTxt Rules(int count) => RobotsTxt.Read("User-agent: *\n" + string.Concat(Enumerable.Range(0, count).Select(at => $"Disallow: /*{new string('a', 200)}{at}b\n")), Agent);
+        static string Path(int length) => "/" + new string('a', length);
 
-        for (var at = 0; at < 50; at++)
-        {
-            Assert.True(robots.Allows(path));
-        }
-
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"took {watch.Elapsed}");
-        Assert.False(robots.Allows(path + "0b"));
+        LinearWork.Holds(
+            count =>
+            {
+                var rules = Rules(count);
+                return () => Assert.True(rules.Allows(Path(2_000)));
+            },
+            500,
+            "many long rules");
+        LinearWork.Holds(
+            length =>
+            {
+                var rules = Rules(1);
+                return () => Assert.True(rules.Allows(Path(length)));
+            },
+            2_000,
+            "a long path");
+        Assert.False(Rules(2_000).Allows(Path(2_000) + "0b"));
     }
 
     /// <summary>

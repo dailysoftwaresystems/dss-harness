@@ -1,0 +1,22 @@
+<Project>
+
+  <!-- Of these samples alone: each is a test project as a consumer of its framework writes one, restored, built and run for
+       real by ShardsEndToEndTests, and no part of this repository's own suite or solution. Their packages are each framework's
+       own and what it brings: no other extension is asked for. -->
+  <PropertyGroup>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+
+    <!-- Built where they stand, they write where everything of this repository's does. -->
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory)../../build/side-by-side</ArtifactsPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Held.cs" />
+  </ItemGroup>
+
+</Project>

@@ -73,6 +73,10 @@ the one you recommend, by this bar as before:
 
 {text.done}
 
+## A test that cannot run
+
+{text.testsKept}
+
 ## Issues that were there before
 
 {text.issuesBefore}

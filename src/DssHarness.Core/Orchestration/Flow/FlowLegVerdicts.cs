@@ -14,8 +14,17 @@ public sealed record FlowLeg(string Leg, LegVerdict Verdict)
     /// <summary>Whether the leg is red for the compiler alone: CMake configured it with another than its toolchain declares, and it built nothing.</summary>
     public bool OtherCompiler { get; init; }
 
+    /// <summary>The mark its line carries of who can mend what it ended on; null where the verdict tells.</summary>
+    public EndMend? Mend { get; init; }
+
+    /// <summary>What its line says of why it ended so; null where the step was told nothing of it.</summary>
+    public string? Said { get; init; }
+
+    /// <summary>Who can mend what the leg ended on (<see cref="EndMends"/>); null where nothing is to be mended.</summary>
+    public EndMendedBy? MendedBy => EndMends.Of(Verdict, Mend, Lacks, OtherCompiler);
+
     /// <summary>Whether what the leg failed for is the configuration's to say, and no change of the code puts it right.</summary>
-    public bool LacksConfiguration => OtherCompiler || (Verdict == LegVerdict.Unwitnessed && Lacks is BuildLacks.Undeclared or BuildLacks.Compiler);
+    public bool LacksConfiguration => EndMends.LacksConfiguration(Verdict, Lacks, OtherCompiler);
 }
 
 /// <summary>How the engine sorts a leg's own verdict: red (a finding about the code), incomplete (run again), a failure that is not red, or none of the three.</summary>

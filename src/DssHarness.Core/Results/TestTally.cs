@@ -51,6 +51,12 @@ public sealed record TalliedTests(
     /// </summary>
     public string? Cut { get; init; }
 
+    /// <summary>
+    /// How many tests had ended, whatever each came to, where the runner said that and not how many of them passed;
+    /// <see langword="null"/> where the counts themselves say it, or nothing does.
+    /// </summary>
+    public long? EndedSoFar { get; init; }
+
     /// <summary>These counts, whose phase was cut short for <paramref name="why"/>: how many failed, and how many there are, untold.</summary>
     /// <param name="why">Why.</param>
     public TalliedTests CutShort(string why)
@@ -130,6 +136,9 @@ public sealed record TalliedTests(
 
         long? Sum(string name, Func<TalliedTests, long?> of) => Told(name) ? parts.Sum(part => of(part)!.Value) : null;
 
+        // Told of all of them, or of none: a part's own counts say how many of its tests ended where it gives no such word.
+        var each = parts.Select(part => part.EndedSoFar ?? part.Passed + part.Failed + part.Skipped).ToList();
+
         return new(
             parts.Select(part => part.Runner).FirstOrDefault(runner => runner is not null),
             Sum(Names.Passed, part => part.Passed),
@@ -138,7 +147,10 @@ public sealed record TalliedTests(
             Sum(Names.Total, part => part.Total),
             null,
             Told(Names.Current) ? [.. parts.SelectMany(part => part.Started!)] : null,
-            Reasons(untold));
+            Reasons(untold))
+        {
+            EndedSoFar = parts.Any(part => part.EndedSoFar is not null) && each.TrueForAll(ended => ended is not null) ? each.Sum() : null,
+        };
     }
 
     /// <summary>The reasons, by the count each is of, in the order given.</summary>
@@ -205,6 +217,7 @@ internal sealed class TestTally
     private bool _short;
     private string? _doubted;
     private string? _doubtedRunning;
+    private (long Ended, long Failed)? _heard;
 
     /// <summary>Whether anything of a test was told.</summary>
     public bool Any { get; private set; }
@@ -352,6 +365,16 @@ internal sealed class TestTally
         _ended[(int)TestOutcome.Skipped] = skipped;
     }
 
+    /// <summary>
+    /// The runner said, as it went on, that <paramref name="ended"/> of its tests had ended and <paramref name="failed"/> of
+    /// those failed, and not what the others came to: it stands until the runner's own sum of them.
+    /// </summary>
+    public void HeardSoFar(long ended, long failed)
+    {
+        Any = true;
+        _heard = (ended, failed);
+    }
+
     /// <summary>Another of the runner's programs began, and has not said how many tests it runs: the total is not known until it does (<see cref="Announces"/>).</summary>
     public void Awaits() => _awaited = true;
 
@@ -385,6 +408,7 @@ internal sealed class TestTally
     {
         Any = true;
         _unsummed = false;
+        _heard = null;
         _summedTotal = (_summedTotal ?? 0) + total;
     }
 
@@ -395,8 +419,14 @@ internal sealed class TestTally
     /// <param name="tells">What the console this was told from says of its tests.</param>
     public (long? Done, long? Total) Running(TestTells tells)
         => _mixed ? (null, null)
-            : (_doubted is null && (_each || (!tells.EachFailure && _ended[(int)TestOutcome.Passed] > 0)) ? _ended.Sum() : null,
+            : (_doubted is null && (_each || (!tells.EachFailure && _ended[(int)TestOutcome.Passed] > 0)) ? _ended.Sum() : Heard,
                 AnnouncedStands(tells) ? _announced : null);
+
+    /// <summary>
+    /// How many tests had ended by the runner's last word of it, with those of the programs it had summed by then - and never
+    /// fewer than it printed one at a time; <see langword="null"/> where it said none.
+    /// </summary>
+    private long? Heard => _heard is { } heard ? Math.Max(heard.Ended + (_summedTotal ?? 0), _ended.Sum()) : null;
 
     /// <summary>Whether what the programs announced is how many tests there are while the phase runs: said by the one program the runner has.</summary>
     private bool AnnouncedStands(TestTells tells) => _programs == 1 && !_awaited && tells.OneProgram;
@@ -455,6 +485,13 @@ internal sealed class TestTally
         long? Count(TestOutcome outcome, string name, string? unknown)
         {
             var (printed, summed) = (_ended[(int)outcome], _summed[(int)outcome]);
+
+            // Of a test that failed the runner's word as it went on tells as its line does.
+            if (outcome == TestOutcome.Failed && unknown is null && _heard is { } heard)
+            {
+                return Math.Max(printed, heard.Failed + summed);
+            }
+
             var named = !tells.EachFailure ? printed > 0 : outcome == TestOutcome.Failed && (printed > 0 || (ended && whole));
 
             if (unknown is null && (_each || named || (ended && _summedTotal is not null)))
@@ -512,6 +549,7 @@ internal sealed class TestTally
             TalliedTests.Reasons(untold))
         {
             Cut = ended && !whole ? how : null,
+            EndedSoFar = passed is null || failed is null || skipped is null ? Heard : null,
         };
     }
 }

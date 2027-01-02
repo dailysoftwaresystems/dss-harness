@@ -400,6 +400,7 @@ public sealed class HostCopyLister(
         {
             byListed.TryAdd(HostCopyEntry.Listed(entry.Path), entry);
         }
+        await using var transports = new CommandTransports(_transports);
         ISyncTransport transport;
         IReadOnlyList<HostCopyFound> found;
 
@@ -414,7 +415,7 @@ public sealed class HostCopyLister(
                 return asked with { Unasked = report.Reason, ExitCode = HarnessExit.HostUnavailable };
             }
 
-            transport = _transports.For(report);
+            transport = transports.For(report);
             found = await transport.ListCopiesAsync(repositoryPath, cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))

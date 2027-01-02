@@ -96,6 +96,12 @@ public static class AgentEndings
     public static AgentRunResult InvalidOutput(int repairs, IReadOnlyList<string> problems, ILineMask mask)
         => Ended(AgentRunStatus.InvalidOutput, $"the answer did not read against its schema after {repairs} repairs: {string.Join("; ", problems)}", mask);
 
+    /// <summary>A run whose answer, handed back for it, still cites what its work never did.</summary>
+    /// <param name="cited">Each such citation, by its place, and why it is none.</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult CitedNoCall(IReadOnlyList<string> cited, ILineMask mask)
+        => Ended(AgentRunStatus.InvalidOutput, $"the answer, sent back for it, still cites what its work never did: {string.Join("; ", cited)}", mask);
+
     /// <summary>A run the model declined, with what the request was of where the provider names it, and the credit it left where it gave one.</summary>
     /// <param name="category">What the declined request was of; null or empty where the provider names nothing.</param>
     /// <param name="said">What was said of it.</param>

@@ -13,6 +13,12 @@ public sealed record ListedTest(string Name, string Given)
     /// where that is asked for and the command does not. Never where the listing cannot say.
     /// </summary>
     public bool Off { get; init; }
+
+    /// <summary>
+    /// What the runner is given to run it, with every other test of its name, and no more of its unit
+    /// (<see cref="TestUnit.Part"/>); <see langword="null"/> where it is given no less than the unit.
+    /// </summary>
+    public string? Alone { get; init; }
 }
 
 /// <summary>The fixtures of its runner's own that a unit sets up, needs and cleans up, by their names, and what a way names the unit by.</summary>
@@ -81,6 +87,21 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     /// What the runner is given to run it, where its tests are not listed: what only the strategy that listed it reads.
     /// </summary>
     public string? Given { get; init; }
+
+    /// <summary>
+    /// Whether it is a part of the unit its runner listed (<see cref="Of"/>): the runner is given each of its tests by what
+    /// runs that alone (<see cref="ListedTest.Alone"/>), never by the unit.
+    /// </summary>
+    public bool Part { get; init; }
+
+    /// <summary>It with no test but those of <paramref name="names"/>, each of which its runner can be given alone (<see cref="ListedTest.Alone"/>). A step for each test it lists (<see cref="Work.Step"/>).</summary>
+    /// <param name="names">Names its tests are listed by.</param>
+    public TestUnit Of(IReadOnlySet<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+
+        return this with { Part = true, Tests = [.. Work.Each(Tests).Where(test => names.Contains(test.Name))] };
+    }
 
     /// <summary>Whether nothing else of its leg's tests may run while it does, another shard's among them.</summary>
     public bool Alone { get; init; }

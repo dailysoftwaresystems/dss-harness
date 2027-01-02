@@ -141,6 +141,15 @@ public sealed record LegPaths
     /// </summary>
     public LegBuild? Build { get; init; }
 
+    /// <summary>The build type of the leg's configuration, as its project's build system names it, for a test invocation's <c>args</c> to name; <see langword="null"/> where the configuration names none.</summary>
+    public string? BuildType { get; init; }
+
+    /// <summary>
+    /// The configuration built in the leg's build directory, where its generator holds several and it is said which (<see cref="Build.CMakeCache.BuiltIn"/>): what ctest is told where the invocation names none.
+    /// <see langword="null"/> of any other build, and before it is built.
+    /// </summary>
+    public string? BuiltConfiguration { get; init; }
+
     /// <summary>Why a test invocation's <see cref="Build"/> is null, for a refusal that can say which case it is.</summary>
     public string? BuildProblem { get; init; }
 
@@ -367,6 +376,12 @@ public static class LegPathNames
     /// </summary>
     public const string BuildArgs = "buildArgs";
 
+    /// <summary>
+    /// Names the build type of the leg's configuration, as its project's build system names it - CMake's <c>Release</c>, where <see cref="Config"/> is the configuration's own name - in a test invocation's <c>args</c>
+    /// alone: what <c>ctest -C</c> takes where a generator holds several configurations.
+    /// </summary>
+    public const string BuildType = "buildType";
+
     /// <summary>Names the leg, as <c>legs</c> declares it.</summary>
     public const string Leg = "leg";
 
@@ -493,6 +508,9 @@ public static class LegPathNames
     /// repository's own that spells one means what it did before they were names.
     /// </summary>
     public static IReadOnlyList<string> Given { get; } = [BuildProject, BuildArgs];
+
+    /// <summary>Every name a test invocation's <c>args</c> alone know: those of <see cref="Given"/>, for <c>dotnet test</c>, and <see cref="BuildType"/>, for any command.</summary>
+    public static IReadOnlyList<string> OfArgs { get; } = [.. Given, BuildType];
 
     /// <summary>Whether <paramref name="argument"/> is <see cref="BuildArgs"/> in its braces and nothing beside it.</summary>
     /// <param name="argument">An argument, as written.</param>
@@ -779,7 +797,9 @@ public static class LegPathNames
 
             if (NamesIn(argument).FirstOrDefault(name => Given.Contains(name, StringComparer.Ordinal)) is not { } name)
             {
-                expanded.Add(ExpandWord(argument, paths, setting));
+                var type = !NamesIn(argument).Contains(BuildType, StringComparer.Ordinal) ? null
+                    : new Dictionary<string, string>(StringComparer.Ordinal) { [BuildType] = paths.BuildType ?? throw Absent(BuildType, "the leg's configuration names no build type of its project's build system") };
+                expanded.Add(ExpandWord(argument, paths, setting, extra: type));
             }
             else if (paths.Build is not { } build)
             {

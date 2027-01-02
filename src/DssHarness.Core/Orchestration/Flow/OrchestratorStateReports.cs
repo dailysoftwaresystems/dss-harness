@@ -31,6 +31,9 @@ public sealed record OrchestratorState(
     /// <summary>The one work item asked for; null where the run was.</summary>
     public ItemReport? Item { get; init; }
 
+    /// <summary>What the end of the run freed of what nothing used any more, as it kept it (<see cref="Space.LeftoversTaken.ToJson"/>); null where the run has not ended, or none was kept.</summary>
+    public JsonObject? Freed { get; init; }
+
     /// <summary>Whether the run's own state was asked, rather than a record of it or one of its work items.</summary>
     public bool OfTheRun => Raw is null && Item is null;
 }
@@ -91,6 +94,7 @@ public static class OrchestratorStateReports
             lines.Add("no step asked for runs or waits");
         }
 
+        lines.AddRange((state.Freed?["said"] as JsonArray ?? []).OfType<JsonValue>().Select(line => line.TryGetValue<string>(out var said) ? said : line.ToText()));
         lines.Add($"records: {shown(state.Layout.Directory)} ({string.Join(", ", RecordsOf(state.Layout).Select(record => Path.GetFileName(record.File)))})");
 
         return lines;
@@ -192,6 +196,7 @@ public static class OrchestratorStateReports
             ]),
             ["raw"] = state.Raw is { } raw ? RawNode(raw, shown) : null,
             ["item"] = state.Item is { } item ? ItemViewReports.Node(item) : null,
+            ["freed"] = state.Freed,
         });
     }
 
@@ -214,6 +219,7 @@ public static class OrchestratorStateReports
             ["untold"] = new JsonArray(),
             ["raw"] = null,
             ["item"] = null,
+            ["freed"] = null,
         });
 
     /// <summary>The run's own records the command reads: its state, and each other by the name <c>--raw</c> gives it by.</summary>

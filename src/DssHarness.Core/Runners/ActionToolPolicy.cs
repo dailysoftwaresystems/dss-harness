@@ -267,7 +267,10 @@ public sealed class ActionToolPolicy(IHostPlatform platform)
         throw new HarnessException(
             HarnessExit.Refused,
             $"'{action.Path}' names {ReportText.Counted(problems.Count, "program")} that may not run:"
-            + $"{Environment.NewLine}{detail}");
+            + $"{Environment.NewLine}{detail}")
+        {
+            Mend = EndMend.OfFile(action.Path),
+        };
     }
 
     private bool IsInsideRepository(string program, string repositoryRoot, string? workingDirectory)

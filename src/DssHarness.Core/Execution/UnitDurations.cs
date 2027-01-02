@@ -89,25 +89,15 @@ public sealed class UnitDurations(IFileSystem fileSystem, IHarnessOutput output,
 
         try
         {
-            MachineWideFile.Update(_fileSystem, path, MachineWideFile.Window, () =>
-            {
-                var kept = MachineWideFile.TryRead<UnitHistory>(_fileSystem, path, out var history, out _) && history is not null && Names(history, key)
-                    ? history.Ran
-                    : [];
-
-                var written = key with
+            MachineWideFile.Keep<UnitHistory>(
+                _fileSystem,
+                path,
+                $"The record of how long '{unit}' held its slot '{path}'",
+                "Its next unit is charged by the runs kept before.",
+                history => key with
                 {
-                    Ran = [.. kept.Append(new UnitRan(endedUtc, held.TotalSeconds)).OrderBy(ran => ran.EndedUtc).TakeLast(Kept)],
-                };
-
-                MachineWideFile.Written($"The record of how long '{unit}' held its slot '{path}'", "Its next unit is charged by the runs kept before.", () =>
-                {
-                    _fileSystem.CreateDirectory(_directory);
-                    JsonStateFile.Write(_fileSystem, path, written, CancellationToken.None);
+                    Ran = [.. (history is not null && Names(history, key) ? history.Ran : []).Append(new UnitRan(endedUtc, held.TotalSeconds)).OrderBy(ran => ran.EndedUtc).TakeLast(Kept)],
                 });
-
-                return 0;
-            });
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {

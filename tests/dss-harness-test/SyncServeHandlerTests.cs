@@ -1,3 +1,4 @@
+using System.Text;
 using DssHarness.Core.Application.Hosting;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Execution;
@@ -321,12 +322,12 @@ public sealed class SyncServeHandlerTests
         var token = TestContext.Current.CancellationToken;
         var root = temp.Combine("copy");
         var handler = Handler();
-        var kept = Path.Combine(root, LocalSyncTransport.PiecesDirectory, FileContentHash.Of("big.bin"u8));
+        var kept = Path.Combine(root, LocalSyncTransport.PiecesDirectory, FileContentHash.Of("big.bin"u8), FileContentHash.Of("abcdefgh"u8));
 
         await handler.ServeAsync(SyncServe.Create, [root], token);
-        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "abcd"u8.ToArray(), FileContentHash.Of("abcd"u8)), token);
+        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "abcd"u8.ToArray(), FileContentHash.Of("abcd"u8), "abcdefgh"), token);
 
-        var refusal = await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 4, "efgh"u8.ToArray(), FileContentHash.Of("efgX"u8)), token);
+        var refusal = await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 4, "efgh"u8.ToArray(), FileContentHash.Of("efgX"u8), "abcdefgh"), token);
 
         Assert.Equal(
             (SyncServe.ArrivedOtherwiseLine(
@@ -337,7 +338,7 @@ public sealed class SyncServeHandlerTests
         Assert.False(File.Exists(Path.Combine(root, "big.bin")), "a file was put in place before all of it had arrived");
 
         // Sent again as it was read, the piece is taken where the damaged one was refused, and the file placed whole.
-        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 4, "efgh"u8.ToArray(), FileContentHash.Of("efgh"u8)), token);
+        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 4, "efgh"u8.ToArray(), FileContentHash.Of("efgh"u8), "abcdefgh"), token);
         var placed = await handler.ServeAsync(SyncServe.PlacePieces, [root, "big.bin", "8", FileContentHash.Of("abcdefgh"u8), SyncServe.Nothing], token);
 
         Assert.Equal((SyncServe.Answer(new PiecesPlaced(LeftAside: null)), 0), (placed.Line, placed.Following.Count));
@@ -360,13 +361,13 @@ public sealed class SyncServeHandlerTests
         var token = TestContext.Current.CancellationToken;
         var root = temp.Combine("copy");
         var handler = Handler();
-        var kept = Path.Combine(root, LocalSyncTransport.PiecesDirectory, FileContentHash.Of("big.bin"u8));
+        var kept = Path.Combine(root, LocalSyncTransport.PiecesDirectory, FileContentHash.Of("big.bin"u8), FileContentHash.Of("abcdefgh"u8));
 
         await handler.ServeAsync(SyncServe.Create, [root], token);
         await File.WriteAllTextAsync(Path.Combine(root, "big.bin"), "old", token);
-        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "abcd"u8.ToArray(), FileContentHash.Of("abcd"u8)), token);
+        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "abcd"u8.ToArray(), FileContentHash.Of("abcd"u8), "abcdefgh"), token);
 
-        var outOfTurn = await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 8, "ijkl"u8.ToArray(), FileContentHash.Of("ijkl"u8)), token);
+        var outOfTurn = await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 8, "ijkl"u8.ToArray(), FileContentHash.Of("ijkl"u8), "abcdefgh"), token);
 
         Assert.Equal(
             SyncServe.ArrivedOtherwiseLine($"A piece of 'big.bin' sent to '{root}' did not follow what arrived before it: it starts at byte 8, and 4 byte(s) had arrived. Nothing of it was kept."),
@@ -378,6 +379,15 @@ public sealed class SyncServeHandlerTests
             SyncServe.ArrivedOtherwiseLine($"'big.bin' did not arrive whole in '{root}': 4 byte(s) of its 8 did. Nothing was put in its place."),
             short_.Line);
 
+        // Asked after as another content, none of these pieces is any of it: each content's are kept apart.
+        var unsent = await handler.ServeAsync(SyncServe.PlacePieces, [root, "big.bin", "4", FileContentHash.Of("abcX"u8), SyncServe.Nothing], token);
+
+        Assert.Equal(
+            SyncServe.ArrivedOtherwiseLine($"'big.bin' did not arrive whole in '{root}': 0 byte(s) of its 4 did. Nothing was put in its place."),
+            unsent.Line);
+
+        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "abcd"u8.ToArray(), FileContentHash.Of("abcd"u8), "abcX"), token);
+
         var other = await handler.ServeAsync(SyncServe.PlacePieces, [root, "big.bin", "4", FileContentHash.Of("abcX"u8), SyncServe.Nothing], token);
 
         Assert.Equal(
@@ -388,7 +398,7 @@ public sealed class SyncServeHandlerTests
         Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(root, "big.bin"), token));
 
         // A first piece begins the file again, whatever was kept of it before.
-        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "wxyz"u8.ToArray(), FileContentHash.Of("wxyz"u8)), token);
+        await handler.ServeAsync(SyncServe.WritePiece, Piece(root, 0, "wxyz"u8.ToArray(), FileContentHash.Of("wxyz"u8), "abcdefgh"), token);
 
         Assert.Equal(["0000000000000000004"], Directory.GetFiles(kept).Select(Path.GetFileName));
         Assert.Equal("wxyz", await File.ReadAllTextAsync(Path.Combine(kept, "0000000000000000004"), token));
@@ -572,8 +582,8 @@ public sealed class SyncServeHandlerTests
     }
 
     /// <summary>A write-piece request's arguments for 'big.bin': the piece at <paramref name="offset"/>, sent saying <paramref name="hash"/>.</summary>
-    private static string[] Piece(string root, long offset, byte[] bytes, string hash)
-        => [root, "big.bin", offset.ToString(System.Globalization.CultureInfo.InvariantCulture), hash, Convert.ToBase64String(bytes)];
+    private static string[] Piece(string root, long offset, byte[] bytes, string hash, string whole)
+        => [root, "big.bin", offset.ToString(System.Globalization.CultureInfo.InvariantCulture), hash, Convert.ToBase64String(bytes), FileContentHash.Of(Encoding.UTF8.GetBytes(whole))];
 
     /// <summary>The answer to a read of 'big.bin' at <paramref name="offset"/>, and the text its piece decodes to.</summary>
     private static async Task<(SyncFileAnswer Answer, string Text)> PieceAsync(SyncServeHandler handler, string root, string offset, string count, CancellationToken token)
@@ -988,7 +998,8 @@ public sealed class SyncServeHandlerTests
         Assert.True(one || !OperatingSystem.IsMacOS(), "macOS' own file system finds a name in either form.");
         Assert.False(one && OperatingSystem.IsWindows(), "Windows' keeps the two forms apart.");
         Assert.Equal(expected, await SyncKit.Transport(harness).TakenForOneAsync(root, names, token));
-        Assert.Equal(expected, await SyncKit.AgentHere(harness).TakenForOneAsync(root, names, token));
+        await using var agent = SyncKit.AgentHere(harness);
+        Assert.Equal(expected, await agent.TakenForOneAsync(root, names, token));
         Assert.Empty(Directory.GetFileSystemEntries(temp.Path));
     }
 
@@ -1147,7 +1158,8 @@ public sealed class SyncServeHandlerTests
         var handler = SyncKit.Handler(SyncKit.Transport(harness), new TestIsolation());
 
         var answer = SyncServe.ReadAnswer<SyncManifestAnswer>((await handler.ServeAsync(SyncServe.Manifest, [temp.Path, "Src/cache.pyc"], token)).Line!)!;
-        var there = await SyncKit.AgentHere(harness).ReadManifestAsync(temp.Path, ["Src/cache.pyc"], token);
+        await using var agent = SyncKit.AgentHere(harness);
+        var there = await agent.ReadManifestAsync(temp.Path, ["Src/cache.pyc"], token);
 
         Assert.Equal(["Src"], answer.Withholding);
         Assert.Equal(["Readme.md"], answer.Entries.Select(entry => entry.Path));
@@ -1172,7 +1184,8 @@ public sealed class SyncServeHandlerTests
         temp.WriteFile("Readme.md", "r\n");
 
         var here = await SyncKit.Transport(harness).ReadManifestAsync(temp.Path, [], token);
-        var there = await SyncKit.AgentHere(harness).ReadManifestAsync(temp.Path, [], token);
+        await using var agent = SyncKit.AgentHere(harness);
+        var there = await agent.ReadManifestAsync(temp.Path, [], token);
 
         Assert.Equal(here.NamesIgnoreCase, there.NamesIgnoreCase);
         Assert.Equal(["Readme.md"], there.Paths);

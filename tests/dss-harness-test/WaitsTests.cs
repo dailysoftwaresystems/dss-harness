@@ -55,6 +55,31 @@ public sealed class WaitsTests
     }
 
     /// <summary>
+    /// A wait for what another process of this machine holds is told after five seconds, for such a hold ends in moments where
+    /// all is well, and from there every five minutes as every wait is. Red where its first word comes after five minutes.
+    /// </summary>
+    [Fact]
+    public async Task AWaitForWhatIsHeldHere_IsFirstToldAfterAFewSeconds()
+    {
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<TimeSpan>();
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = Waits.ForAsync(_ => answer.Task, new WaitWatch(Vcvars, wait => told.Enqueue(wait.Waited), null, clock) { Held = true }, Token);
+
+        foreach (var step in new[] { Waits.SaidSoon - TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), Waits.SaidEvery - TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1) })
+        {
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+            clock.Advance(step);
+        }
+
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        answer.SetResult(42);
+
+        Assert.Equal(42, (await run.WaitAsync(ClockDrive.Within, Token)).Value);
+        Assert.Equal([Waits.SaidSoon, Waits.SaidSoon + Waits.SaidEvery], told);
+    }
+
+    /// <summary>
     /// A clock that passes each wait at once passes none beside a work that runs, which ends as the work does: such a work is not told of, however long it takes, and only what waits for the time is
     /// waited. A bound of the user's is the time's still, and is come to at once. Red where the clock passes the pauses to the next telling, and the work is told of without end.
     /// </summary>

@@ -12,7 +12,7 @@ public sealed class CExtractor : ICodeGraphExtractor
     public string Language => "c";
 
     /// <inheritdoc/>
-    public int Version => 9;
+    public int Version => 10;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["cpp"];
@@ -46,10 +46,13 @@ public sealed class CExtractor : ICodeGraphExtractor
     public bool LaysOut(ExtractNode named) => true;
 
     /// <inheritdoc/>
-    public bool LiesBy(ExtractNode field, ExtractNode named) => CFamilyReading.LiesBy(field, named);
+    public bool LiesBy(ExtractNode field, ExtractNode named, bool isBound = false) => CFamilyReading.LiesBy(field, named, isBound);
 
     /// <inheritdoc/>
     public IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => CFamilyReading.TypesWrittenIn(node);
+
+    /// <inheritdoc/>
+    public bool SaysMeasures => true;
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(

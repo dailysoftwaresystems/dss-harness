@@ -63,6 +63,13 @@ public abstract record LegCommandRequest
     public bool WaitsForLocks { get; init; }
 
     /// <summary>
+    /// Whether the run, once it is stopped, brings back what it left on its hosts before it answers
+    /// (<see cref="LegRunRequest.BringsLeftBack"/>): said by every command line, whose person may end that with a second
+    /// interrupt, and by no step of an orchestrator run and no agent's leg tool call, whose stop is waited for so long and no longer.
+    /// </summary>
+    public bool BringsLeftBack { get; init; }
+
+    /// <summary>
     /// What holds the work of each leg this machine runs inside the operating system's isolation
     /// (<see cref="LegRunRequest.Isolation"/>), or <see langword="null"/> where none does: no command line gives one, and a
     /// step of an orchestrator run holds what its agents wrote in it.
@@ -184,6 +191,7 @@ public sealed class BuildLegs(IBuildService builds, LegRunService runs) : IBuild
                 LocalTrees = LegTrees.Asked(request.LocalCopy, request.InPlace),
                 Watch = request.Watch,
                 WaitsForLocks = request.WaitsForLocks,
+                BringsLeftBack = request.BringsLeftBack,
                 Isolation = request.Isolation,
                 TreeHold = request.TreeHold,
                 Priority = request.Priority,

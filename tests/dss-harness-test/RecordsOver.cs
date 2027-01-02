@@ -67,6 +67,10 @@ internal abstract class RecordsOver(IFlowRecords? records) : IFlowRecords
         => _records?.NameAgent(names) ?? names.Give();
 
     /// <inheritdoc/>
+    public virtual void Spent(string instance, int attempt, FlowTurnSpend turn)
+        => _records?.Spent(instance, attempt, turn);
+
+    /// <inheritdoc/>
     public virtual void Flush()
         => _records?.Flush();
 

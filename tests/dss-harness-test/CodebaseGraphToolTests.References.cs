@@ -23,11 +23,9 @@ public sealed partial class CodebaseGraphToolTests
             using var tree = await TreeAsync(("src/Env.cs", Env), ("tests/EnvTests.cs", "namespace Demo.Tests;\n\npublic sealed class EnvTests\n{\n    public string Of() => System.IO.File.ReadAllText(\"a\") + string.Join(\",\", System.IO.File.Exists(\"b\"), System.IO.Directory.Exists(\"b\"));\n}\n"));
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
-            string Handle(string symbol) => CardOf(queries, symbol).Handle;
 
             var body = "2 reference(s) in 1 file(s): src/ 2\n"
-                + $"src/Env.cs\n  {Handle("Demo.Env.Home")} Env.Home\n    5 public static string? Home() => System.Environment.GetEnvironmentVariable(\"HOME\");\n"
-                + $"  {Handle("Demo.Env.Machine")} Env.Machine\n    9 return System.Environment.GetEnvironmentVariable(\"NAME\", System.EnvironmentVariableTarget.Machine);";
+                + "src/Env.cs\n  Env.Home 5\n  .Machine 9";
 
             Assert.Equal($"System.Environment.GetEnvironmentVariable, outside the repository: {body}", (await AskAsync(tool, """{"op":"node","symbol":"Environment.GetEnvironmentVariable"}""")).Text);
             Assert.Equal($"callers of System.Environment.GetEnvironmentVariable, outside the repository: {body}", (await AskAsync(tool, """{"op":"related","symbol":"System.Environment.GetEnvironmentVariable","relation":"callers"}""")).Text);
@@ -55,8 +53,8 @@ public sealed partial class CodebaseGraphToolTests
                 ("shop/types.py", "from types import SimpleNamespace\n\n\nclass Kind:\n    def __init__(self, value):\n        self.held = SimpleNamespace(value=value)\n"));
             var tool = Tool(tree, await QueriesAsync(tree));
 
-            Assert.Matches("^callers of msvcrt\\.getwch, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  [0-9a-f]{6} read\n    7 return msvcrt\\.getwch\\(\\)$", (await AskAsync(tool, """{"op":"related","symbol":"msvcrt.getwch","relation":"callers"}""")).Text);
-            Assert.Matches("^typing_extensions\\.TypeIs, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  [0-9a-f]{6} named\n    10 def named", (await AskAsync(tool, """{"op":"node","symbol":"TypeIs"}""")).Text);
+            Assert.Matches("^callers of msvcrt\\.getwch, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  read 7$", (await AskAsync(tool, """{"op":"related","symbol":"msvcrt.getwch","relation":"callers"}""")).Text);
+            Assert.Matches("^typing_extensions\\.TypeIs, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  named 10", (await AskAsync(tool, """{"op":"node","symbol":"TypeIs"}""")).Text);
             Assert.StartsWith("types.SimpleNamespace, outside the repository: 1 reference(s)", (await AskAsync(tool, """{"op":"node","symbol":"SimpleNamespace"}""")).Text, StringComparison.Ordinal);
             Assert.Empty(tool.Queries.OutsideNamed("shop.types.Kind"));
             Assert.Contains("\n1 reference(s) in 1 file(s): shop/ 1\nshop/keys.py\n", (await AskAsync(tool, """{"op":"node","symbol":"Kind"}""")).Text, StringComparison.Ordinal);
@@ -219,9 +217,9 @@ public sealed partial class CodebaseGraphToolTests
             var impact = await Asked("\"op\":\"impact\"");
             var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("Read `Price.Cents`.", _ => true)).Text;
 
-            Assert.All([node, users], answer => Assert.Contains(" Till.Read\n    7 public static int Read(Price price) => price.Cents;", answer, StringComparison.Ordinal));
-            Assert.All([node, callers], answer => Assert.Contains("    9 public static bool Same(Price one, Price other) => one.Equals(other);", answer, StringComparison.Ordinal));
-            Assert.Contains(" Till.Same | through M:Demo.Prices.Price.Equals(Demo.Prices.Price)\n", callers, StringComparison.Ordinal);
+            Assert.All([node, users], answer => Assert.Contains("\n  Till.Read 7", answer, StringComparison.Ordinal));
+            Assert.All([node, callers], answer => Assert.Contains(".Same through M:Demo.Prices.Price.Equals(Demo.Prices.Price) 9", answer, StringComparison.Ordinal));
+            Assert.Contains(".Same through M:Demo.Prices.Price.Equals(Demo.Prices.Price) 9", callers, StringComparison.Ordinal);
             Assert.Contains(" int Read(Price price)", impact, StringComparison.Ordinal);
             Assert.Contains(" bool Same(Price one, Price other)", impact, StringComparison.Ordinal);
             Assert.All([node, users, callers, impact, pack], answer => Assert.DoesNotMatch("(?m)^ *([0-9]+: )?[0-9a-f]{6} generated ", answer));
@@ -241,9 +239,8 @@ public sealed partial class CodebaseGraphToolTests
             var far = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Prices.Price.Tax","relation":"callers","depth":2}""")).Text;
             var held = (await AskAsync(tool, """{"op":"node","symbol":"Demo.Prices.Alone.Held"}""")).Text;
 
-            Assert.Contains(" Till.Same | through M:Demo.Prices.Price.Equals(Demo.Prices.Price)\n", near, StringComparison.Ordinal);
-            Assert.Matches("(?m)^1: [0-9a-f]{6} member public static bool Same.* \\| through M:Demo\\.Prices\\.Price\\.Equals", far);
-            Assert.Matches("(?m)^2: [0-9a-f]{6} member public static bool Whole", far);
+            Assert.Contains(" Till.Same through M:Demo.Prices.Price.Equals(Demo.Prices.Price) 7", near, StringComparison.Ordinal);
+            Assert.Equal("callers of 'Demo.Prices.Price.Tax': 2 node(s)\n1 away:\nsrc/Prices.cs\n  Till.Same through M:Demo.Prices.Price.Equals(Demo.Prices.Price) 7\n2 away:\nsrc/Prices.cs\n  Till.Whole 9", far);
             Assert.Contains("\nnamed only by code a generator or the compiler makes, in no file here: M:Demo.Prices.Alone.Equals(Demo.Prices.Alone), ", held, StringComparison.Ordinal);
         }
 
@@ -292,9 +289,9 @@ public sealed partial class CodebaseGraphToolTests
 
             // The file's own hasattr is a node; Python's is asked by its whole name.
             Assert.Contains("\n1 reference(s) in 1 file(s): shop/ 1\nshop/own.py\n", (await AskAsync(tool, """{"op":"node","symbol":"hasattr"}""")).Text, StringComparison.Ordinal);
-            Assert.Matches("^callers of builtins\\.hasattr, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  [0-9a-f]{6} held\n    5 if hasattr\\(value, \"name\"\\) or hasattr\\(value, \"key\"\\):$", (await AskAsync(tool, """{"op":"related","symbol":"builtins.hasattr","relation":"callers"}""")).Text);
+            Assert.Matches("^callers of builtins\\.hasattr, outside the repository: 1 reference\\(s\\) in 1 file\\(s\\): shop/ 1\nshop/keys\\.py\n  held 5$", (await AskAsync(tool, """{"op":"related","symbol":"builtins.hasattr","relation":"callers"}""")).Text);
             Assert.StartsWith("builtins.repr, outside the repository: 1 reference(s)", (await AskAsync(tool, """{"op":"node","symbol":"repr"}""")).Text, StringComparison.Ordinal);
-            Assert.Contains("\n    1 print(\"begin\")", (await AskAsync(tool, """{"op":"node","symbol":"print"}""")).Text, StringComparison.Ordinal);
+            Assert.Contains("\nshop/keys.py\n  ", (await AskAsync(tool, """{"op":"node","symbol":"print"}""")).Text, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -322,7 +319,7 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, await QueriesAsync(tree));
 
             Assert.StartsWith("callers of 'Demo.Geometry.Total': 3 reference(s) in 3 file(s): src/ 1, tests/ 1, tests2/ 1\nsrc/Geometry.cs\n", (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers"}""")).Text, StringComparison.Ordinal);
-            Assert.Equal("callers of 'Demo.Geometry.Total': 1 reference(s) in 1 file(s) under tests/: tests/ 1\ntests/GeometryTests.cs\n  3ab07d GeometryTests.TotalAddsAreas\n    8 Assert.Equal(0, Demo.Geometry.Total([]));", (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","path":"tests"}""")).Text);
+            Assert.Equal("callers of 'Demo.Geometry.Total': 1 reference(s) in 1 file(s) under tests/: tests/ 1\ntests/GeometryTests.cs\n  GeometryTests.TotalAddsAreas 8", (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","path":"tests"}""")).Text);
             Assert.Contains("\n1 reference(s) in 1 file(s) in src/Geometry.cs: src/ 1\nsrc/Geometry.cs\n", (await AskAsync(tool, """{"op":"node","symbol":"Total","path":"src/Geometry.cs"}""")).Text, StringComparison.Ordinal);
             Assert.Equal("no node is callers of 'Demo.Geometry.Total' under docs/", (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","path":"docs"}""")).Text);
             Assert.Equal("the view holds no file at 'nowhere', nor one under it", (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","path":"nowhere"}""")).Text);

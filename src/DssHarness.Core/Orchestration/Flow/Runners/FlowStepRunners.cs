@@ -1,3 +1,4 @@
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -78,6 +79,32 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
         return step.Type is "reason" or "class-closure" || step is { Type: "test", FiltersByChanges: true };
     }
 
+    /// <summary>
+    /// The question the person of a run is asked where a tree a step needs would hold a path too long for the machine it is on, this one or a host: which, by how much and what mends it, and that the step runs again once it is
+    /// put right.
+    /// </summary>
+    /// <param name="run">The step.</param>
+    /// <param name="what">What cannot be made or used, as a clause.</param>
+    /// <param name="why">What was refused, in its own words.</param>
+    /// <param name="also">What else puts it right in a run, as a clause; none where null.</param>
+    /// <param name="underRoot">Whether the tree is one under <c>worktrees.root</c>, or in one, so a shorter root serves.</param>
+    internal static FlowStepResult TooLong(FlowStepRun run, string what, string why, string? also, bool underRoot)
+        => new()
+        {
+            Asked = new FlowQuestion(
+                FlowQuestions.PathTooLong,
+                FlowQuestions.PathTooLong,
+                run.Instance,
+                $"'{run.Spelling}': {what}, for a path in it would be too long for its machine. {ReportText.Sentence(why)} "
+                    + "Put it right by what the line says; or set worktrees.pathLimit, where every tool its build runs takes longer paths"
+                    + (also is null ? string.Empty : $"; or {also}")
+                    + (underRoot ? "; or name a shorter worktrees.root, once no agent's worktree is kept under the one named now, for each is looked for where it was made" : string.Empty)
+                    + ". Then answer retry, and the run goes on from here.",
+                FlowQuestions.OptionsOf(FlowQuestions.PathTooLong, run.Step)),
+            Passed = false,
+            Exit = HarnessExit.Refused,
+        };
+
     private readonly IReadOnlyDictionary<string, IFlowStepTypeRunner> _byType;
     private readonly FlowGraphSyncs _graph;
     private readonly NoStepRunner _none = new();
@@ -122,7 +149,12 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
         // what they find in its own conversation, and the check after the answer finds none of it.
         if (run.AnswerChecks is [_, ..] checks && CorrectionsOf(checks, run.AnswerTurnsDown, cancellationToken) is { } corrections)
         {
-            run = run with { AnswerCorrections = corrections };
+            var turnsDown = run.AnswerTurnsDown;
+            run = run with
+            {
+                AnswerCorrections = corrections,
+                AnswerJudgedAfter = (output, member) => turnsDown?.Invoke(output) != true && Judging(checks).Any(judging => judging.Check.Reads(output, member)),
+            };
         }
 
         var runner = run.Step.Type is { } type ? _byType.GetValueOrDefault(type) : null;
@@ -157,13 +189,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <param name="cancellationToken">Stops the checks: the reason step's own.</param>
     private Func<Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? CorrectionsOf(IReadOnlyList<FlowAnswerCheck> checks, Func<System.Text.Json.Nodes.JsonNode, bool>? turnsDown, CancellationToken cancellationToken)
     {
-        List<(FlowAnswerCheck Check, IFlowAnswerCheckRunner Runner)> judging =
-        [
-            .. checks
-                .Select(check => (Check: check, Runner: check.Run.Step.Type is { } type && _byType.TryGetValue(type, out var runner) ? runner as IFlowAnswerCheckRunner : null))
-                .Where(pair => pair.Runner is not null)
-                .Select(pair => (pair.Check, pair.Runner!)),
-        ];
+        var judging = Judging(checks);
 
         if (judging.Count == 0)
         {
@@ -201,6 +227,16 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
         };
     }
 
+    /// <summary>Those of <paramref name="checks"/> whose type's runner judges an answer, each with it.</summary>
+    private List<(FlowAnswerCheck Check, IFlowAnswerCheckRunner Runner)> Judging(IReadOnlyList<FlowAnswerCheck> checks)
+        =>
+        [
+            .. checks
+                .Select(check => (Check: check, Runner: check.Run.Step.Type is { } type && _byType.TryGetValue(type, out var runner) ? runner as IFlowAnswerCheckRunner : null))
+                .Where(pair => pair.Runner is not null)
+                .Select(pair => (pair.Check, pair.Runner!)),
+        ];
+
     /// <inheritdoc/>
     public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken)
         => run.Step.Type is { } type && _byType.TryGetValue(type, out var runner) && runner is IFlowHandoffRunner handoff
@@ -227,7 +263,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <param name="outcome">What the call answered.</param>
     /// <param name="error">What the step says of it; null for the answer's own words.</param>
     internal static FlowStepResult Ended(CommandOutcome outcome, string? error = null)
-        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, error ?? outcome.Message)) is { } ending
+        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, FlowStepResult.Said(error ?? outcome.Message, outcome.Details))) is { } ending
             ? FlowStepResult.Refused(ending)
             : FlowStepResult.Failed(outcome, error);
 

@@ -89,6 +89,16 @@ public static class FlowWorkItems
         => name is null ? null : (group, name);
 
     /// <summary>
+    /// What of the failure a recovery was taken for the work item <paramref name="item"/>, a diagnosis's, mends, as its <c>mends</c> names it - a red test, the unit that holds it, or a
+    /// leg for all that was red there - each once, in its order; none where it names none. An entry that is not a text that is not blank reads as none.
+    /// </summary>
+    /// <param name="item">The work item.</param>
+    public static IReadOnlyList<string> MendsOf(JsonNode? item)
+        => item is JsonObject held && held["mends"] is JsonArray mends
+            ? [.. mends.Select(each => each is JsonValue value && value.TryGetValue<string>(out var named) && !string.IsNullOrWhiteSpace(named) ? named : null).OfType<string>().Distinct(StringComparer.Ordinal)]
+            : [];
+
+    /// <summary>
     /// The ids of the issues whose fix the work item <paramref name="item"/> needs, as its <c>needs</c> names them - each
     /// as <c>{run.preExisting}</c> words an issue, each once, in its order; none where it names none. The one reading of
     /// the member, which the plan's check holds to the issues the recovery takes - being fixed or fixed, or joined to one

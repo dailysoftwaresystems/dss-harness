@@ -231,8 +231,9 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
             case SyncServe.RemoveCopy:
                 try
                 {
-                    return Answer(new SyncRemoveAnswer(
-                        await _transport.RemoveCopyAsync(root, cancellationToken).ConfigureAwait(false)));
+                    var removed = await _transport.RemoveCopyAsync(root, cancellationToken).ConfigureAwait(false);
+
+                    return Answer(new SyncRemoveAnswer(removed.As, Bytes: removed.Bytes));
                 }
                 catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.MarkerUnread)
                 {
@@ -344,14 +345,73 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                     new SyncFileAnswer(piece.Length, piece.Content, FileContentHash.Of(piece.Bytes), piece.Executable),
                     SyncServe.ContentLines(piece.Bytes));
 
+            case SyncServe.PullMany:
+                var pieceBytes = SyncServe.PieceBytesIn(Required(arguments, 1, operation));
+                var several = SyncServe.PieceBytesIn(Required(arguments, 2, operation));
+
+                _ = Required(arguments, 2 + several, operation);
+
+                var firsts = await _transport
+                    .PullFilesAsync(
+                        root,
+                        [.. arguments.Skip(3).Take(several)],
+                        pieceBytes,
+                        SyncServe.HidingIn(arguments, 3 + several, operation) ?? throw NoPlaces(operation),
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                foreach (var one in firsts)
+                {
+                    _output.Data(SyncServe.Answer(new SyncFileAnswer(one.Length, one.Content, FileContentHash.Of(one.Bytes), one.Executable)));
+
+                    foreach (var line in SyncServe.ContentLines(one.Bytes))
+                    {
+                        _output.Data(line);
+                    }
+                }
+
+                return SyncServeAnswer.None;
+
             case SyncServe.WritePiece:
                 var carried = SyncServe.PieceIn(arguments);
 
                 await _transport
-                    .WritePieceAsync(root, carried.Path, carried.Offset, carried.Bytes, cancellationToken)
+                    .WritePieceAsync(root, carried.Path, carried.Whole, carried.Offset, carried.Bytes, cancellationToken)
                     .ConfigureAwait(false);
 
                 return SyncServeAnswer.None;
+
+            case SyncServe.BeginPieces:
+                return Answer(await _transport
+                    .BeginPiecesAsync(
+                        root,
+                        Required(arguments, 1, operation),
+                        new FileContent(SyncServe.BytesIn(Required(arguments, 2, operation), "how many bytes a file holds"), Required(arguments, 3, operation)),
+                        SyncServe.PieceBytesIn(Required(arguments, 4, operation)),
+                        cancellationToken)
+                    .ConfigureAwait(false));
+
+            case SyncServe.HashPieces:
+                return Answer(await _transport
+                    .HashPiecesAsync(
+                        root,
+                        Required(arguments, 1, operation),
+                        SyncServe.PieceBytesIn(Required(arguments, 2, operation)),
+                        SyncServe.PieceBytesIn(Required(arguments, 3, operation)),
+                        SyncServe.HidingIn(arguments, 4, operation),
+                        cancellationToken)
+                    .ConfigureAwait(false));
+
+            case SyncServe.BeginHistory:
+                return Answer(await _transport
+                    .BeginHistoryAsync(
+                        root,
+                        SyncServe.Given(arguments, 1, operation),
+                        Required(arguments, 2, operation),
+                        SyncServe.BytesIn(Required(arguments, 3, operation), "how many bytes a pack holds"),
+                        SyncServe.PieceBytesIn(Required(arguments, 4, operation)),
+                        cancellationToken)
+                    .ConfigureAwait(false));
 
             case SyncServe.PlacePieces:
                 var placed = SyncServe.PlacedIn(arguments);
@@ -401,8 +461,10 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
     /// </summary>
     /// <exception cref="HarnessException">The request carries none: the two ends are different builds.</exception>
     private static IReadOnlyList<IsolatedPath> PullHides(IReadOnlyList<string> arguments, string operation)
-        => SyncServe.HidingIn(arguments, 4, operation)
-            ?? throw SyncServe.DifferentBuilds($"sync operation '{operation}' was given no places it hides, which every pull's piece carries. The two ends are different builds.");
+        => SyncServe.HidingIn(arguments, 4, operation) ?? throw NoPlaces(operation);
+
+    private static HarnessException NoPlaces(string operation)
+        => SyncServe.DifferentBuilds($"sync operation '{operation}' was given no places it hides, which every pull's piece carries. The two ends are different builds.");
 
     private static string Required(IReadOnlyList<string> arguments, int index, string operation)
         => index < arguments.Count

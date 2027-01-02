@@ -194,8 +194,8 @@ public static partial class HelpTopics
         builder.AppendLine("missing, and nothing is installed for it.");
         builder.AppendLine();
         builder.AppendLine("A leg goes to the first of its hosts that can take it - the right machine, reached -");
-        builder.AppendLine("whatever the command, which is where a sync puts its tree and where --use-staged");
-        builder.AppendLine("finds it. It is turned away there when that host lacks a program its command will");
+        builder.AppendLine("or to one that ends it sooner, or to the one that holds what the command uses ('help");
+        builder.AppendLine("legs'). It is turned away there when that host lacks a program its command will");
         builder.AppendLine("start:");
         builder.AppendLine();
         builder.AppendLine("  build   the project's build program, ninja for a Ninja generator, and the");
@@ -234,6 +234,16 @@ public static partial class HelpTopics
         builder.AppendLine("has 'failed', naming the program and the reason the system gave: no survey could");
         builder.AppendLine("have required it - a file the build was to make, a binary for another processor.");
         builder.AppendLine("Neither is 'poisoned', which is kept for a defect in this tool.");
+        builder.AppendLine();
+        builder.AppendLine($"A project's packages. '{ToolPackage.Command} {Packages.PackageLook.CommandName} --dry-run' says of each project whether the");
+        builder.AppendLine("packages it needs stand on this machine, and changes nothing: done; due, with why");
+        builder.AppendLine("and the command that installs them; or cannot be done, with what is in the way. A");
+        builder.AppendLine("project is each lock file of npm, pnpm and Yarn 2 and later that git lists beside a");
+        builder.AppendLine("package.json, and each .NET project config.json declares. What makes one due is its");
+        builder.AppendLine("lock file, what its package.json files say an install goes by - never a script - its");
+        builder.AppendLine("manager's settings, the manager's version or Node's, and a part of an install that");
+        builder.AppendLine($"has gone. It exits {HarnessExit.ToolMissing} where a manager is not here and {HarnessExit.Refused} where the project's own files");
+        builder.AppendLine("are in the way, by the first such project.");
 
         return builder.ToString();
     }

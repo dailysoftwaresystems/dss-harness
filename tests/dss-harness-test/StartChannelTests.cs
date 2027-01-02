@@ -37,7 +37,7 @@ public sealed class StartChannelTests
         if (HeldTrees.Isolated())
         {
             var here = new StringWriter();
-            await StartsAsync(here, TestContext.Current.CancellationToken);
+            await StartsAsync(here, program: null, TestContext.Current.CancellationToken);
             said = here.ToString();
         }
         else
@@ -46,7 +46,7 @@ public sealed class StartChannelTests
             using var temp = new TempDirectory();
             using var home = RealIsolation.Home();
             var (work, launch) = await RealIsolation.HeldAsync(temp, home);
-            var child = TestHost.ChildRequest(StartsInside);
+            var child = TestHost.ChildRequest(StartsInside, CliRunner.CliProgram);
             var inside = await RealIsolation.InsideAsync(work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
             Assert.True(inside.ExitCode == 0, inside.StandardError);
             said = inside.StandardOutput;
@@ -59,7 +59,8 @@ public sealed class StartChannelTests
 
     /// <summary>
     /// The channel's access list holds this user and, given a container, that container, and no other: given one, it takes
-    /// nothing from what it is made in and is owned by this user, as the step checks.
+    /// nothing from what it is made in and is owned by this user, as the step checks. The container may read and write it,
+    /// and may neither make another of its name nor change who opens it.
     /// </summary>
     /// <param name="container">The container it is opened to, or none.</param>
     [Theory]
@@ -76,7 +77,10 @@ public sealed class StartChannelTests
         var user = identity.Owner!.Value;
 
         Assert.Equal(
-            new[] { user, container }.OfType<string>().Select(one => $"{AccessControlType.Allow} {one} {PipeAccessRights.FullControl}").Order(StringComparer.Ordinal),
+            new[] { (Who: user, May: PipeAccessRights.FullControl), (Who: container!, May: PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize) }
+                .Where(one => one.Who is not null)
+                .Select(one => $"{AccessControlType.Allow} {one.Who} {one.May}")
+                .Order(StringComparer.Ordinal),
             security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
                 .Cast<PipeAccessRule>()
                 .Select(rule => $"{rule.AccessControlType} {rule.IdentityReference.Value} {rule.PipeAccessRights}")
@@ -95,15 +99,15 @@ public sealed class StartChannelTests
     /// printed, then reaches for a channel opened to another container as contain-exec reaches its own, writing whether it
     /// was refused.
     /// </summary>
-    internal static int StartsFromInside(TextWriter output)
+    internal static int StartsFromInside(TextWriter output, string program)
     {
-        StartsAsync(output, CancellationToken.None).GetAwaiter().GetResult();
+        StartsAsync(output, program, CancellationToken.None).GetAwaiter().GetResult();
         return 0;
     }
 
-    private static async Task StartsAsync(TextWriter output, CancellationToken cancellationToken)
+    private static async Task StartsAsync(TextWriter output, string? program, CancellationToken cancellationToken)
     {
-        var runner = RealIsolation.Runner();
+        var runner = RealIsolation.Runner(program);
         (string Way, Func<ProcessRequest, ProcessRequest> Asked)[] ways =
         [
             ("contained", request => request with { Contained = true }),

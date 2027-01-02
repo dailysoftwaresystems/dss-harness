@@ -22,6 +22,21 @@ internal sealed record ClangOptions
         "-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", "-isysroot", "--sysroot", "-F", "-iframework", "-x", "-arch", "-target",
     ];
 
+    /// <summary>
+    /// Whether clang's own program would put the words of a file in place of <paramref name="word"/>, an option let through or the value of one, or of the value in it, which it may hand its inner step as a word of its own: one that begins with <c>@</c>, right behind an option or
+    /// behind its <c>=</c>. An option is taken as far as its name can go, for a longer one may begin as one let through does, as <c>-isystem-after</c>; only of those no longer one begins with is the value known to begin right behind them. A macro's value, after its name, stays with that.
+    /// </summary>
+    internal static bool IsOfAFile(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+
+        return OfOneLetter.Any(option => word.StartsWith(option, StringComparison.Ordinal)) ? word.AsSpan(2).StartsWith("@") : BeginsWithAFile.IsMatch(word);
+    }
+
+    private static readonly string[] OfOneLetter = ["-I", "-F", "-D", "-U"];
+
+    private static readonly Regex BeginsWithAFile = LinearRegex.Compile("^(?:-[-+0-9A-Za-z_]*=?)?@");
+
     /// <summary>The options that say what the code means whole, by how they begin, with no value of their own word.</summary>
     private static readonly IReadOnlyList<string> Begun =
     [
@@ -65,7 +80,7 @@ internal sealed record ClangOptions
         "-fmax-errors=", "-ferror-limit=", "-ftemplate-backtrace-limit=", "-fconcepts-diagnostics-depth=", "-fconstexpr-loop-limit=", "-fconstexpr-ops-limit=", "-fconstexpr-cache-depth=",
         "-frecord-gcc-switches", "-falign-functions", "-falign-loops", "-falign-jumps", "-falign-labels", "-fstack-", "-fipa-", "-ftree-", "-fgcse", "-floop-", "-fsched", "-fira-", "-frename-registers", "-fprefetch-loop-arrays",
         "-fpeel-loops", "-fsplit-", "-fvectorize", "-fslp-vectorize", "-fmerge-", "-fkeep-", "-finline-limit=", "-finline-small-functions", "-fvar-tracking", "-ftrivial-auto-var-init=", "-fzero-call-used-regs=",
-        "-fexcess-precision=", "-ffp-", "-ftime-", "-fuse-ld=", "-ftls-model=", "-fvtable-verify=", "-ftrack-macro-expansion=", "-fdeps-", "-fmodule-mapper=", "-fpch-", "-fabi-version=", "-fabi-compat-version=",
+        "-fexcess-precision=", "-ffp-", "-ftime-", "-fuse-ld=", "-ftls-model=", "-fvtable-verify=", "-ftrack-macro-expansion=", "-fdeps-", "-fmodule-mapper=", "-fmodule-file=", "-fmodule-output", "-fprebuilt-module-path=", "-fpch-", "-fabi-version=", "-fabi-compat-version=",
         "-fnew-abi-version=", "-fclang-abi-compat=", "-freorder-", "-fcx-", "-fshow-", "-fwhole-program", "-fdebug-", "-feliminate-", "-save-temps", "-mpreferred-stack-boundary=", "-mincoming-stack-boundary=",
         "-Wa,", "-Wl,", "-fexec-charset=", "-fwide-exec-charset=",
         "-W", "-g", "-fdiagnostics-", "-fvisibility", "-fstack-protector", "-flto", "-fmessage-length=", "-fdebug-prefix-map=", "-ffile-prefix-map=", "-fmacro-prefix-map=",
@@ -110,6 +125,15 @@ internal sealed record ClangOptions
         "-nostdlib", "-nostdlib++", "-nodefaultlibs", "-nostartfiles", "-static", "-static-libgcc", "-static-libstdc++", "-static-libasan", "-static-pie", "-shared", "-rdynamic", "-pie", "-no-pie", "-pg", "-p", "-time", "-H", "-Q",
         "-integrated-as", Hardened, "-no-canonical-prefixes", "-Qunused-arguments",
     }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What <c>-Xclang</c> hands clang's own reading that says only what is made of the code, whole: how its debug data is written, and what of a library a link may see. CMake writes them for every
+    /// compile clang makes on Windows.
+    /// </summary>
+    private static readonly FrozenSet<string> HandedMade = new[] { "-gcodeview", "-flto-visibility-public-std" }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>How the library the program made is to be linked with is handed so, with its name joined: what it writes is a word for the linker.</summary>
+    private const string DependentLibrary = "--dependent-lib=";
 
     /// <summary>cl's options that say what the code means and take a value, joined or as the next word.</summary>
     private static readonly IReadOnlyList<string> ClValued = ["external:I", "imsvc", "FI", "I", "D", "U"];
@@ -204,6 +228,12 @@ internal sealed record ClangOptions
             if (SetIn(word, cl) is { } name && ClangCharsets.Of(name) is { } known)
             {
                 charset = known.CodePage == System.Text.Encoding.UTF8.CodePage ? null : known.WebName;
+                continue;
+            }
+
+            if (word == Handed && next is not null && (HandedMade.Contains(next) || next.StartsWith(DependentLibrary, StringComparison.Ordinal)))
+            {
+                at++;
                 continue;
             }
 

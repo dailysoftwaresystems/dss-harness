@@ -1513,9 +1513,24 @@ public sealed class ClangFrameworkTests
     [InlineData("a constant in a width", "constexpr int Wide = 2;\nstruct Box { unsigned side : Wide; };\n", "Wide = 2", "Wide = 3", true)]
     [InlineData("a size in a bound", "struct Inner { int one; };\nstruct Box { char side[sizeof(Inner)]; };\n", "int one;", "int one; int two;", true)]
     [InlineData("a field of what it points to", "struct Inner { int one; };\nstruct Box { Inner *inner; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of an array of pointers", "struct Inner { int one; };\nstruct Box { Inner *all[2]; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of a pointer to an array", "struct Inner { int one; };\nstruct Box { Inner (*all)[4]; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of a pointer to an array of a type written there", "struct Box { struct In { int one; } (*all)[4]; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of a function that is given one", "struct Inner { int one; };\nstruct Box { void (*run)(Inner one); };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of a function that gives one", "struct Inner { int one; };\nstruct Box { Inner (*make)(void); };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of an array of the name of its type", "struct Inner { int one; };\nstruct Box { Inner Inner[2]; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of an alignment", "struct Inner { int one; };\nstruct Box { alignas(Inner) char side; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of a width measured", "struct Inner { int one; };\nstruct Box { unsigned side : sizeof(Inner); };\n", "int one;", "int one; int two;", true)]
     [InlineData("a field of what it refers to", "struct Inner { int one; };\nstruct Box { Inner &inner; };\n", "int one;", "int one; int two;", false)]
     [InlineData("a constant a field is given, which a value is made with", "constexpr int Side = 2;\nstruct Box { int side = Side; };\n", "Side = 2", "Side = 3", true)]
     [InlineData("a template's field", "template <typename T> struct Of { T one; };\nusing Box = Of<int>;\n", "T one;", "T one; T two;", true)]
+    [InlineData("a field of what a name of its type is of", "struct Inner { int one; };\nusing Side = Inner;\nstruct Box { Side side; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a name of a pointer is of", "struct Inner { int one; };\nusing Side = Inner *;\nstruct Box { Side side; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a size in a name of an array", "struct Inner { int one; };\nusing Side = char[sizeof(Inner)];\nstruct Box { Side side; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a base's name is of", "struct Inner { int one; };\nusing Side = Inner;\nstruct Box : Side { };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a base's template holds", "struct Inner { int one; };\ntemplate <typename T> struct Of { T one; };\nstruct Box : Of<Inner> { };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a base's template points to", "struct Inner { int one; };\ntemplate <typename T> struct Of { T *one; };\nstruct Box : Of<Inner> { };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of what a name of a list is of", "struct Inner { int one; };\n#include <vector>\nusing Side = std::vector<Inner>;\nstruct Box { Side side; };\n", "int one;", "int one; int two;", false)]
     [InlineData("a field of what a template is of", "struct Inner { int one; };\ntemplate <typename T> struct Of { T one; };\nusing Box = Of<Inner>;\n", "int one;", "int one; int two;", true)]
     [InlineData("a field of a specialization", "template <typename T> struct Of { T one; };\ntemplate <> struct Of<int> { int one; };\nusing Box = Of<int>;\n", "struct Of<int> { int one; }", "struct Of<int> { int one; int two; }", true)]
     [InlineData("a first virtual function", "struct Box { int side; int area() { return 1; } };\n", "int area()", "virtual int area()", true)]
@@ -1532,6 +1547,144 @@ public sealed class ClangFrameworkTests
         var chose = ChosenBy([("box.hpp", "#pragma once\n" + type), ("tests/box_test.cpp", "#include <gtest/gtest.h>\n#include \"../box.hpp\"\n" + Tests)], was, now);
 
         Assert.True((chosen ? uses.Select(use => $"Uses.{use}") : []).SequenceEqual(chose), $"{what}: chose {string.Join(' ', chose)}");
+    }
+
+    /// <summary>
+    /// A field put into a type is nothing to code that only names the type, points to one or names its fields, whose compiler finds each wherever it lies; it is something to what asks a
+    /// size, gives the fields by their order or reads the bytes, through a function, a holder, a template of the tree's and one of a library's.
+    /// </summary>
+    [Theory]
+    [InlineData("one made with no value", "Box box; box.side = 1; EXPECT_EQ(1, box.side);", false)]
+    [InlineData("one made empty", "Box box{}; EXPECT_EQ(0, box.side);", false)]
+    [InlineData("one made zero", "Box box = {0}; EXPECT_EQ(0, box.side);", false)]
+    [InlineData("a pointer handed on", "Box box; box.side = 1; EXPECT_EQ(1, side(&box));", false)]
+    [InlineData("a pointer cast from one to nothing", "Box box; box.side = 1; void *any = &box; EXPECT_EQ(1, ((Box *)any)->side);", true)]
+    [InlineData("a copy", "Box box; box.side = 1; Box other = box; Box third{box}; EXPECT_EQ(other.side, third.side);", false)]
+    [InlineData("the size of a pointer", "EXPECT_EQ(8u, wide());", false)]
+    [InlineData("a holder's own field", "Crate crate; crate.last = 1; EXPECT_EQ(1, crate.last);", false)]
+    [InlineData("each field named", "Box box{.side = 1}; EXPECT_EQ(1, box.side);", false)]
+    [InlineData("a template that asks nothing", "Box box; box.side = 1; EXPECT_EQ(1, same(box).side);", false)]
+    [InlineData("the size of a value", "Box *box = nullptr; EXPECT_EQ(4u, sizeof(*box));", true)]
+    [InlineData("the size of a holder", "EXPECT_EQ(8u, sizeof(Crate));", true)]
+    [InlineData("a holder by its order", "Crate crate{{}, 2}; EXPECT_EQ(2, crate.last);", true)]
+    [InlineData("what is built on it", "EXPECT_EQ(8u, sizeof(Lid));", true)]
+    [InlineData("a function that asks", "Box box; EXPECT_EQ(4u, bytes(&box));", true)]
+    [InlineData("a template that asks", "Box box; EXPECT_EQ(4u, size(box));", true)]
+    [InlineData("its bytes", "Box box; box.side = 0; EXPECT_EQ(0, *(char *)&box);", true)]
+    [InlineData("another's bytes as its own", "int all[4] = {}; EXPECT_EQ(0, reinterpret_cast<Box *>(all)->side);", true)]
+    [InlineData("a field of a union it is in", "Either either; either.raw[0] = 1; EXPECT_EQ(1, either.raw[0]);", true)]
+    [InlineData("its bytes by way of a pointer to nothing", "Box box; box.side = 0; EXPECT_EQ(0, static_cast<const unsigned char *>(static_cast<const void *>(&box))[0]);", true)]
+    [InlineData("a pointer to nothing kept and read", "Box box; box.side = 0; const void *any = &box; EXPECT_EQ(0, *static_cast<const char *>(any));", true)]
+    [InlineData("bytes compared by a count", "Box one, other; one.side = other.side = 1; EXPECT_EQ(0, memcmp(&one, &other, 4));", true)]
+    [InlineData("bytes copied by a count", "Box box; box.side = 1; int raw = 0; memcpy(&raw, &box, 4); EXPECT_EQ(1, raw);", true)]
+    [InlineData("bytes a library gives", "Box box; box.side = 0; EXPECT_EQ(4u, std::as_bytes(std::span(&box, 1)).size()); /* co_return */", true)]
+    [InlineData("a pointer freed", "Box *box = nullptr; free(box); EXPECT_TRUE(box == nullptr);", false)]
+    [InlineData("what a library answers of its shape", "EXPECT_TRUE(std::is_trivially_copyable_v<Box>);", true)]
+    [InlineData("what a library's class answers of its shape", "EXPECT_FALSE(std::is_empty<Box>::value);", true)]
+    [InlineData("a value that is an answer of its shape", "EXPECT_FALSE(std::is_empty<Box>{}());", true)]
+    [InlineData("its alignment by a library", "EXPECT_EQ(4u, std::alignment_of_v<Box>);", true)]
+    [InlineData("a comparison a friend asks for", "Box one, other; one.side = other.side = 1; EXPECT_TRUE(one == other); /* co_return */", true)]
+    [InlineData("a comparison a friend asks for, of ones it is given", "const Box *one = nullptr, *other = nullptr; EXPECT_TRUE(one == other || *one == *other); /* co_return */", true)]
+    [InlineData("a comparison a friend asks for, unlike", "const Box *one = nullptr, *other = nullptr; EXPECT_TRUE(one == other || *one != *other); /* co_return */", true)]
+    [InlineData("a comparison a friend asks for, in the header", "const Box *one = nullptr, *other = nullptr; EXPECT_TRUE(one == other || alike(*one, *other)); /* co_return */", true)]
+    [InlineData("a comparison a friend asks for, in a template", "const Box *one = nullptr, *other = nullptr; EXPECT_TRUE(one == other || matched(*one, *other)); /* co_return */", true)]
+    [InlineData("one made where the header compares it", "Box box; box.side = 1; EXPECT_EQ(1, side(&box)); /* co_return */", false)]
+    [InlineData("a holder's own comparison asked for", "Even one, other; one.box.side = other.box.side = 1; EXPECT_TRUE(one == other); /* co_return */", true)]
+    [InlineData("a field of one that may be compared", "Box one; one.side = 1; EXPECT_EQ(1, one.side); /* co_return */", false)]
+    [InlineData("a template that asks of an array of it", "EXPECT_EQ(8u, pair<Box>());", true)]
+    [InlineData("a template that asks of a library's holder of it", "EXPECT_EQ(8u, twice<Box>());", true)]
+    [InlineData("a template that aligns by it", "EXPECT_EQ(0, aligned<Box>());", true)]
+    [InlineData("the size of what holds a list", "EXPECT_TRUE(sizeof(Shelf) > 0);", false)]
+    [InlineData("the size of what holds a library's holder", "EXPECT_EQ(12u, sizeof(Row));", true)]
+    [InlineData("the size of what holds a template of its bytes", "EXPECT_EQ(8u, sizeof(Kept));", true)]
+    [InlineData("an alignment in a function", "alignas(Box) char raw[4] = {}; EXPECT_EQ(0, raw[0]);", true)]
+    [InlineData("copies a list holds", "Box box; box.side = 1; std::vector<Box> all; all.push_back(box); all.resize(3); EXPECT_EQ(3u, all.size());", false)]
+    [InlineData("copies a table holds", "std::map<int, Box> all; all[1].side = 1; auto other = all; EXPECT_EQ(1u, other.size());", false)]
+    [InlineData("the size of a library's holder", "EXPECT_EQ(8u, sizeof(std::array<Box, 2>));", true)]
+    [InlineData("the size of one that may hold none", "EXPECT_EQ(8u, sizeof(std::optional<Box>));", true)]
+    [InlineData("the size of a template of its bytes", "EXPECT_EQ(4u, sizeof(Raw<Box>));", true)]
+    [InlineData("the size of what holds a template that points", "EXPECT_EQ(8u, sizeof(Pointing));", false)]
+    [InlineData("a holder's own field compared", "Same one, other; one.box.side = other.box.side = 1; EXPECT_TRUE(one.last == other.last);", false)]
+    public void WhatOnlyNamesAType_DoesNotGoByItsLayout(string what, string body, bool chosen)
+    {
+        const string Types = "#pragma once\n#include <array>\n#include <cstdlib>\n#include <cstring>\n#include <map>\n#include <optional>\n#include <type_traits>\n#include <vector>\n#if __cplusplus >= 202002L\n#include <compare>\n#include <span>\n#endif\ntemplate <typename T> struct Raw { alignas(T) unsigned char bytes[sizeof(T)]; };\ntemplate <typename T> struct Points { T *one; };\nstruct Box { int side;\n#if __cplusplus >= 202002L\n  friend bool operator==(const Box &, const Box &) = default;\n#endif\n};\nstruct Shelf { std::vector<Box> all; };\nstruct Pointing { Points<Box> one; };\nstruct Row { std::array<Box, 2> two; int last; };\nstruct Kept { Raw<Box> raw; int last; };\nstruct Crate { Box box; int last; };\nstruct Same { Box box; int last; };\nstruct Lid : Box { int over; };\nunion Either { Box box; int raw[4]; };\n"
+            + "inline int side(const Box *box) { return box->side; }\ninline unsigned long bytes(const Box *box) { return sizeof *box; }\ninline unsigned long wide() { return sizeof(Box *); }\n"
+            + "#if __cplusplus >= 202002L\nstruct Even { Box box; bool operator==(const Even &) const = default; };\ninline bool alike(const Box &one, const Box &other) { return one == other; }\n#endif\ntemplate <typename T> bool matched(const T &one, const T &other) { return one == other; }\n"
+            + "template <typename T> unsigned long pair() { return sizeof(T[2]); }\ntemplate <typename T> unsigned long twice() { return sizeof(std::array<T, 2>); }\ntemplate <typename T> int aligned() { alignas(T) char raw[8] = {}; return raw[0]; }\n"
+            + "template <typename T> T same(T one) { return one; }\ntemplate <typename T> unsigned long size(const T &) { return sizeof(T); }\n";
+        var ways = new List<string>();
+        var chose = ChosenBy([("box.hpp", Types), ("tests/box_test.cpp", $"#include <gtest/gtest.h>\n#include \"../box.hpp\"\nTEST(Uses, It) {{ {body} }}\nTEST(Other, Is) {{ EXPECT_EQ(1, 1); }}\n")], "struct Box { int side;", "struct Box { int side; int more;", ways);
+
+        Assert.True((chosen ? ["Uses.It"] : Array.Empty<string>()).SequenceEqual(chose), $"{what}: chose {string.Join(' ', chose)}: {string.Join(' ', ways)}");
+    }
+
+    /// <summary>
+    /// Who compares two values by a comparison a friend asks the compiler for runs the comparison of each field and base that one calls, though no code says so: a change of that one's body alone, in a file of its own, chooses it, and no test that only makes a value.
+    /// </summary>
+    [Theory]
+    [InlineData("a field's", "struct Out { In in; friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("a field's, asked for unlike", "struct Out { In in; friend bool operator==(const Out &, const Out &) = default; };", "one != other", true)]
+    [InlineData("a base's", "struct Out : In { friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("one within another", "struct Mid { In in; friend bool operator==(const Mid &, const Mid &) = default; }; struct Out { Mid mid; friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("an order's", "struct Out { In in; friend auto operator<=>(const Out &, const Out &) = default; };", "one < other", true)]
+    [InlineData("an order's by another", "struct Out { In in; friend auto operator<=>(const Out &, const Out &) = default; friend bool operator<(const Out &, const Out &) = default; };", "one < other", true)]
+    [InlineData("in the header", "struct Out { In in; friend bool operator==(const Out &, const Out &) = default; }; inline bool alike(const Out &one, const Out &other) { return one == other; }", "alike(one, other)", true)]
+    [InlineData("in a template", "struct Out { In in; friend bool operator==(const Out &, const Out &) = default; }; template <typename T> bool alike(const T &one, const T &other) { return one == other; }", "alike(one, other)", true)]
+    [InlineData("of a template's", "template <typename T> struct Some { T in; friend bool operator==(const Some &, const Some &) = default; }; using Out = Some<In>;", "one == other", true)]
+    [InlineData("a field's of no class", "struct Out { Far far; friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("a field's friend's", "struct Out { Near near; friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("a friend's of the values' own", "using Out = Near;", "one == other", true)]
+    [InlineData("a list's of the field's", "struct Out { std::vector<In> in; friend bool operator==(const Out &, const Out &) = default; };", "one == other", true)]
+    [InlineData("none compared", "struct Out { In in; friend bool operator==(const Out &, const Out &) = default; }; inline bool alike(const Out &one, const Out &other) { return one == other; }", "&one != &other", false)]
+    public void WhoComparesByAFriendsComparison_RunsThoseOfItsFields(string what, string types, string compared, bool chosen)
+    {
+        const string In = "#pragma once\n#include <compare>\nstruct In { int x = 1; bool operator==(const In &) const; std::strong_ordering operator<=>(const In &) const; };\nstruct Far { int y = 1; };\nbool operator==(const Far &, const Far &);\nstruct Near { int z = 1; friend bool operator==(const Near &, const Near &); };\n";
+        const string Bodies = "#include \"in.hpp\"\nbool In::operator==(const In &other) const { return x == other.x; }\nstd::strong_ordering In::operator<=>(const In &other) const { return x <=> other.x; } /* co_return */\nbool operator==(const Far &one, const Far &other) { return one.y == other.y; }\nbool operator==(const Near &one, const Near &other) { return one.z == other.z; }\n";
+        var (by, now) = compared.Contains('<', StringComparison.Ordinal) ? ("x <=> other.x", "this->x <=> other.x")
+            : types.Contains("Far", StringComparison.Ordinal) ? ("one.y == other.y", "other.y == one.y") : types.Contains("Near", StringComparison.Ordinal) ? ("one.z == other.z", "other.z == one.z") : ("x == other.x", "this->x == other.x");
+        var ways = new List<string>();
+        var chose = ChosenBy(
+            [
+                ("in.cpp", Bodies), ("in.hpp", In), ("out.hpp", $"#pragma once\n#include <vector>\n#include \"in.hpp\"\n{types}\n"),
+                ("tests/out_test.cpp", $"#include <gtest/gtest.h>\n#include \"../out.hpp\"\nTEST(Uses, It) {{ Out one, other; EXPECT_TRUE({compared}); }} /* co_return */\nTEST(Other, Is) {{ Out one; EXPECT_EQ(1, 1); }}\n"),
+            ],
+            by,
+            now,
+            ways);
+
+        Assert.True((chosen ? ["Uses.It"] : Array.Empty<string>()).SequenceEqual(chose), $"{what}: chose {string.Join(' ', chose)}: {string.Join(' ', ways)}");
+    }
+
+    /// <summary>A type of no name but the one a typedef gives it, the common form of C, lies as any other does: what asks its size, or that of what holds it, is chosen, and what only names it is not.</summary>
+    [Theory]
+    [InlineData("box.h", "")]
+    [InlineData("box.hpp", "")]
+    [InlineData("box.h", "Tag ")]
+    public void ATypeOfNoNameButATypedefs_LiesAsAnyOther(string header, string tag)
+    {
+        var ways = new List<string>();
+        var chose = ChosenBy(
+            [
+                (header, $"#pragma once\ntypedef struct {tag}{{ int side; }} Box;\ntypedef struct {{ Box box; int last; }} Crate;\n"),
+                ("tests/box_test.cpp", $"#include <gtest/gtest.h>\n#include \"../{header}\"\nTEST(Uses, Size) {{ EXPECT_EQ(4u, sizeof(Box)); }}\nTEST(Uses, Holder) {{ EXPECT_EQ(8u, sizeof(Crate)); }}\nTEST(Uses, Name) {{ Box box; box.side = 1; EXPECT_EQ(1, box.side); }}\n"),
+            ],
+            "int side; }",
+            "int side; int more; }",
+            ways);
+
+        Assert.True(((string[])["Uses.Holder", "Uses.Size"]).SequenceEqual(chose), $"chose {string.Join(' ', chose)}: {string.Join(' ', ways)}");
+    }
+
+    /// <summary>The class a framework's macro writes for a test is built on its fixture and lies by all that holds, which nothing in the test goes by: the one that asks a size is chosen, and none beside it.</summary>
+    [Fact]
+    public void AFixtureThatHoldsAValue_IsNothingItsTestsGoByTheLayoutOf()
+    {
+        const string Tests = "#include <gtest/gtest.h>\n#include \"../box.hpp\"\nclass Uses : public testing::Test { protected: Crate crate; };\n"
+            + "TEST_F(Uses, Named) { crate.last = 1; EXPECT_EQ(1, crate.last); }\nTEST_F(Uses, Sized) { EXPECT_EQ(8u, sizeof(crate)); }\n";
+        var ways = new List<string>();
+        var chose = ChosenBy([("box.hpp", "#pragma once\nstruct Box { int side; };\nstruct Crate { Box box; int last; };\n"), ("tests/box_test.cpp", Tests)], "int side; }", "int side; int more; }", ways);
+
+        Assert.True(((string[])["Uses.Sized"]).SequenceEqual(chose), $"chose {string.Join(' ', chose)}: {string.Join(' ', ways)}");
     }
 
     /// <summary>What packs the types of a file is code outside them, of all the file is loaded with.</summary>
@@ -1562,12 +1715,14 @@ public sealed class ClangFrameworkTests
             was, now)).Replace("Is.", string.Empty, StringComparison.Ordinal));
 
     /// <summary>The tests a change of <paramref name="was"/> to <paramref name="now"/> in the first of <paramref name="files"/> chooses, by their names.</summary>
-    private static IReadOnlyList<string> ChosenBy((string Path, string Text)[] files, string was, string now)
+    private static IReadOnlyList<string> ChosenBy((string Path, string Text)[] files, string was, string now, List<string>? ways = null)
     {
         Assert.Contains(was, files[0].Text, StringComparison.Ordinal);
         var before = AffectedTree.Of(files);
         files[0].Text = files[0].Text.Replace(was, now, StringComparison.Ordinal);
         var tree = before.With(files);
-        return [.. tree.AffectedSince(before, [.. tree.ChangesSince(before)]).Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal)];
+        var affected = tree.AffectedSince(before, [.. tree.ChangesSince(before)]);
+        ways?.AddRange(affected.Tests.Select(test => string.Join("; ", AffectedTree.Said(affected.PathOf(test)))));
+        return [.. affected.Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal)];
     }
 }

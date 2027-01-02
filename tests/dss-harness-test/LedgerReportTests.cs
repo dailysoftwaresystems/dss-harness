@@ -44,6 +44,26 @@ public sealed class LedgerReportTests
     }
 
     /// <summary>
+    /// A run that left a leg with no line did not pass, whatever the legs with one came to: its document says no verdict, but for
+    /// a failure one of them reached; and one that left none says its own. Red where a run some leg of which was never judged says passed.
+    /// </summary>
+    /// <param name="reached">What the one leg with a line came to; <see langword="null"/> where none has one.</param>
+    /// <param name="left">Whether another leg was left with none.</param>
+    /// <param name="said">The verdict the document says; <see langword="null"/> where it says none.</param>
+    [Theory]
+    [InlineData(null, true, null)]
+    [InlineData(LegVerdict.Passed, true, null)]
+    [InlineData(LegVerdict.Failed, true, "failed")]
+    [InlineData(LegVerdict.Passed, false, "passed")]
+    public void ARunThatLeftALeg_HasNoVerdict_ButAFailure(LegVerdict? reached, bool left, string? said)
+    {
+        var report = LedgerReport.From(reached is { } verdict ? [new LegEntry { Leg = "one", Verdict = verdict, Detail = "so" }] : [], durationWarningFactor: 0);
+        using var document = JsonDocument.Parse(report.ToJson(cancelled: left, unfinished: left ? ["two"] : []));
+
+        Assert.Equal(said, document.RootElement.TryGetProperty("verdict", out var told) ? told.GetString() : null);
+    }
+
+    /// <summary>
     /// A run is a lock to wait on only where every leg that did not pass met a lock another run holds: one where a leg
     /// failed beside a leg refused-locked exits 13 all the same - refused-locked ranks above a failure - and would fail
     /// again once the lock was let go, so it is no lock to wait on; nor is one with a leg unreached, or still running.

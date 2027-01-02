@@ -2135,6 +2135,64 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// The most answers a step can take that are no better: on each model of its order a first and one more for each of its retries, whichever way each fails - an answer
+    /// that does not read, one a check finds wrong, a launch whose agent broke. Where the run says no retries, a model's answers are sent back as often as the output says, each
+    /// model's for itself, and no launch is begun anew. Red where each way has a count of its own, a launch begun anew has the repairs of a first, or one model spends another's.
+    /// </summary>
+    /// <param name="retries">The retries the run says; null where it says none.</param>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(null)]
+    public async Task AModelsAnswers_AreCountedTogether_WhicheverWayEachFails(int? retries)
+    {
+        var most = 1 + (retries ?? 2);
+        const string Schema = """{"type":"object","additionalProperties":false,"required":["at"],"properties":{"at":{"type":"string"}}}""";
+        var answers = new List<string>();
+
+        async Task<AgentRunResult> Script(AgentRun run, IAgentEventSink events, CancellationToken token)
+        {
+            var gate = new StructuredOutputGate(run.Output!, run.Mask);
+
+            while (true)
+            {
+                answers.Add(run.Model!);
+
+                // By turns: one that does not read, one found wrong, an agent that breaks; without retries, ones that do not read alone.
+                var nth = answers.Count(model => model == run.Model);
+
+                if (nth % 3 == 0 && retries is not null)
+                {
+                    return new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke");
+                }
+
+                var output = System.Text.Json.Nodes.JsonNode.Parse(nth % 3 == 1 || retries is null ? "{\"at\":1}" : $"{{\"at\":\"{nth}\"}}")!;
+
+                if (await gate.CheckedAsync(Envelopes.Of(output), "t", events, _ => Task.CompletedTask) is { } ended)
+                {
+                    return ended with { Model = run.Model };
+                }
+
+                Assert.True(answers.Count < 50, "the model is asked without end");
+            }
+        }
+
+        var runner = new AgentRunner([new Scripted("one") { Script = Script }, new Scripted("two") { Script = Script }], _harness.FileSystem, Elevation.User, new JumpingClock());
+        var seen = new Collecting();
+        var step = Step([Entry("claude-opus-5-5", "anthropic", "one", key: null), Entry("claude-fable-5-1", "anthropic", "two", key: null)]) with
+        {
+            Output = new AgentOutput("o", Schema) { Corrections = given => Task.FromResult<IReadOnlyList<string>>(given.Unread.Count > 0 ? [] : [$"'{given.Output["at"]}' is wrong"]) },
+            Retries = retries,
+            BackoffSeconds = 1,
+        };
+
+        var result = await runner.RunAsync(step, seen, Token);
+
+        Assert.Equal(AgentRunStatus.InvalidOutput, result.Status);
+        Assert.Equal([.. Enumerable.Repeat("claude-opus-5-5", most), .. Enumerable.Repeat("claude-fable-5-1", most)], answers);
+        Assert.Equal(retries is null ? [] : [(3, 3), (3, 3)], seen.Seen.OfType<WaitingToRetry>().Select(waits => (waits.Attempt, waits.Of)));
+    }
+
+    /// <summary>
     /// A retry that cannot be started, of an agent the walk had moved to, moves the step on from the launch that failed and
     /// for its failure, never from the launch the move before it left. Red where what the walk goes on from is the last
     /// move's alone (AgentRunner.OrderedAsync).

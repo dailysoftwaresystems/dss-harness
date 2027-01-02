@@ -9,6 +9,21 @@ public sealed class CodebaseContextPackTests
 {
     private readonly CancellationToken _token = TestContext.Current.CancellationToken;
 
+    /// <summary>
+    /// A pack whose work ended before a page of it was asked is told apart from one that holds none, and is not made: whoever asks
+    /// as a newer message takes its place goes on to that one's. Red where the asking raises.
+    /// </summary>
+    [Fact]
+    public void APackEndedBeforeAPageWasAsked_IsNotMade_AndSaysSo()
+    {
+        var ended = new ContextPackAsked(() => throw new InvalidOperationException("made once its work had ended"));
+
+        ended.End();
+
+        Assert.False(ended.TryPages(out var pages));
+        Assert.Null(pages);
+    }
+
     /// <summary>A page size a whole small pack fits on: the most a step's graphPromptTokens says.</summary>
     private const int Wide = 20_000;
 
@@ -322,6 +337,160 @@ public sealed class CodebaseContextPackTests
     }
 
     /// <summary>
+    /// The nodes a prompt's words match are the pack's seeds in the order their cards were weighed in: a declaration of
+    /// generated code after every other however well its name matches, a summary's word and a path's each a little of a
+    /// name's, a type spread over files by the part that speaks for it, and equals by id - though no card is made of any.
+    /// </summary>
+    [Fact]
+    public async Task TheWordMatches_AreInTheOrderTheirCardsAreRankedIn()
+    {
+        using var tree = await TreeAsync(
+            ("src/Made.g.cs", "public class ParcelWeightLabel\n{\n}\n\npublic partial class ParcelWeight\n{\n}\n"),
+            ("src/Boxes.cs", "public class WeightB\n{\n}\n\npublic class WeightA\n{\n}\n\n/// <summary>The label of a parcel.</summary>\npublic class WeightC\n{\n}\n"),
+            ("src/Label.cs", "public class WeightD\n{\n}\n"),
+            ("src/Spread.cs", "public partial class ParcelWeight\n{\n    public void Turn()\n    {\n    }\n}\n"),
+            ("src/Told.cs", "/// <summary>Its weight.</summary>\npublic class Told\n{\n}\n"));
+        var queries = await QueriesAsync(tree);
+        var before = queries.CardsMade;
+
+        var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("parcel weight label", All) { Tokens = 0 });
+
+        Assert.Equal(0, queries.CardsMade - before);
+        Assert.Equal(["Turn", "WeightC", "WeightD", "WeightA", "WeightB", "Told", "ParcelWeightLabel", "ParcelWeight"], pack.Seeds.Select(seed => queries.Card(seed.Id).Name));
+        Assert.All(pack.Seeds, seed => Assert.Equal("matches the task", seed.Why));
+    }
+
+    /// <summary>
+    /// A pack's page 1 makes the cards of its own lines alone, however many nodes its prompt matches, and a later page is laid
+    /// when it is asked: all of them in turn hold every match, each once, the best first. Red with the pack laid whole as it
+    /// is made, and with a card of each match.
+    /// </summary>
+    [Fact]
+    public async Task APage_MakesTheCardsOfItsOwnLinesAlone_AndEveryPageInTurnGivesEveryMatch()
+    {
+        async Task<(long First, long All)> CardsMadeOf(int matches)
+        {
+            using var tree = await CodebaseGraphTree.CreateAsync();
+            tree.Write("src/gadgets.toy", string.Concat(Enumerable.Range(1000, matches).Select(at => $"class Gadget{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n")));
+            await tree.CommitAsync();
+            await tree.SyncAsync();
+            var queries = await QueriesAsync(tree);
+            var before = queries.CardsMade;
+
+            var pack = CodebaseContextPack.Make(queries, new ContextPackRequest("Gadget", All) { Tokens = 600 });
+            var first = queries.CardsMade - before;
+            var nodes = Pages(pack).SelectMany(page => page.Nodes).ToList();
+
+            Assert.Equal(pack.Seeds.Select(seed => seed.Id).Order(StringComparer.Ordinal), nodes.Order(StringComparer.Ordinal));
+            Assert.Equal(matches, nodes.Count);
+            return (first, queries.CardsMade - before);
+        }
+
+        var few = await CardsMadeOf(200);
+        var many = await CardsMadeOf(800);
+
+        Assert.Equal(few.First, many.First);
+        Assert.True(many.All > many.First, $"{many}");
+    }
+
+    /// <summary>
+    /// The pages of one pack are of one graph: page 2, asked once a file it lists was edited, one taken out and the graph synced
+    /// again, is what it would have been before, as the step's first message was - and a pack made after is of what the tree
+    /// holds now. Red where a later page is walked on the graph as it stands when it is asked.
+    /// </summary>
+    [Fact]
+    public async Task APageAskedAfterAnEditAndASync_IsOfTheGraphThePackWasMadeOf()
+    {
+        static string Gadgets(string name) => string.Concat(Enumerable.Range(100, 60).Select(at => $"class {name}{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n"));
+
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Write("src/a.toy", Gadgets("GadgetA"));
+        tree.Write("src/b.toy", Gadgets("GadgetB"));
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        var queries = await QueriesAsync(tree);
+        var request = new ContextPackRequest("Gadget", All) { Tokens = 300 };
+        var untouched = Pages(CodebaseContextPack.Make(queries, request)).Select(page => page.Text).ToList();
+
+        var pack = CodebaseContextPack.Make(queries, request);
+
+        tree.Write("src/a.toy", "class First\nclass Second\n" + Gadgets("GadgetC"));
+        File.Delete(Path.Combine(tree.Tree, "src", "b.toy"));
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+
+        Assert.True(untouched.Count > 2, $"{untouched.Count}");
+        Assert.Equal(untouched, Pages(pack).Select(page => page.Text));
+
+        var after = Pages(CodebaseContextPack.Make(await QueriesAsync(tree), request)).SelectMany(page => page.Nodes).ToList();
+
+        Assert.Equal(60, after.Count);
+        Assert.All(after, id => Assert.Contains("GadgetC", id, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A page that could not be laid is told as that each time it is asked, and so is every page after it - never as the end of
+    /// the text -, and the pages before stay. Red where the lines are taken to be at their end.
+    /// </summary>
+    [Fact]
+    public void AFailureOfALaterPage_IsRaisedOfThatPageAndOfEachAfter_NeverSaidAsTheTextsEnd()
+    {
+        static IEnumerable<GraphTextLine> Lines()
+        {
+            for (var at = 0; at < 40; at++)
+            {
+                yield return new GraphTextLine(null, $"line {at.ToString(System.Globalization.CultureInfo.InvariantCulture)} of a text");
+            }
+
+            throw new IOException("the disk said no");
+        }
+
+        var text = GraphTextPages.AsAsked(Lines(), 100, page => $"page {page.ToString(System.Globalization.CultureInfo.InvariantCulture)}", _ => null);
+
+        Assert.False(text.Page(1)!.Last);
+        Assert.Equal("the disk said no", Assert.Throws<IOException>(() => text.Page(50)).Message);
+        Assert.Equal("the disk said no", Assert.Throws<IOException>(() => text.Page(50)).Message);
+        Assert.NotNull(text.Page(1));
+    }
+
+    /// <summary>
+    /// A stop of the call that asks for a page is that call's alone: it is stopped, and whoever asks after is told that the
+    /// laying ended - as one who asks once the pages' laying was ended is -, never stopped itself, and never told that the
+    /// text ends there. Red with the stop kept as it came.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void APageAfterAStop_OrAfterTheLayingsEnd_IsToldAsNoLongerToBeHad(bool stopped)
+    {
+        IEnumerable<GraphTextLine> Lines()
+        {
+            for (var at = 0; at < 40 || !stopped; at++)
+            {
+                yield return new GraphTextLine(null, $"line {at.ToString(System.Globalization.CultureInfo.InvariantCulture)} of a text");
+            }
+
+            throw new OperationCanceledException(new CancellationToken(canceled: true));
+        }
+
+        var text = GraphTextPages.AsAsked(Lines(), 100, page => $"page {page.ToString(System.Globalization.CultureInfo.InvariantCulture)}", _ => null);
+
+        Assert.False(text.Page(1)!.Last);
+
+        if (stopped)
+        {
+            Assert.Throws<OperationCanceledException>(() => text.Page(50));
+        }
+        else
+        {
+            text.End();
+        }
+
+        Assert.StartsWith("the text's later pages can no longer be laid: ", Assert.Throws<InvalidOperationException>(() => text.Page(50)).Message, StringComparison.Ordinal);
+        Assert.NotNull(text.Page(1));
+    }
+
+    /// <summary>
     /// A hundred thousand nodes the prompt's words match each seed the pack, every one weighed by its score's share of the
     /// best match's: none is left out of the seeds for a count, and page 1 holds the best of them. Red with the ten best
     /// alone (WordSeeds).
@@ -510,7 +679,8 @@ public sealed class CodebaseContextPackTests
 
     /// <summary>
     /// The pack is pages, best first: page 1 is the step's size, and its last line says how to ask for the next; each
-    /// page after it is the walk going on, at the same size, its first line naming it, the last saying it is the last -
+    /// page after it is the walk going on, at the same size, its first line naming it, each saying that more follows and the
+    /// last that it is the last -
     /// and every node of the pack is on one page, each once, page 1 of a smaller size the head of a larger one's. Red with
     /// the pack cut at its cap, what did not fit left out.
     /// </summary>
@@ -529,12 +699,11 @@ public sealed class CodebaseContextPackTests
         Assert.True(cut.Tokens <= 300, cut.Text);
         Assert.True(cut.More);
         Assert.Equal(cut.Text, pages[0].Text);
-        Assert.EndsWith($" tokens; context pack page 1 of {pages.Count} · ask graph for pack with page: 2 for the next", cut.Text, StringComparison.Ordinal);
+        Assert.EndsWith($" tokens; context pack page 1 · more follows: ask graph for pack with page: 2 for the next", cut.Text, StringComparison.Ordinal);
         Assert.All(pages, page => Assert.True(page.Tokens <= 300, page.Text));
         Assert.All(pages.Skip(1), page => Assert.StartsWith($"codebase graph: context pack page {page.Page}\n", page.Text, StringComparison.Ordinal));
-        Assert.All(pages.Skip(1).SkipLast(1), page => Assert.EndsWith($" tokens; context pack page {page.Page} of {pages.Count} · ask graph for pack with page: {page.Page + 1} for the next", page.Text, StringComparison.Ordinal));
-        Assert.EndsWith($" tokens; context pack page {pages.Count} of {pages.Count} · the last", pages[^1].Text, StringComparison.Ordinal);
-        Assert.Equal((int?)pages.Count, cut.Pages);
+        Assert.All(pages.Skip(1).SkipLast(1), page => Assert.EndsWith($" tokens; context pack page {page.Page} · more follows: ask graph for pack with page: {page.Page + 1} for the next", page.Text, StringComparison.Ordinal));
+        Assert.EndsWith($" tokens; context pack page {pages.Count} · the last", pages[^1].Text, StringComparison.Ordinal);
         Assert.Null(cut.Page(pages.Count + 1));
         Assert.Equal(nodes.Count, nodes.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(Pages(wide).SelectMany(page => page.Lines).Select(line => line.Id).OfType<string>().Order(StringComparer.Ordinal), nodes.Order(StringComparer.Ordinal));
@@ -551,7 +720,7 @@ public sealed class CodebaseContextPackTests
         var whole = CodebaseContextPack.Make(queries, new ContextPackRequest("`Order.Total`", All) { Tokens = Wide });
 
         Assert.False(whole.More);
-        Assert.Equal((int?)1, whole.Pages);
+        Assert.Null(whole.Page(2));
         Assert.Matches($"\n{whole.Nodes.Count} node\\(s\\), ~{whole.Tokens} of {Wide} tokens; nothing left out$", whole.Text);
     }
 
@@ -619,13 +788,12 @@ public sealed class CodebaseContextPackTests
     }
 
     /// <summary>
-    /// A pack of several pages says on every page, the first among them, how many nodes the read rule left out of the
-    /// whole walk - a node reached only far into the walk, past what page 1 holds, counted on page 1 too - for the pack is
-    /// laid whole before any page is written. Red where page 1 is written before the walk goes past it: it then counts
-    /// only the nodes left out so far, none here.
+    /// A page of a pack says how many nodes the read rule left out as far as its page was laid, and that it is so far: a node
+    /// reached only past what page 1 holds is not counted on page 1, which walks no further than it needs, and is on the
+    /// last. Red where page 1 is laid with every page after it.
     /// </summary>
     [Fact]
-    public async Task APackOfSeveralPages_SaysOnEveryPageHowManyTheReadRuleLeftOutOfTheWholeWalk()
+    public async Task APageOfAPack_SaysHowManyTheReadRuleLeftOutSoFar_AndTheLastOfTheWholeWalk()
     {
         // Far.Late calls the hub's last leaf, so the walk meets it only once it has gone through the hub's sixty callers.
         using var tree = await TreeAsync(
@@ -643,8 +811,9 @@ public sealed class CodebaseContextPackTests
 
         Assert.True(pages.Count > 1, pack.Text);
         Assert.DoesNotContain(Id(queries, "Demo.Hubs.Hub.C59"), pack.Nodes);
-        Assert.Equal(1, pack.Refused);
-        Assert.All(pages, page => Assert.EndsWith("; 1 in files the step may not read left out", page.Text, StringComparison.Ordinal));
+        Assert.Equal(0, pack.Refused);
+        Assert.DoesNotContain("left out", pack.Text, StringComparison.Ordinal);
+        Assert.EndsWith(" · the last; 1 in files the step may not read left out", pages[^1].Text, StringComparison.Ordinal);
         Assert.DoesNotContain(pages, page => page.Text.Contains("secret/", StringComparison.Ordinal));
     }
 
@@ -1107,19 +1276,103 @@ public sealed class CodebaseContextPackTests
         var changes = new CodebaseGraphChanges("base", ["src/Pricing/SeasonalDiscount.cs"], []);
 
         var request = new ContextPackRequest("`Order.Total`, `src/Checkout/Receipt.cs`, src/Pricing/LoyaltyDiscount.cs:9 and Charge", All) { Writes = Covered("src/Storage/**"), Changes = changes, Worked = [new(Id(queries, "Shop.Reports.SalesReport.Sales"), Edited: false)] };
-        var pack = CodebaseContextPack.Make(queries, request);
-        var none = CodebaseContextPack.Make(queries, request with { Tokens = 1 });
+        var near = CodebaseContextPack.NearOf(queries, request);
+        var bare = CodebaseContextPack.NearOf(queries, request with { Tokens = 1 });
 
         // A node of the pack, or of a working set given; then the rest by where it is and what it is called.
-        Assert.Equal(0, pack.Near.Of(queries.Card(Id(queries, "Shop.Orders.Order.Total"))));
-        Assert.Empty(none.Nodes);
-        Assert.Equal(0, none.Near.Of(queries.Card(Id(queries, "Shop.Reports.SalesReport.Sales"))));
-        Assert.Equal(1, none.Near.Of(queries.Card(Id(queries, "Shop.Storage.IOrderStore"))));
-        Assert.Equal(2, none.Near.Of(queries.Card(Id(queries, "Shop.Pricing.SeasonalDiscount"))));
-        Assert.Equal(3, none.Near.Of(queries.Card(Id(queries, "Shop.Checkout.Receipt"))));
-        Assert.Equal(3, none.Near.Of(queries.Card(Id(queries, "Shop.Checkout.IPaymentGateway.Charge"))));
-        Assert.Equal(3, none.Near.Of(queries.Card(Id(queries, "Shop.Pricing.LoyaltyDiscount.Apply"))));
-        Assert.Equal(GraphNearness.Far, none.Near.Of(queries.Card(Id(queries, "Shop.Reports.SalesReport"))));
+        Assert.Equal(0, near.Of(queries.Card(Id(queries, "Shop.Orders.Order.Total"))));
+        Assert.Empty(CodebaseContextPack.Make(queries, request with { Tokens = 1 }).Nodes);
+        Assert.Equal(0, bare.Of(queries.Card(Id(queries, "Shop.Reports.SalesReport.Sales"))));
+        Assert.Equal(1, bare.Of(queries.Card(Id(queries, "Shop.Storage.IOrderStore"))));
+        Assert.Equal(2, bare.Of(queries.Card(Id(queries, "Shop.Pricing.SeasonalDiscount"))));
+        Assert.Equal(3, bare.Of(queries.Card(Id(queries, "Shop.Checkout.Receipt"))));
+        Assert.Equal(3, bare.Of(queries.Card(Id(queries, "Shop.Checkout.IPaymentGateway.Charge"))));
+        Assert.Equal(3, bare.Of(queries.Card(Id(queries, "Shop.Pricing.LoyaltyDiscount.Apply"))));
+        Assert.Equal(GraphNearness.Far, bare.Of(queries.Card(Id(queries, "Shop.Reports.SalesReport"))));
+    }
+
+    /// <summary>
+    /// The nodes nearest a step's work are those page 1 of its pack lists, and those of the working sets it was given, though
+    /// the walk that finds them takes the prompt's words only as it comes to them: whether the words alone seed it, what the
+    /// work names fills the page, or both share it. Red where the words are taken too late, or never.
+    /// </summary>
+    [Theory]
+    [InlineData(3000)]
+    [InlineData(400)]
+    [InlineData(250)]
+    public async Task TheNearnessOfAWork_IsOfItsPacksFirstPage(int tokens)
+    {
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var worked = Id(queries, "Shop.Reports.SalesReport.Sales");
+        ContextPackRequest[] works =
+        [
+            new("the order's total and the discount of a season", All),
+            new("`Order.Total` and `src/Checkout/Receipt.cs`: the discount", All),
+            new("the receipt of a payment", All) { Writes = Covered("src/Storage/**"), Worked = [new(worked, Edited: true)] },
+            new("the receipt of a payment", All) { From = ContextPackFrom.Changes, Changes = new CodebaseGraphChanges("base", ["src/Pricing/SeasonalDiscount.cs"], []) },
+        ];
+
+        foreach (var work in works.Select(work => work with { Tokens = tokens }))
+        {
+            var near = CodebaseContextPack.NearOf(queries, work);
+            var listed = CodebaseContextPack.Make(queries, work).Nodes.Concat(work.Worked.Select(one => one.Id)).ToHashSet(StringComparer.Ordinal);
+
+            Assert.NotEmpty(listed);
+            Assert.Equal(listed.Order(StringComparer.Ordinal), queries.Nodes.Where(queries.IsWritten).Where(id => near.Of(queries.Card(id)) == 0).Order(StringComparer.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// Sources of a walk given later are asked for once, only as nothing at their most weight or above is left to settle, and
+    /// the walk is the one it is with them given at its beginning. Red where they are asked for at the beginning, or after a
+    /// place they should come before.
+    /// </summary>
+    [Fact]
+    public void AWalksLaterSources_AreAskedForOnlyWhereItComesToThem_AndChangeNothingOfItsOrder()
+    {
+        GraphWalked[] first = [new("a", 5, 0, 0), new("b", CodebaseContextPack.WordWeight, 1, 0), new("c", 0.5, 2, 0)];
+        GraphWalked[] later = [new("d", CodebaseContextPack.WordWeight, 3, 0), new("c", 1, 4, 0), new("e", 0.1, 5, 0)];
+        var asked = 0;
+
+        IEnumerable<GraphWalked> Walked(IEnumerable<GraphWalked> sources, Func<IEnumerable<GraphWalked>>? rest)
+            => CodebaseContextPack.Walk(sources, _ => [], impact: false, _ => true, _ => false, rest);
+
+        IEnumerable<GraphWalked> Later()
+        {
+            asked++;
+            return later;
+        }
+
+        Assert.Equal(["a", "b"], Walked(first, Later).Take(2).Select(reach => reach.Id));
+        Assert.Equal(0, asked);
+        Assert.Equal(["a", "b", "d", "c", "e"], Walked(first, Later).Select(reach => reach.Id));
+        Assert.Equal(1, asked);
+        Assert.Equal(Walked([.. first, .. later], null).Select(reach => (reach.Id, reach.Score)), Walked(first, Later).Select(reach => (reach.Id, reach.Score)));
+    }
+
+    /// <summary>How near a node is takes a walk to know: <c>find</c> asks it only of nodes that tie. Red where it is asked of every one found.</summary>
+    [Fact]
+    public async Task Find_AsksHowNearANodeIs_OnlyWhereNodesTie()
+    {
+        using var tree = await TreeAsync(("src/A.cs", "public class A\n{\n    public void Go()\n    {\n    }\n}\n"), ("src/B.cs", "public class B\n{\n    public void Go()\n    {\n    }\n\n    public void Stay()\n    {\n    }\n}\n"));
+        var queries = await QueriesAsync(tree);
+        var asked = 0;
+        var near = new GraphNearness(
+            () =>
+            {
+                asked++;
+                return ([], []);
+            },
+            path => path == "src/B.cs",
+            [],
+            []);
+
+        Assert.Equal(["B.Stay"], queries.Find("Stay", null, null, 10, 0, near).Cards.Select(card => card.Qualified));
+        Assert.Equal(0, asked);
+        Assert.Equal(["B.Go", "A.Go"], queries.Find("Go", null, null, 10, 0, near).Cards.Select(card => card.Qualified));
+        Assert.Equal(["B.Go", "A.Go"], queries.Find("Go", null, null, 10, 0, near).Cards.Select(card => card.Qualified));
+        Assert.Equal(1, asked);
     }
 
     [Fact]

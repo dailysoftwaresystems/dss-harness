@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -37,7 +39,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="fileSystem">Reads the main tree for the paths the items reuse and replace, and the directories it holds.</param>
 /// <param name="pathBudget">Reckons the paths of the worktree each item would get.</param>
 /// <param name="platform">This machine: its operating system, and how the tree's names compare.</param>
-public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget, IHostPlatform platform)
+/// <param name="gitClient">Lists the repository's trees here, whose builds say how long a path a build makes.</param>
+/// <param name="output">Told where they could not all be listed.</param>
+public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget, IHostPlatform platform, IGitClient gitClient, IHarnessOutput output)
 {
     /// <summary>The lists every work item has, beside its name and the paths it owns and must not touch.</summary>
     private static readonly string[] Lists = ["reuses", "creates", "replaces"];
@@ -55,6 +59,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// for whether two entries meet, a path the tree could not answer for counts as a directory; for what an item owns, as
     /// none.
     /// </param>
+    /// <param name="reserves">How long a path each variant's build makes below its build directory (<see cref="ReservesAsync"/>).</param>
     /// <param name="noItems">Whether a list of no work item is a problem: one that carries only what updates placed is not.</param>
     /// <param name="carried">
     /// The names of the work items earlier rounds of the run carry, which no item of the list may take: a work item is
@@ -73,7 +78,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// every check that opens no round and is handed no plan update - a recovery's.
     /// </param>
     /// <returns>Every problem of the plan, in the order of its items; none where it passes.</returns>
-    public IReadOnlyList<string> Check(IReadOnlyList<JsonNode?> items, HarnessContext context, string run, WorkflowDefinition definition, TreeDirectories startTree, bool noItems = true, FlowNames? carried = null, FlowNames? checkedBefore = null)
+    public IReadOnlyList<string> Check(IReadOnlyList<JsonNode?> items, HarnessContext context, string run, WorkflowDefinition definition, TreeDirectories startTree, PathReserves reserves, bool noItems = true, FlowNames? carried = null, FlowNames? checkedBefore = null)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(context);
@@ -136,9 +141,9 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
 
             var deepest = item.Owned.Select(pattern => Literal(pattern.Text).Length).DefaultIfEmpty(0).Max();
 
-            if (FlowRunPaths.TooLongAtStart(pathBudget, context, run, definition, platform.PlatformKey, deepest) is { } tooLong)
+            if (FlowRunPaths.TooLongAtStart(pathBudget, context, run, definition, platform.PlatformKey, reserves, deepest) is { } tooLong)
             {
-                problems.Add($"work item '{item.Name}' would work in paths too long for this machine - its worktree, with the copies its legs keep inside it and the deepest file it owns: {tooLong}");
+                problems.Add($"work item '{item.Name}' would work in paths too long for this machine - {tooLong.What}, and the deepest file it owns: {tooLong.Why}");
             }
 
             ListProblems(item, asNow ? context.Layout.MainCheckoutRoot : null, problems);
@@ -149,6 +154,16 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         HomeProblems(read, comparison, problems);
 
         return problems;
+    }
+
+    /// <summary>What <see cref="Check"/> counts each variant's build to make: read once for a check of any number of items, and not at all where this machine holds no path to a limit.</summary>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    public Task<PathReserves> ReservesAsync(HarnessContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        return pathBudget.Bounds(context.Config.Worktrees.PathLimit) ? PathReserves.ReadAsync(context, gitClient, fileSystem, platform, line => output.Warn("validate-plan", line), cancellationToken) : Task.FromResult(PathReserves.None);
     }
 
     /// <summary>What says a work item a round opens with takes the name <paramref name="name"/>, which an earlier round's item carries.</summary>
@@ -180,6 +195,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
     /// The names every instance of the work-item group carries, over every round: an added piece under one of them would
     /// make a second work item of a name the run knows one by - the one it would replace is done again by a changed piece.
     /// </param>
+    /// <param name="reserves">How long a path each variant's build makes below its build directory (<see cref="ReservesAsync"/>).</param>
     /// <param name="joined">
     /// The list the round opens with once the update is placed, as it was checked: the round's items less those a
     /// changed or a removed piece names, then each piece's item - or the pieces' items alone where the run has no round -
@@ -208,6 +224,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
         string run,
         WorkflowDefinition definition,
         TreeDirectories startTree,
+        PathReserves reserves,
         out IReadOnlyList<JsonNode?> joined,
         FlowNames? carried = null,
         FlowNames? opened = null,
@@ -298,6 +315,7 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             run,
             definition,
             startTree,
+            reserves,
             noItems: unopened is not null,
             carried: unopened?.Without(pieceNames),
             checkedBefore: CheckedBeforeOf(held, opened)));

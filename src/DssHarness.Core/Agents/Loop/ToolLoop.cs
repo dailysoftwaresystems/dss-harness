@@ -554,7 +554,7 @@ public sealed class ToolLoop(
             JoinLaterEntries();
 
             using var counting = _searchCounting;
-            using var runtime = _runtime = loop._tools.Open(run, events, run.NativeSearch is { } native ? (query, cancellationToken) => NativeSearchAsync(native, query, cancellationToken) : null);
+            await using var runtime = _runtime = loop._tools.Open(run, events, run.NativeSearch is { } native ? (query, cancellationToken) => NativeSearchAsync(native, query, cancellationToken) : null);
             var system = Masked(AgentPromptParts.SystemOf(run, AgentPromptParts.NewConversation(loop._goesOnWith, run)));
             var tools = provider.Tools(runtime.Tools);
             using var conversation = _conversation = StoredConversation.Open(
@@ -1992,7 +1992,7 @@ public sealed class ToolLoop(
             var slot = await lane.EnterAsync(
                 inputTokens,
                 Now.Model,
-                (wait, why) => Emit(new WaitingToRetry($"{what} waits for {why}", tried, of, wait, loop._clock.GetUtcNow() + wait)),
+                (wait, why) => Emit(wait is { } time ? new WaitingToRetry($"{what} waits for {why}", tried, of, time, loop._clock.GetUtcNow() + time) : new Notice($"{what} waits for {why}")),
                 token).ConfigureAwait(false);
 
             return (slot, null);

@@ -1464,7 +1464,7 @@ public sealed partial class SetUpServiceTests
         Assert.EndsWith(" exited 0. Then, met beside it: a line of it could not be told, or a process slot of it given back: the console has gone.", outcome.Message, StringComparison.Ordinal);
     }
 
-    private static (MachineDispatchQueue Queue, string Record, SlotPlace Other, ManualClock Clock) HeldByAnother(HarnessFactory harness, TempDirectory temp)
+    internal static (MachineDispatchQueue Queue, string Record, SlotPlace Other, ManualClock Clock) HeldByAnother(HarnessFactory harness, TempDirectory temp)
     {
         var record = temp.Combine(".state", "admission.json");
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));

@@ -214,7 +214,6 @@ public sealed partial class HelpTests
         var prose = Prose.Words(HelpText.Of("agent-clients").StandardOutput);
         var readme = Prose.Document("README.md");
         var architecture = Prose.Document("docs", "architecture.md");
-        var repairs = new DssHarness.Core.Agents.AgentOutput("o", "{}").MaxRepairs;
         static string Members(System.Text.Json.Nodes.JsonObject shape) => string.Join(", ", shape["properties"]!.AsObject().Select(member => member.Key));
         var (assumption, question) = (Members(DssHarness.Core.Agents.AgentEnvelope.Assumption()), Members(DssHarness.Core.Agents.AgentEnvelope.Question()));
 
@@ -238,8 +237,8 @@ public sealed partial class HelpTests
         Assert.Contains($"an answer the API ends for matching nothing of the format (`{unmet}`, {alone}", readme, StringComparison.Ordinal);
         Assert.Contains("and asks an answer that read as no JSON again in JSON alone - no tool offered, response_format a JSON object.", prose, StringComparison.Ordinal);
         Assert.Contains("and asks an answer that read as no JSON again in JSON alone - no tool offered, `response_format` a JSON object.", readme, StringComparison.Ordinal);
-        Assert.Contains($"An answer that does not read is sent back in the same conversation, {ReportText.Times(repairs)} at most, and the step is then InvalidOutput.", prose, StringComparison.Ordinal);
-        Assert.Contains($"An answer that does not read is sent back in the same conversation, {ReportText.Times(repairs)} at most, and the step is then `InvalidOutput`.", readme, StringComparison.Ordinal);
+        Assert.Contains("An answer that does not read is sent back in the same conversation, while its model has one of the step's retries left, and the step is then InvalidOutput. Those retries are one count for a model: an answer sent back because it does not read, one sent back that is no better, and a launch begun anew once the agent failed each take one, so with retries: 3 a model gives a first answer and three more at most that are no better, however they fail.", prose, StringComparison.Ordinal);
+        Assert.Contains("An answer that does not read is sent back in the same conversation, while its model has one of the step's retries left, and the step is then `InvalidOutput`. Those retries are one count for a model: an answer sent back because it does not read, one sent back that is no better, and a launch begun anew once the agent failed each take one, so with retries: 3 a model gives a first answer and three more at most that are no better, however they fail.", readme, StringComparison.Ordinal);
         const string kept = "An answer to one sent back gives only the members of its output that change, each whole: one it leaves out keeps its last value, as the message that sends it back says, on every client, and for a step taken up between two answers.";
         Assert.Contains(kept, prose, StringComparison.Ordinal);
         Assert.Contains(kept, readme, StringComparison.Ordinal);
@@ -247,8 +246,9 @@ public sealed partial class HelpTests
         // An answer that reads is held last to the checks that read it next, by their own rules, with no repair counted.
         const string corrected = "An answer that reads, but that a check the engine runs on it next finds wrong - a plan check over the items it "
             + "gives, a class closure over its record, each by that check's own rules - is sent back in the same conversation with what the "
-            + "check found, no repair counted, for as long as each answer is new; one that gives again an output it was sent back with is "
-            + "taken as given, for the check to record what is still wrong. An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message.";
+            + "check found, for as long as each answer has fewer problems than the best before it; one that has not is sent back where the step still has one of its retries, and else, as one that gives again an output it was sent back with, is taken as given, for the check to record what is still wrong. "
+            + "One that still cites a call that was never made ends the attempt as an answer that does not read, naming it, unless the check reads that itself. "
+            + "An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message.";
 
         Assert.Contains(corrected, prose, StringComparison.Ordinal);
         Assert.Contains(corrected, readme, StringComparison.Ordinal);

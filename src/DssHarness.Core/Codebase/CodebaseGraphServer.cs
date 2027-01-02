@@ -11,13 +11,14 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Space;
 
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// <c>query-codebase-graph --serve</c>: the checkout's own graph (<see cref="CheckoutGraph"/>) served to a person's own agent
-/// as an MCP server over the process's standard input and output (<see cref="AgentToolStdio"/>) - one tool, <c>graph</c>,
-/// with its read operations alone. The graph is loaded at the first call, never before a client that asks nothing, and
+/// as an MCP server over the process's standard input and output (<see cref="AgentToolStdio"/>) - <c>graph</c>,
+/// with its read operations alone, and beside it the two tools of <c>free-disk</c> (<see cref="FreeDiskTools"/>). The graph is loaded at the first call, never before a client that asks nothing, and
 /// synced before each answer.
 /// </summary>
 /// <param name="contextLoader">Finds the checkout.</param>
@@ -27,6 +28,7 @@ namespace DssHarness.Core.Codebase;
 /// <param name="platform">How the tree compares names.</param>
 /// <param name="identity">The version the server names itself by.</param>
 /// <param name="output">Tells, on standard error, where the graph is kept.</param>
+/// <param name="freeDisk">The list of what may go from the person's disk, and the deletion they decide; none where only the graph is served.</param>
 public sealed class CodebaseGraphServer(
     IHarnessContextLoader contextLoader,
     ICodebaseGraphService graph,
@@ -34,7 +36,8 @@ public sealed class CodebaseGraphServer(
     IFileSystem fileSystem,
     IHostPlatform platform,
     IToolIdentityProvider identity,
-    IHarnessOutput output) : IUseCase
+    IHarnessOutput output,
+    FreeDiskTools? freeDisk = null) : IUseCase
 {
     /// <summary>The option that asks for the server.</summary>
     public const string Option = "--serve";
@@ -69,9 +72,24 @@ public sealed class CodebaseGraphServer(
         output.Info(CodebaseGraphQueryService.CommandName, $"graph: {checkout.Directory}");
 
         using var tools = new GraphAlone(checkout, identity.Current.Version);
-        await new AgentToolStdio(new AgentToolServer(tools)).RunAsync(input, replies, cancellationToken).ConfigureAwait(false);
+        var person = new McpPerson();
+        var free = freeDisk is null ? null : await freeDisk.ForAsync(person, identity.Current.Version, cancellationToken).ConfigureAwait(false);
+        await new AgentToolStdio(new AgentToolServer(free is null ? tools : new Both(tools, free)), person).RunAsync(input, replies, cancellationToken).ConfigureAwait(false);
 
         return CommandOutcome.Ok("the client closed its input") with { Quiet = true };
+    }
+
+    /// <summary>The tools of two servers as one's.</summary>
+    /// <param name="first">The first's, told first.</param>
+    /// <param name="second">The second's.</param>
+    private sealed class Both(IServedTools first, IServedTools second) : IServedTools
+    {
+        public IReadOnlyList<AgentToolDefinition> Tools { get; } = [.. first.Tools, .. second.Tools];
+
+        public string ToolVersion => first.ToolVersion;
+
+        public Task<AgentToolCallResult> ServeAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
+            => (first.Tools.Any(tool => tool.Name == call.Name) ? first : second).ServeAsync(call, cancellationToken);
     }
 
     /// <summary>The checkout's graph as the one tool a server serves.</summary>

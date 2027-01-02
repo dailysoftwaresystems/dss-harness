@@ -219,6 +219,7 @@ public sealed partial class AgentToolRuntimeTests
         {
             ("export-workflow", "it writes a file"),
             ("write-anchor", "it writes the tree, which the file tools do"),
+            ("check", "it asks a remote and GitHub with the person's own credential, for a run a person starts"),
             ("follow-submodules", "it commits and pushes, with the person's own credential"),
             ("check-ci-legs", "it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI"),
             ("read-ci-failures", "it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI"),

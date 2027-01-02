@@ -184,6 +184,9 @@ public sealed class RobotsTxt
         /// </summary>
         public bool Matches(string path)
         {
+            // Each character of the path looked through is a step.
+            Work.Steps(Runs[0].Length);
+
             if (!path.StartsWith(Runs[0], StringComparison.Ordinal))
             {
                 return false;
@@ -200,6 +203,8 @@ public sealed class RobotsTxt
             {
                 var found = path.IndexOf(Runs[run], at, StringComparison.Ordinal);
 
+                Work.Steps((found < 0 ? path.Length : found + Runs[run].Length) - at);
+
                 if (found < 0)
                 {
                     return false;
@@ -210,9 +215,15 @@ public sealed class RobotsTxt
 
             var last = Runs[^1];
 
-            return Anchored
-                ? path.Length - last.Length >= at && path.EndsWith(last, StringComparison.Ordinal)
-                : path.IndexOf(last, at, StringComparison.Ordinal) >= 0;
+            if (Anchored)
+            {
+                Work.Steps(last.Length);
+                return path.Length - last.Length >= at && path.EndsWith(last, StringComparison.Ordinal);
+            }
+
+            var ends = path.IndexOf(last, at, StringComparison.Ordinal);
+            Work.Steps((ends < 0 ? path.Length : ends + last.Length) - at);
+            return ends >= 0;
         }
     }
 

@@ -46,7 +46,8 @@ public static partial class HelpTopics
             + "library's signature says it makes one, as a container's registration and a deserializer do, and where the library is known to make one, as a "
             + "test framework does a fixture; what else a library makes by reflection chooses no test. C# is bound by the compiler of the .NET SDK its build "
             + "runs, from .NET SDK 10 on: that is the SDK that builds it, and a project may still target net8.0 or .NET Framework. Where a global.json names an older SDK, nothing says what the code names, as below, and the "
-            + "leg's line names that SDK. A test of a runner another leg has is that leg's.");
+            + "leg's line names that SDK. What a test file of JavaScript, TypeScript, Python, Dart or Pest runs as it is loaded, as a describe's body, may stop every test of it alike: where the changes come to such code and to none "
+            + "of the file's tests, the first of them runs, one its code says may be skipped only where no other is. A test of a runner another leg has is that leg's.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -103,8 +104,13 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "Each leg's line says how many of its units were chosen of how many it listed, and how many of its tests they hold - "
-            + "all of which run - or that it ran whole, and why. The list is read a page at a time, while the run works and after:");
+            "Of a unit that holds several tests the runner is given the ones the changes reach, and those named for the item, where it can be given one alone: a .NET runner its methods. "
+            + "A name that is the unit's own names all of it. Where the runner is given no less than the unit - a file, as jest is, or a class, as PHPUnit is - or lists no test by the name the graph knows, all of the unit runs, and the leg's line says of how many units that is so, and why.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Each leg's line says how many of its units were chosen of how many it listed, and how many of its tests run, "
+            + "or that it ran whole, and why. The list is read a page at a time, while the run works and after:");
         builder.AppendLine();
         builder.AppendLine($"  {ToolPackage.Command} {RunStateService.CommandName} <run> --raw {RunStateService.RawAffected} [--legs a,b] [--lines 50] [--from <next>]");
         builder.AppendLine();

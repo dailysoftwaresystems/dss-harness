@@ -932,6 +932,35 @@ public sealed class CSharpBoundClosureTests
     }
 
     /// <summary>
+    /// The constant a buffer's bound names is found where the compiler answers of no name there, in work linear in the buffers of a file and the names asked of: where its bounds stand is looked for once a
+    /// file. Red where it is looked for at each name.
+    /// </summary>
+    [Fact]
+    public void WhatTheBoundsOfAFilesBuffersName_IsFoundInWorkLinearInThem()
+    {
+        var framework = CSharpTrees.Framework.Select(path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path)).ToList();
+
+        LinearWork.Holds(
+            size =>
+            {
+                var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+                    $"public unsafe struct Rows\n{{\n    public const int Size = 4;\n{string.Concat(Enumerable.Range(0, size).Select(at => $"    public fixed byte Row{at}[Size];\n"))}}}\n",
+                    cancellationToken: TestContext.Current.CancellationToken);
+                var model = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("rows", [tree], framework, new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true))
+                    .GetSemanticModel(tree);
+                var names = tree.GetRoot(TestContext.Current.CancellationToken).DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Where(name => name.Identifier.ValueText == "Size").ToList();
+
+                return () =>
+                {
+                    Assert.Equal(size, names.Count);
+                    Assert.All(names, name => Assert.Equal("Rows.Size", CSharpBinder.Named(model, name).Symbol?.ToDisplayString()));
+                };
+            },
+            10,
+            "what the bounds of a file's buffers name");
+    }
+
+    /// <summary>
     /// A call of another project's member is bound to its declaration in that project's file, through the referencing build's
     /// compilation of it - where that file is not bound again, to the node its record holds of the assembly the member is of.
     /// </summary>

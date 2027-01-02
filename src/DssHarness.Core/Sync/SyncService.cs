@@ -577,7 +577,8 @@ public sealed partial class SyncService(
     Agents.Isolation.IAgentIsolation isolation,
     Platform.IWindowsPlaces windows,
     RunLock runLock,
-    Hosts.TreeMachines machines) : ISyncService
+    Hosts.TreeMachines machines,
+    TimeProvider? clock = null) : ISyncService
 {
     /// <summary>The command this service reports under.</summary>
     public const string CommandName = "sync";
@@ -595,6 +596,7 @@ public sealed partial class SyncService(
     private readonly Agents.Isolation.IAgentIsolation _isolation = isolation ?? throw new ArgumentNullException(nameof(isolation));
     private readonly Platform.IWindowsPlaces _windows = windows ?? throw new ArgumentNullException(nameof(windows));
     private readonly RunLock _runLock = runLock ?? throw new ArgumentNullException(nameof(runLock));
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Hosts.TreeMachines _machines = machines ?? throw new ArgumentNullException(nameof(machines));
 
     /// <summary>The one reading a command's hosts are synced from: made by the first that needs it, and let go with the command.</summary>
@@ -670,7 +672,7 @@ public sealed partial class SyncService(
         // without cmake is still where a runner that builds nothing runs, and where its artifacts go.
         // A sync reaches hosts only: this run's own legs work where they always do.
         var report = await _legsService
-            .CheckAsync(directory, legNames, Legs.LegWorkload.Copy, here: null, local: Legs.LocalTrees.InPlace, cancellationToken: cancellationToken)
+            .CheckAsync(directory, legNames, Legs.LegWorkload.Copy, here: null, local: Legs.LocalTrees.InPlace, placing: new Legs.LegPlacing(CommandName, carrying.Count > 0 || pull.Count > 0 ? Legs.LegUses.Tree : Legs.LegUses.Refreshes), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         var hosts = report.Placements
@@ -715,6 +717,9 @@ public sealed partial class SyncService(
         using var reading = new OneReading();
         var pulled = 0;
 
+        // One for each host, for all this command asks of it: its places, its listing, its files, its copy.
+        await using var transports = new CommandTransports(_transportFactory);
+
         // What a carry asks each copy before it writes there, and which it asked that have not said what they hold of the run.
         var questions = new CarryQuestions(carrying, options.DryRun);
 
@@ -726,7 +731,7 @@ public sealed partial class SyncService(
             // takes over one, so a host that has no copy is answered for here rather than after the
             // files have gone to the hosts listed before it.
             var (unreachable, carriedInto) = carrying.Count > 0
-                ? await CopiesToCarryIntoAsync(hosts, context, questions, cancellationToken).ConfigureAwait(false)
+                ? await CopiesToCarryIntoAsync(hosts, transports, context, questions, cancellationToken).ConfigureAwait(false)
                 : ([], []);
 
             if (unreachable.Count > 0)
@@ -753,7 +758,7 @@ public sealed partial class SyncService(
             // hides is read: no places, and each host says what it would bring back.
             var expands = pull.Any(SyncPull.NamesADirectory);
             var hiddenOn = pull.Count > 0 && (!options.DryRun || expands)
-                ? await HiddenOnAsync(hosts, context, cancellationToken).ConfigureAwait(false)
+                ? await HiddenOnAsync(hosts, transports, context, cancellationToken).ConfigureAwait(false)
                 : null;
 
             // Every host's pull is listed - one listing a host, each directory named listed by the host that holds it - before
@@ -768,7 +773,7 @@ public sealed partial class SyncService(
                 ? null
                 : hosts.ToDictionary(
                     host => host.Host,
-                    host => new PullFrom(_transportFactory.For(host), CopyOf(context, host), hiddenOn?[host.Host].Places ?? [])
+                    host => new PullFrom(transports.For(host), CopyOf(context, host), hiddenOn?[host.Host].Places ?? [])
                     {
                         SaysWhatRuns = hiddenOn?[host.Host].KeepsExecutable is true,
                         Under = options.PullByHost ? $"{host.Host.KindName}/{host.Host.Name}" : null,
@@ -809,7 +814,7 @@ public sealed partial class SyncService(
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var destination = CopyOf(context, host);
-                var transport = _transportFactory.For(host);
+                var transport = transports.For(host);
 
                 if (carrying.Count > 0)
                 {
@@ -897,7 +902,13 @@ public sealed partial class SyncService(
                 // moments of a tree that moved in between.
                 reading.Source ??= await ReadSourceAsync(context.Layout.RepositoryRoot, cancellationToken).ConfigureAwait(false);
 
-                var result = await SyncAsync(reading.Source, transport, destination, options, cancellationToken).ConfigureAwait(false);
+                var result = await AgainWhereLostAsync(
+                        HostOutageStage.Sync,
+                        host.Host,
+                        $"the sync of '{destination}' to {host.Host}",
+                        token => SyncAsync(reading.Source, transport, destination, options, token),
+                        cancellationToken)
+                    .ConfigureAwait(false);
 
                 if (result.RequiresAdoption)
                 {
@@ -907,6 +918,11 @@ public sealed partial class SyncService(
                 if (result.OverTheBound is { } bound)
                 {
                     overTheBound.Add($"{host.Host}: {bound}");
+                }
+
+                if (!options.DryRun)
+                {
+                    LeftOn(context, report, host.Host);
                 }
 
                 details.Add($"{host.Host}: {destination}");
@@ -957,6 +973,15 @@ public sealed partial class SyncService(
         // this tree, which is the one thing neither of them did.
         return FailedCheck(report, Summary(options, hosts.Count, pull, pulled), context, details)
             ?? CommandOutcome.Ok(Summary(options, hosts.Count, pull, pulled), details);
+    }
+
+    /// <summary>Keeps that the legs of <paramref name="report"/> placed on <paramref name="host"/> that name none have their tree there, for a run on what is staged.</summary>
+    private void LeftOn(HarnessContext context, Legs.LegsReport report, Hosts.HostId host)
+    {
+        foreach (var leg in report.Placements.Where(placement => placement.Host?.Host == host && Legs.LegPlacement.Named(context.Config, placement.Leg.Leg) is null).Select(placement => placement.Leg.Leg))
+        {
+            _legsService.Machines?.Left(Legs.LegTrees.Here(context, leg, here: null), Build.VariantKey.For(context.Config, leg, leg.Os).DirectoryName, host.ToString(), builds: false);
+        }
     }
 
     /// <summary>
@@ -1470,9 +1495,14 @@ public sealed partial class SyncService(
                 source.Submodules.RecordedIn(string.Empty))
             .ConfigureAwait(false);
 
-        // Throws when the copy does not match, so reaching the next line is what verified means.
-        await VerifyAsync(transport, destinationRoot, files, exclusions, Carrying.Tree, cancellationToken)
-            .ConfigureAwait(false);
+        // Throws when the copy does not match, so reaching the next line is what verified means. A copy whose files, read
+        // above under the lock this sync holds, are the tree's already was shown to match by that reading: nothing was
+        // carried into it since, and every file of it is not read a second time to say so again.
+        if (created || !plan.IsUpToDate || submodules.Changes)
+        {
+            await VerifyAsync(transport, destinationRoot, files, exclusions, Carrying.Tree, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         // Marked finished only once the copy has been shown to be one, which is why this sits after
         // the verification and not before it. A takeover whose verification failed never reaches
@@ -1572,6 +1602,7 @@ public sealed partial class SyncService(
                     transport,
                     destinationRoot,
                     pack,
+                    () => transport.BeginHistoryAsync(destinationRoot, submodule: null, pack.Name, pack.Bytes, (int)SyncServe.LargestBatch, cancellationToken),
                     (offset, piece) => transport.SendHistoryAsync(destinationRoot, pack.Name, offset, piece, cancellationToken),
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -1642,12 +1673,45 @@ public sealed partial class SyncService(
     /// <summary>What a repository a sync removes from a copy is, said after its place.</summary>
     private const string RepositoryOfNone = "the repository a sync made there, where this tree has none now";
 
-    /// <summary>Reads <paramref name="pack"/> back a piece at a time, each no larger than a batch of files is and given to <paramref name="send"/> with where it starts.</summary>
-    private async Task InPiecesAsync(ISyncTransport transport, string destinationRoot, Git.GitHistoryPack pack, Func<long, byte[], Task> send, CancellationToken cancellationToken)
+    /// <summary>
+    /// <paramref name="work"/> at <paramref name="host"/>, made again on the one schedule of a host lost under it
+    /// (<see cref="HostOutages.StageAsync{T}"/>), as a run's own sync is: what a lost connection had carried is there, and it goes on
+    /// from that. Each wait is said; a file the connection was lost within is asked after by its pieces' hashes.
+    /// </summary>
+    private Task<T> AgainWhereLostAsync<T>(HostOutageStage stage, HostId host, string subject, Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken)
+        => HostOutages.StageAsync(
+            new HostStage(stage, host, new HostWork(subject), line => _output.Warn(CommandName, $"{host}: {line}"), _ => { })
+            {
+                MadeAgain = "goes on, once the request lost before has ended on the host",
+            },
+            work,
+            _clock,
+            cancellationToken);
+
+    /// <summary>
+    /// What a pull or a carry asks a host's copy before a file crosses - its places, its listing, what it holds - asked again where
+    /// the host was lost under it, as the files that follow are (<see cref="AgainWhereLostAsync"/>).
+    /// </summary>
+    private Task<T> QuestionAsync<T>(ISyncTransport transport, Func<CancellationToken, Task<T>> asked, CancellationToken cancellationToken)
+        => AgainWhereLostAsync(HostOutageStage.Ask, transport.Host, $"what {transport.Host} says of its copy", asked, cancellationToken);
+
+    /// <summary>What says how much of <paramref name="what"/> has crossed to or from <paramref name="host"/>, while it does.</summary>
+    private PiecesCrossed CrossingOf(HostId host, string what) => new(_output, _clock, CommandName, $"{host}: {what}");
+
+    /// <summary>
+    /// Reads <paramref name="pack"/> back a piece at a time, each no larger than a batch of files is and given to <paramref name="send"/>
+    /// with where it starts - but for the first ones of a pack larger than a piece that <paramref name="begin"/> says are held
+    /// there already, each by its hash, since a carrying that lost its connection sent them.
+    /// </summary>
+    private async Task InPiecesAsync(ISyncTransport transport, string destinationRoot, Git.GitHistoryPack pack, Func<Task<PiecesHeld>> begin, Func<long, byte[], Task> send, CancellationToken cancellationToken)
     {
         try
         {
             using var reading = _fileSystem.OpenRead(pack.File);
+
+            var crossing = CrossingOf(transport.Host, $"the history of '{destinationRoot}'");
+            var held = pack.Bytes > SyncServe.LargestBatch ? (await begin().ConfigureAwait(false)).Hashes : [];
+            var at = 0;
 
             // The first piece is what clears whatever an earlier pack left aside; a pack is never empty, holding its
             // header and its checksum where it holds nothing else.
@@ -1656,9 +1720,20 @@ public sealed partial class SyncService(
                 var piece = new byte[(int)Math.Min(SyncServe.LargestBatch, pack.Bytes - sent)];
 
                 await reading.ReadExactlyAsync(piece, cancellationToken).ConfigureAwait(false);
-                await send(sent, piece).ConfigureAwait(false);
+
+                // The first that is not held as it is begins what is sent: every piece after it follows it.
+                if (at < held.Count && string.Equals(held[at], FileContentHash.Of(piece), StringComparison.Ordinal))
+                {
+                    at++;
+                }
+                else
+                {
+                    held = [];
+                    await send(sent, piece).ConfigureAwait(false);
+                }
 
                 sent += piece.Length;
+                crossing.Crossed(sent, pack.Bytes);
             }
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -1686,18 +1761,36 @@ public sealed partial class SyncService(
     public Task<SyncSource> ReadCommittedSourceAsync(string sourceRoot, CommittedHarness committed, CancellationToken cancellationToken = default)
         => ReadAsync(sourceRoot, committed ?? throw new ArgumentNullException(nameof(committed)), cancellationToken);
 
-    /// <summary>Those of <paramref name="repositories"/>, directories of the tree at <paramref name="root"/> that hold a <c>.git</c>, that are linked worktrees of the tree's own repository in which its index tracks no file: one with files of the tree in it is carried as ever.</summary>
-    private Task<IReadOnlyList<string>> LinkedWorktreesInAsync(string root, IReadOnlyList<string> repositories, CancellationToken cancellationToken)
-        => SyncRefusals.AskedOfTheTreeAsync<IReadOnlyList<string>>(
+    /// <summary>Which of the directories of a tree that hold a <c>.git</c> of their own are no repository a copy is given.</summary>
+    /// <param name="Ours">Linked worktrees of the tree's own repository.</param>
+    /// <param name="Others">Checkouts of other repositories (<see cref="OtherCheckouts"/>).</param>
+    /// <param name="Files">
+    /// Those whose <c>.git</c> file no git of the tool's is led by, as isolated work may have written it: their files are the tree's, and
+    /// cross as files. Refused instead, one would hold every copy of the tree for as long as it stands there.
+    /// </param>
+    private sealed record TreesInside(IReadOnlyList<string> Ours, IReadOnlyList<string> Others, IReadOnlyList<string> Files);
+
+    /// <summary>
+    /// What each of <paramref name="repositories"/>, directories of the tree at <paramref name="root"/> that hold a <c>.git</c>, is
+    /// that a copy is given no repository for. One in which the tree's index tracks a file is carried as ever, and so is one of
+    /// another repository that the index records itself, a submodule, or that stands in a repository inside the tree, whose index may.
+    /// </summary>
+    private Task<TreesInside> TreesInsideAsync(string root, IReadOnlyList<string> repositories, CancellationToken cancellationToken)
+        => SyncRefusals.AskedOfTheTreeAsync(
             root,
             async () =>
             {
+                var (ours, others, files) = (new List<string>(), new List<string>(), new List<string>());
+
                 if (repositories.Count == 0)
                 {
-                    return [];
+                    return new TreesInside(ours, others, files);
                 }
 
-                var linked = new List<string>();
+                var pins = _gitClient.Pins;
+
+                // Those no git of the tool's is led by: what each is taken for otherwise is weighed first.
+                var refused = new HashSet<string>(StringComparer.Ordinal);
 
                 try
                 {
@@ -1705,9 +1798,32 @@ public sealed partial class SyncService(
 
                     foreach (var path in repositories)
                     {
-                        if ((await NestedRepository.AtAsync(_fileSystem, Path.Combine(root, path), cancellationToken).ConfigureAwait(false)).IsLinkedWorktreeOf(_fileSystem, common))
+                        var whole = Path.Combine(root, path);
+                        var nested = await NestedRepository.AtAsync(_fileSystem, whole, cancellationToken).ConfigureAwait(false);
+
+                        if (nested.IsLinkedWorktreeOf(_fileSystem, pins, common))
                         {
-                            linked.Add(path);
+                            ours.Add(path);
+                            continue;
+                        }
+
+                        if (_fileSystem.KindOf(Path.Combine(whole, GitFile.Name)) != PathKind.File)
+                        {
+                            continue;
+                        }
+
+                        if (pins?.Above(whole, _fileSystem).Refused is not null)
+                        {
+                            refused.Add(path);
+                        }
+
+                        if (OtherCheckouts.Is(_fileSystem, pins, root, common, nested))
+                        {
+                            others.Add(path);
+                        }
+                        else if (refused.Contains(path))
+                        {
+                            files.Add(path);
                         }
                     }
                 }
@@ -1716,24 +1832,45 @@ public sealed partial class SyncService(
                     throw SyncRefusals.Unread("which repositories in the tree are worktrees of its own could not be looked at", ex);
                 }
 
-                if (linked.Count == 0)
+                if (ours.Count == 0 && others.Count == 0)
                 {
-                    return linked;
+                    return new TreesInside(ours, others, files);
                 }
 
                 // An entry at the directory itself is a submodule's; a file below it is this tree's own, whatever stands there.
                 // Every entry, in any case: the index may spell the directory otherwise than the disk does.
                 var holding = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var recorded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 foreach (var entry in await _gitClient.ListIndexAsync(root, cancellationToken).ConfigureAwait(false))
                 {
+                    recorded.Add(entry.Path);
+
                     for (var at = entry.Path.LastIndexOf('/'); at > 0 && holding.Add(entry.Path[..at]); at = entry.Path.LastIndexOf('/', at - 1))
                     {
                         // Each directory above it once: one already held has those above it held too.
                     }
                 }
 
-                return [.. linked.Where(path => !holding.Contains(path))];
+                var standing = repositories.Except(others).ToHashSet(StringComparer.Ordinal);
+                var left = others.Where(path => !holding.Contains(path) && !recorded.Contains(path) && !StandsInOne(path)).ToList();
+
+                files.AddRange(others.Except(left).Where(refused.Contains));
+
+                return new TreesInside([.. ours.Where(path => !holding.Contains(path))], left, files);
+
+                bool StandsInOne(string path)
+                {
+                    for (var at = path.LastIndexOf('/'); at > 0; at = path.LastIndexOf('/', at - 1))
+                    {
+                        if (standing.Contains(path[..at]))
+                        {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                }
             });
 
     /// <summary>The one reading of a tree a sync carries: its own <see cref="HarnessLayout.DirectoryName"/>, or <paramref name="committed"/>'s where one is given.</summary>
@@ -1757,15 +1894,17 @@ public sealed partial class SyncService(
                 {
                     var excluded = await ExclusionsAsync(context, cancellationToken).ConfigureAwait(false);
 
-                    // Before the tree is read, because it is about this tree and costs nothing.
-                    await excluded.RefuseWhenNoLongerIgnoredAsync(_gitClient, root, cancellationToken).ConfigureAwait(false);
-
                     // With the files, so each copy's HEAD is the commit these files were read at, whatever is committed while
-                    // the copies are made; and, beside it, how many of the paths the copies are given git calls changed since.
+                    // the copies are made; and, of the same git, how many of the paths the copies are given it calls changed since.
+                    var (status, head) = await _gitClient.ReadStatusAtHeadAsync(root, cancellationToken).ConfigureAwait(false);
+
+                    // Before the tree is read, because it is about this tree and costs nothing.
+                    await excluded.RefuseWhenNoLongerIgnoredAsync(_gitClient, root, status, cancellationToken).ConfigureAwait(false);
+
                     return (
                         excluded,
-                        await _gitClient.DescribeHistoryAsync(root, context.Config.Sync.WholeHistory, cancellationToken).ConfigureAwait(false),
-                        await _gitClient.ReadStatusAsync(root, cancellationToken).ConfigureAwait(false));
+                        await _gitClient.DescribeHistoryAsync(root, head, context.Config.Sync.WholeHistory, cancellationToken).ConfigureAwait(false),
+                        status);
                 })
             .ConfigureAwait(false);
 
@@ -1775,27 +1914,52 @@ public sealed partial class SyncService(
         var rooted = exclusions.SearchRootedEntries(_fileSystem, root);
         var files = await _manifestBuilder.BuildSettledAsync(root, exclusions.IsWithheldFromTransfer, rooted, cancellationToken).ConfigureAwait(false);
 
-        // Another worktree of this repository inside the tree is a tree of its own, as a build's inputs have it: left behind, said,
-        // and left alone in a copy that has one of an earlier sync.
-        var linked = await LinkedWorktreesInAsync(root, files.Repositories, cancellationToken).ConfigureAwait(false);
+        // Another worktree of this repository inside the tree is a tree of its own, as a build's inputs have it, and so is the
+        // checkout of a repository that stands elsewhere: left behind, said, and left alone in a copy that has one of an earlier sync.
+        var inside = await TreesInsideAsync(root, files.Repositories, cancellationToken).ConfigureAwait(false);
 
-        if (linked.Count > 0)
+        if (inside.Ours is [_, ..] linked)
         {
             _output.Info(
                 CommandName,
-                $"{Names.All([.. linked.Select(path => $"'{ReportText.Printable(path)}'")])} left behind: {(linked.Count == 1 ? "a worktree" : "worktrees")} of this repository of "
+                $"{Named(linked)} left behind: {(linked.Count == 1 ? "a worktree" : "worktrees")} of this repository of "
                 + "its own, no part of this tree, and no copy is given another tree of it");
-            exclusions = exclusions.With(linked);
+        }
+
+        if (inside.Others is [_, ..] others)
+        {
+            _output.Info(
+                CommandName,
+                $"{Named(others)} left behind: {(others.Count == 1 ? "the checkout of a repository that stands" : "checkouts of repositories that stand")} elsewhere, no part of this tree");
+        }
+
+        if (inside.Files is [_, ..] plain)
+        {
+            _output.Warn(
+                CommandName,
+                $"{Named(plain)} {(plain.Count == 1 ? "crosses" : "cross")} as plain files, without history: the .git file there names a git directory that isolated work of a "
+                + "command that still runs may have chosen, so no git is led by it");
+            files = files with { Repositories = [.. files.Repositories.Except(plain)] };
+        }
+
+        if (inside.Ours.Count + inside.Others.Count > 0)
+        {
+            exclusions = exclusions.With([.. inside.Ours, .. inside.Others]);
             files = files.Without(exclusions.IsWithheldFromTransfer) with { Repositories = [.. files.Repositories.Where(path => !exclusions.IsWithheldFromTransfer(path))] };
         }
 
+        static string Named(IReadOnlyList<string> paths) => Names.All([.. paths.Select(path => $"'{ReportText.Printable(path)}'")]);
+
         var repositories = files.Repositories;
+
+        // Listed once, for what it says of each file and of each submodule.
+        var index = await SyncRefusals.AskedOfTheTreeAsync(root, () => _gitClient.ListIndexAsync(root, cancellationToken)).ConfigureAwait(false);
 
         // Whether each file can be run as git itself says it here: by the file's own bit where git trusts it, and by the index
         // where it does not - a tree on Windows, whose script would otherwise reach a Linux host as one nothing there may start -
         // a submodule's by its own.
         var recorded = await SyncRefusals.AskedOfTheTreeAsync(
-            root, () => _gitClient.RecordedExecutableAsync(root, files.Repositories, cancellationToken)).ConfigureAwait(false);
+            root, () => _gitClient.RecordedExecutableAsync(root, index, files.Repositories, cancellationToken)).ConfigureAwait(false);
         var configurationExecutable = recorded is null ? configuration.Executable : recorded.Runs(HarnessLayout.ConfigFileRelative, files.NamesIgnoreCase);
 
         if (recorded is not null)
@@ -1828,6 +1992,7 @@ public sealed partial class SyncService(
                 _fileSystem,
                 _identity,
                 root,
+                index,
                 files,
                 repositories,
                 exclusions,
@@ -1958,7 +2123,7 @@ public sealed partial class SyncService(
         {
             throw GitFailure.Of(
                 $"What git ignores in '{root}' could not be listed, so a sync cannot tell which files are "
-                + $"local to this machine: {result.FailureSentence}");
+                + $"local to this machine: {result.FailureSentence}", met: result);
         }
 
         // Each name as git gives it, less the slash that marks a directory. Trimmed as well, a name
@@ -2008,7 +2173,7 @@ public sealed partial class SyncService(
     /// a host's mounts reach this machine's places cannot be told (<see cref="HarnessExit.Refused"/>) - this machine's said
     /// with the hosts that reach it; or a host could not answer.
     /// </exception>
-    private async Task<IReadOnlyDictionary<HostId, SyncHiddenAnswer>> HiddenOnAsync(IReadOnlyList<HostReport> hosts, HarnessContext context, CancellationToken cancellationToken)
+    private async Task<IReadOnlyDictionary<HostId, SyncHiddenAnswer>> HiddenOnAsync(IReadOnlyList<HostReport> hosts, CommandTransports transports, HarnessContext context, CancellationToken cancellationToken)
     {
         var reaching = hosts.Select(host => host.Host).Where(host => host.Kind.ReachesThisMachinesFiles()).ToList();
         var here = reaching.Count > 0 ? await HiddenHereAsync(reaching, context, cancellationToken).ConfigureAwait(false) : null;
@@ -2018,19 +2183,18 @@ public sealed partial class SyncService(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var transport = _transportFactory.For(host);
+            var transport = transports.For(host);
             var copy = CopyOf(context, host);
             IReadOnlyList<IsolatedPath> mounted = [];
 
             if (here is { Places.Count: > 0 } && host.Host.Kind.ReachesThroughItsMounts())
             {
-                var mounts = await transport.MountsAsync(copy, cancellationToken).ConfigureAwait(false);
+                var mounts = await QuestionAsync(transport, token => transport.MountsAsync(copy, token), cancellationToken).ConfigureAwait(false);
 
                 mounted = WindowsMountReach.Of(host.Host.ToString(), mounts, here.WholeByShortNames, _fileSystem, _windows);
             }
 
-            hidden[host.Host] = await transport
-                .HiddenAsync(copy, host.Host.HandedTo(here?.Places ?? [], mounted), cancellationToken)
+            hidden[host.Host] = await QuestionAsync(transport, token => transport.HiddenAsync(copy, host.Host.HandedTo(here?.Places ?? [], mounted), token), cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -2435,15 +2599,38 @@ public sealed partial class SyncService(
             _output.Info(CommandName, $"{transport.Host}: bringing back {ReportText.Counted(listed.Files.Count, "file")}, {DiskSpace.Size(bytes)} listed, into '{destinationRoot}'");
         }
 
+        // The files read ahead of where they go: as many small ones as a piece holds come with one answer.
+        var ahead = new Queue<SyncFilePiece>();
+
         foreach (var path in listed.Files)
         {
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                // Checked against the hash the far side took before sending, inside PullFileAsync, and again once it
-                // is written here.
-                await CopyVerifiedAsync(transport, sourceRoot, path, hidden, _localTransport, destinationRoot, source.Landed(path), transport.PieceBytes, source.SaysWhatRuns, placing: null, cancellationToken).ConfigureAwait(false);
+                // Checked against the hash the far side took before sending, inside the read, and again once it is written here.
+                // Read again where the host was lost under it; a large one goes on from the pieces that lie here already.
+                await AgainWhereLostAsync(
+                        HostOutageStage.BringBack,
+                        transport.Host,
+                        $"the read of '{path}' from {transport.Host}",
+                        async token =>
+                        {
+                            if (ahead.Count == 0)
+                            {
+                                string[] asked = [.. listed.Files.Skip(brought.Count).Take(SyncServe.MostFilesInABatch)];
+
+                                ahead = new(await ToCopyAsync(transport, path, _localTransport, () => transport.PullFilesAsync(sourceRoot, asked, transport.PieceBytes, hidden, token)).ConfigureAwait(false));
+                            }
+
+                            await CopyVerifiedAsync(
+                                    transport, sourceRoot, path, hidden, _localTransport, destinationRoot, source.Landed(path), transport.PieceBytes, source.SaysWhatRuns, placing: null, token, ahead.Peek())
+                                .ConfigureAwait(false);
+
+                            return ahead.Dequeue();
+                        },
+                        cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex) when (StopOf(ex, brought.Count, cancellationToken) is { } stop)
             {
@@ -2578,7 +2765,7 @@ public sealed partial class SyncService(
     /// A directory named is not a directory, stands in a hidden place, or holds no file: refused as what stands in the pull's
     /// way (<see cref="SyncRefusals.Unmade"/>).
     /// </exception>
-    private static async Task<(SyncPull Listed, long Bytes, IReadOnlyList<string> Named, IReadOnlyList<string> Typed)> ListedForPullAsync(
+    private async Task<(SyncPull Listed, long Bytes, IReadOnlyList<string> Named, IReadOnlyList<string> Typed)> ListedForPullAsync(
         ISyncTransport transport,
         string sourceRoot,
         PlainPullPaths paths,
@@ -2614,7 +2801,7 @@ public sealed partial class SyncService(
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            var listing = await transport.ListFilesAsync(sourceRoot, directory, hidden, cancellationToken).ConfigureAwait(false);
+            var listing = await QuestionAsync(transport, token => transport.ListFilesAsync(sourceRoot, directory, hidden, token), cancellationToken).ConfigureAwait(false);
 
             // Said, and refused as what stands in the pull's way (SyncRefusals.Unmade): a directory of kept outputs that holds
             // none is not what whoever named it expects, and a pull that brought nothing and passed would say it had.
@@ -2747,7 +2934,7 @@ public sealed partial class SyncService(
         CarryQuestions asked,
         CancellationToken cancellationToken)
     {
-        var held = await asked.HeldAsync(transport.Host, () => transport.ReadHeldAsync(destinationRoot, paths, cancellationToken)).ConfigureAwait(false);
+        var held = await asked.HeldAsync(transport.Host, () => QuestionAsync(transport, token => transport.ReadHeldAsync(destinationRoot, paths, token), cancellationToken)).ConfigureAwait(false);
 
         var stood = held.ToDictionary(entry => entry.Path, StringComparer.Ordinal);
 
@@ -2758,6 +2945,9 @@ public sealed partial class SyncService(
         var landed = new List<string>();
         ExceptionDispatchInfo? unread = null;
         string? placing = null;
+
+        // Whether a try of the file being placed ended with nothing told of whether it was: no later try's end takes that back.
+        var untold = false;
 
         // Read from the thread that ends the process too: what was told of each file that stood there, and each place this
         // carry's files went to - whether one may be there just now, or was seen removed.
@@ -2795,16 +2985,36 @@ public sealed partial class SyncService(
 
                 // Counted as one that may be there before the one request that can put it in place: an answer that never came
                 // leaves untold whether it did, and what has to be taken back is all the copy may hold.
-                await CopyVerifiedAsync(
-                        _localTransport, sourceRoot, path, hidden: null, transport, destinationRoot, path, transport.PieceBytes, saysWhatRuns, () => there[placing = path] = true, cancellationToken)
+                await AgainWhereLostAsync(
+                        HostOutageStage.Sync,
+                        transport.Host,
+                        $"the carrying of '{path}' to {transport.Host}",
+                        async token =>
+                        {
+                            try
+                            {
+                                await CopyVerifiedAsync(
+                                        _localTransport, sourceRoot, path, hidden: null, transport, destinationRoot, path, transport.PieceBytes, saysWhatRuns, () => there[placing = path] = true, token)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (Exception ended)
+                            {
+                                untold |= placing is not null && !SyncPieces.PutNothing(ended);
+                                throw;
+                            }
+
+                            return true;
+                        },
+                        cancellationToken)
                     .ConfigureAwait(false);
                 landed.Add(path);
                 placing = null;
+                untold = false;
             }
         }
         catch (Exception raised)
         {
-            if (placing is not null && SyncPieces.PutNothing(raised))
+            if (placing is not null && !untold && SyncPieces.PutNothing(raised))
             {
                 there.TryRemove(placing, out _);
                 placing = null;
@@ -3023,7 +3233,7 @@ public sealed partial class SyncService(
     /// nobody counts it. Whether a request that ended otherwise than well put it there is <see cref="SyncPieces.PutNothing"/>'s.
     /// </param>
     /// <param name="cancellationToken">Stops the copy.</param>
-
+    /// <param name="read">Its first piece, where it was read already; null where it is read here.</param>
     /// <exception cref="HarnessException">
     /// It changed while it was read, refused (<see cref="SyncRefusals.ChangedAsRead"/>); or it is there and could not be read,
     /// the machine's failure (<see cref="SyncRefusals.Unread"/>, 3); or it arrived or landed otherwise than
@@ -3048,9 +3258,10 @@ public sealed partial class SyncService(
         int pieceBytes,
         bool saysWhatRuns,
         Action? placing,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SyncFilePiece? read = null)
     {
-        var first = await ReadAsync(0, cancellationToken).ConfigureAwait(false);
+        var first = read ?? await ReadAsync(0, cancellationToken).ConfigureAwait(false);
         var expected = first.Whole;
         var executable = saysWhatRuns ? first.Executable : null;
 
@@ -3059,6 +3270,7 @@ public sealed partial class SyncService(
             await SyncPieces.SendAsync(
                     first,
                     ReadAsync,
+                    (count, token) => ToCopyAsync(from, fromPath, to, () => from.HashPiecesAsync(fromRoot, fromPath, pieceBytes, count, hidden, token)),
                     to,
                     toRoot,
                     path,
@@ -3069,7 +3281,8 @@ public sealed partial class SyncService(
                     warn: message => _output.Warn(CommandName, message),
                     executable,
                     placing,
-                    cancellationToken)
+                    cancellationToken,
+                    CrossingOf(from.Host == HostId.Local ? to.Host : from.Host, path))
                 .ConfigureAwait(false);
 
             return;
@@ -3089,7 +3302,7 @@ public sealed partial class SyncService(
     /// cannot be read on its side is the machine's failure (<see cref="SyncRefusals.Unread"/>), as a file of the tree a sync
     /// carries is (<see cref="CarriedAsync"/>); a host's agent that met one answers so already (<see cref="RemoteSyncTransport"/>).
     /// </summary>
-    private static async Task<SyncFilePiece> ReadToCopyAsync(
+    private static Task<SyncFilePiece> ReadToCopyAsync(
         ISyncTransport from,
         string fromRoot,
         string fromPath,
@@ -3098,10 +3311,14 @@ public sealed partial class SyncService(
         IReadOnlyList<IsolatedPath>? hidden,
         ISyncTransport to,
         CancellationToken cancellationToken)
+        => ToCopyAsync(from, fromPath, to, () => SyncPieces.ReadAsync(from, fromRoot, fromPath, offset, count, hidden, cancellationToken));
+
+    /// <summary>What <paramref name="read"/> reads of <paramref name="from"/> to be copied to <paramref name="to"/>, its failures said as <see cref="ReadToCopyAsync"/> says.</summary>
+    private static async Task<T> ToCopyAsync<T>(ISyncTransport from, string fromPath, ISyncTransport to, Func<Task<T>> read)
     {
         try
         {
-            return await SyncPieces.ReadAsync(from, fromRoot, fromPath, offset, count, hidden, cancellationToken).ConfigureAwait(false);
+            return await read().ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode) && !ex.Unmeasured)
         {
@@ -3312,6 +3529,7 @@ public sealed partial class SyncService(
     /// as it was looked at; nothing is written.
     /// </summary>
     /// <param name="hosts">Every host this run would reach.</param>
+    /// <param name="transports">The command's transports.</param>
     /// <param name="context">The tree carried from, and the configuration, for where each host keeps its copy of that tree.</param>
     /// <param name="asked">What the carry asks of the copies, and what is to be carried, relative to the tree root.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
@@ -3324,6 +3542,7 @@ public sealed partial class SyncService(
     /// </remarks>
     private async Task<(IReadOnlyList<string> Refused, IReadOnlyList<CarriedInto> Copies)> CopiesToCarryIntoAsync(
         IReadOnlyList<Hosts.HostReport> hosts,
+        CommandTransports transports,
         HarnessContext context,
         CarryQuestions asked,
         CancellationToken cancellationToken)
@@ -3337,8 +3556,8 @@ public sealed partial class SyncService(
 
             var destination = CopyOf(context, host);
 
-            var transport = _transportFactory.For(host);
-            var found = await asked.LookedAtAsync(host.Host, () => transport.InspectAsync(destination, cancellationToken: cancellationToken)).ConfigureAwait(false);
+            var transport = transports.For(host);
+            var found = await asked.LookedAtAsync(host.Host, () => QuestionAsync(transport, token => transport.InspectAsync(destination, cancellationToken: token), cancellationToken)).ConfigureAwait(false);
 
             copies.Add(new(transport, destination, found.NamesIgnoreCase));
 
@@ -3716,6 +3935,7 @@ public sealed partial class SyncService(
                 await SyncPieces.SendAsync(
                         first,
                         (offset, token) => CarriedAsync(transport, sourceRoot, destinationRoot, entry, offset, pieceBytes, carrying, token),
+                        (count, token) => _localTransport.HashPiecesAsync(sourceRoot, entry.Path, pieceBytes, count, hidden: null, token),
                         transport,
                         destinationRoot,
                         entry.Path,
@@ -3723,7 +3943,8 @@ public sealed partial class SyncService(
                         warn: message => _output.Warn(CommandName, message),
                         entry.Executable,
                         placing: null,
-                        cancellationToken)
+                        cancellationToken,
+                        CrossingOf(transport.Host, entry.Path))
                     .ConfigureAwait(false);
 
                 Wrote(entry.Path);

@@ -208,7 +208,10 @@ public sealed record AgentOutputJudged(System.Text.Json.Nodes.JsonNode Output)
 /// </summary>
 /// <param name="Name">Its name, as the step's outputs name it.</param>
 /// <param name="Schema">The JSON schema it must read against.</param>
-/// <param name="MaxRepairs">How many times a schema problem is sent back; two unless given, and never below naught.</param>
+/// <param name="MaxRepairs">
+/// How many times each model's answers are sent back where the run says no retries (<see cref="AgentStepRequest.Retries"/>), which is the number where it does
+/// (<see cref="Tries"/>); two unless given, and never below naught.
+/// </param>
 /// <param name="AskRounds">
 /// How many more times the agent may ask the person in this attempt - the step's <c>askRounds</c> less the times it has
 /// asked - offered questions only while some are left; zero where it has asked as often as it may, and null where the
@@ -236,7 +239,8 @@ public sealed record AgentOutput(string Name, string Schema, int MaxRepairs = 2,
     /// own rules - a plan's work items, held by the plan check that reads them; a builder's closing record, by the class
     /// closure - each problem as that step words it; null where none judges it so. The gate hands each back to the agent in
     /// the same conversation, as a schema's problem is, and counts none among its repairs: the agent answers again until its
-    /// output passes, or gives an output it gave already in this run, which says it cannot put right what is left - and the
+    /// output passes, or gives an output it gave already in this run, which says it cannot put right what is left, or comes no
+    /// further with no try left (<see cref="Tries"/>) - and the
     /// run then completes with that output as given, for the step that judges it records what is still wrong and gates on
     /// it (<see cref="StructuredOutputGate"/>). An output some members of which do not read is judged by the rest alone
     /// (<see cref="AgentOutputJudged.Unread"/>), so what is found there is told with what does not read, in the one message.
@@ -244,10 +248,20 @@ public sealed record AgentOutput(string Name, string Schema, int MaxRepairs = 2,
     public Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? Corrections { get; init; }
 
     /// <summary>
+    /// Whether a step that reads the output judges a member of it, by its name, and so says itself what that cites wrong; null where none
+    /// does. A citation of no such call that still stands in any other member as the agent says it cannot put it right ends the run
+    /// <see cref="AgentRunStatus.InvalidOutput"/>, for nobody after it would refuse it.
+    /// </summary>
+    public Func<System.Text.Json.Nodes.JsonNode, string, bool>? JudgedAfter { get; init; }
+
+    /// <summary>
     /// The calls the output may cite by the numbers their answers gave them, which the gate fills each citation in from
     /// (<see cref="AgentCitations"/>); null where the run's calls carry none, and a citation stays the number it is.
     /// </summary>
     public AgentCallLog? Calls { get; init; }
+
+    /// <summary>How often the agent is asked again, in the one count its model has (<see cref="AgentTries"/>): <see cref="MaxRepairs"/> where the run says no retries.</summary>
+    public AgentTries Tries { get; init; } = new(Counted(MaxRepairs, nameof(MaxRepairs)));
 
     /// <summary>The output last sent back to the step's agent, whose members its next answer may leave out: the step's own, shared by each launch of its run.</summary>
     public AgentAnswerGiven Given { get; init; } = new();
@@ -285,6 +299,13 @@ public sealed record AgentSessionRef(string Client, string Provider, string Id);
 /// </param>
 public sealed record AgentLimits(int? MaxTurns, decimal? MaxBudgetUsd, TimeSpan? MaxDuration, int? StallSeconds, int? HandoffSeconds = null)
 {
+    /// <summary>
+    /// Whether the work the run is of budgets dollars, which what it spends is counted against: it then starts on no model
+    /// without the prices its client is billed by, as one bounded in dollars itself does (<see cref="MaxBudgetUsd"/>), and is
+    /// never ended for what is spent of them.
+    /// </summary>
+    public bool RunsDollars { get; init; }
+
     /// <summary>How long the agent has to answer a handoff, where nothing names it: three minutes.</summary>
     public static readonly TimeSpan DefaultHandoffBound = TimeSpan.FromSeconds(180);
 
@@ -1069,19 +1090,6 @@ public sealed class AgentTurnInterrupt
     /// <param name="asked">What the client does with the interrupt; it must not throw.</param>
     /// <returns>The registration, disposed once the client no longer serves the run: its disposal waits for a call under way.</returns>
     public CancellationTokenRegistration WhenAsked(Action asked) => _raised.Token.Register(asked);
-
-    /// <summary>
-    /// A stop that ends at <paramref name="stop"/> or at this interrupt's raise still to come: what a wait made for the
-    /// turn it cuts - the context pack of the message the turn answers - waits on, so the person's press that cuts the turn
-    /// ends that wait too. One raised already joins nothing: its raise cut a turn before this one - a launch held open has
-    /// one interrupt for all its turns - and the press after it reaches the wait through <paramref name="stop"/>.
-    /// </summary>
-    /// <param name="stop">The stop the turn runs under.</param>
-    /// <returns>The joined stop, which the caller lets go once its wait is done.</returns>
-    public CancellationTokenSource Joined(CancellationToken stop)
-        => _raised.IsCancellationRequested
-            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
-            : CancellationTokenSource.CreateLinkedTokenSource(stop, _raised.Token);
 }
 
 /// <summary>
@@ -1142,6 +1150,9 @@ public sealed record AgentStepRequest(
     /// to each after the first. Taken of the template the prompt was filled from, never looked for in what it was filled with.
     /// </summary>
     public int? OwnFrom { get; init; }
+
+    /// <summary>Told what a launch of the step waits for before it begins, and null once that is over (<see cref="AgentRun.WaitsFor"/>). Null where nothing listens.</summary>
+    public Action<string?>? WaitsFor { get; init; }
 
     /// <summary>
     /// What the agent's policy is decided against - its restrictions and its capabilities among it; null where the step
@@ -1286,7 +1297,8 @@ public sealed record AgentStepRequest(
     public AgentChildSettings Child => Ground?.Child ?? AgentChildSettings.Default;
 
     /// <summary>
-    /// How many times a failed agent is asked again on its model before the step moves to the next model of its order,
+    /// How many times an agent is asked again on its model - its launch begun anew where it failed, an answer sent back that is no better than the best before
+    /// it, in one count (<see cref="AgentTries"/>) - before the step moves to the next model of its order,
     /// and how long to wait before the first ask, doubling each time: the step's own where it says them, the workflow's
     /// where it does not. Null where the caller gives no rule, and none is retried.
     /// </summary>
@@ -1489,6 +1501,12 @@ public sealed record AgentRun(
     /// (<see cref="Agents.Isolation.LaunchIsolation.RanAHook"/>); null where nothing need be known of one.
     /// </summary>
     public Action? RanAHook { get; init; }
+
+    /// <summary>
+    /// Told what a launch waits for before it begins, as the wait begins, and null once it is over: a place of its client's lane, or
+    /// the time a limit holds it (<see cref="ClientGate"/>). Null where nothing listens.
+    /// </summary>
+    public Action<string?>? WaitsFor { get; init; }
 
     /// <summary>
     /// Told once a process of the agent's that the client starts is running - the client's own report of its process's
@@ -1744,8 +1762,8 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// <summary>
 /// The codebase graph a run is given with: its <see cref="Runtime.CodebaseGraphTool">graph tool</see>, offered by the
 /// tool runtime among the harness's own tools on every client, each of its calls recorded where the run's graph lines
-/// are kept, and its graph synced after each of the run's writes and writing runners, on every client
-/// (<see cref="Runtime.AfterWrites.FollowAsync"/>) - a side-task's own under its records, unlimited (every operation the
+/// are kept, and its graph synced behind the run's writes and writing runners, on every client
+/// (<see cref="Runtime.GraphBehindWrites"/>) - a side-task's own under its records, unlimited (every operation the
 /// client serves, no narrowing), a reason step's the run's own, scoped to its view, its operations and its narrowing of
 /// reads said by its step (<c>graph</c> and <c>graphReads</c>).
 /// </summary>
@@ -1754,17 +1772,16 @@ public sealed record AgentEntries(Configuration.AgentProviderConfig Provider, Co
 /// answers <see cref="Gone"/>.
 /// </param>
 /// <param name="Recorded">Told of each line the graph leaves - a call, an escape, a whole read answered with the file's outline - where the run keeps them; null where it keeps none.</param>
-/// <param name="AfterWriteAsync">
-/// Syncs the graph by what a write or a writing runner of the run's wrote, and makes <paramref name="Tool"/> answer from the view
-/// it leaves (<see cref="Runtime.AfterWrites.SyncGraphAsync"/>), answering what the run is told of a sync that failed, null
-/// where none did; null where nothing syncs.
+/// <param name="Behind">
+/// Syncs the graph behind what the run's writes and writing runners wrote, and makes <paramref name="Tool"/> answer from the view
+/// each sync leaves; null where nothing syncs.
 /// </param>
 /// <param name="Operations">The operations the run's step is given; null where it is given every one (a side-task's).</param>
 /// <param name="Narrow">Whether the run's whole-file reads are narrowed to the graph (<c>graphReads: narrow</c>).</param>
 public sealed record AgentGraphSupport(
     Runtime.CodebaseGraphTool? Tool,
     Action<Runtime.GraphStepLine>? Recorded = null,
-    Func<Runtime.AgentGraphWrite, CancellationToken, Task<string?>>? AfterWriteAsync = null,
+    Runtime.GraphBehindWrites? Behind = null,
     IReadOnlySet<Runtime.GraphOp>? Operations = null,
     bool Narrow = false)
 {
@@ -1797,7 +1814,7 @@ public static class AgentMeasureSupport
     /// <summary>How the tool describes itself to the agent that is offered it.</summary>
     public const string Told =
         "Runs tests on a leg and answers how each came out. It measures one cell of the universe a class of your item names: runs the tests you name on the leg - each exactly as "
-        + AgentLegCalls.ListTestsToolName + " gives it, a unit's name or a test's, and the unit that holds each runs whole; every test of the "
+        + AgentLegCalls.ListTestsToolName + " gives it, a unit's name, which runs the unit, or a test's, which runs that test alone where the leg's runner can be given one and else the unit that holds it; every test of the "
         + "leg where you name none - built as the leg's own configuration declares, where this run works, and answers what they showed: "
         + "each test you named judged by how it came out itself, as its reports say: passed where the leg passed and each test you named "
         + "ran, failed where its build failed or a test you named came out red (a unit's name is red where a test of it is; any test of "
@@ -1810,7 +1827,7 @@ public static class AgentMeasureSupport
         + "could not list its tests to find them, which fails it, its answer holding red - a leg refused, "
         + "skipped or stopped - for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the "
         + "digest of what it printed with the lines it does not hold, and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read; a leg that neither passed nor "
-        + "failed holds the same as unpassed. " + AgentLegCalls.ReadBesideTold + " " + AgentLegCalls.BuiltTold + " " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
+        + "failed holds the same as unpassed. " + AgentLegCalls.ReadBesideTold + " " + AgentLegCalls.BuiltTold + " " + AgentLegCalls.WaitedTold + " " + AgentLegCalls.MendTold + " The answer names where the run's records are. One run "
         + "shows every cell whose tests its reports name as run, until the tree is edited: your record names the cell, the leg and the tests, and the harness finds the run.";
 
     /// <summary>
@@ -1835,7 +1852,7 @@ public static class AgentMeasureSupport
                 {
                     ["type"] = "array",
                     ["items"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string" },
-                    ["description"] = $"The tests to run, each exactly as {AgentLegCalls.ListTestsToolName} gives it: a unit's name runs the unit, a test's name runs the unit that holds it. Absent or empty for every test of the leg.",
+                    ["description"] = $"The tests to run, each exactly as {AgentLegCalls.ListTestsToolName} gives it: a unit's name runs the unit, a test's name that test alone where the leg's runner can be given one, else the unit that holds it. Absent or empty for every test of the leg.",
                 },
                 ["cell"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string", ["description"] = "The cell of the universe being measured. Where the tests show several, any one of them: this one run shows each." },
             },
@@ -1938,6 +1955,7 @@ public static class AgentMeasureSupport
             said["unpassed"] = unpassed.Copy();
         }
 
+        AgentLegCalls.SayMend(said, run.Mend);
         run.Waited.SaidIn(said);
 
         if (run.RunDirectory is { Length: > 0 } directory)
@@ -2036,6 +2054,9 @@ public interface IAgentLegRunAnswer
     /// <summary>What a leg that neither passed nor is red showed (<see cref="Orchestration.Flow.LegRedEntry.Unpassed"/>); null otherwise.</summary>
     System.Text.Json.Nodes.JsonObject? Unpassed { get; }
 
+    /// <summary>Who mends what ended the call's leg run, where no change of the code does (<see cref="Results.EndMends"/>): a person, or its own time; null where the code does, or nothing is to be mended.</summary>
+    Results.EndMend? Mend { get; }
+
     /// <summary>
     /// Whether the call did what it was asked - a measure's cell measured and passed, a listing's tests listed: the one reading
     /// of it, which the call's answer and the words of a call whose record is lost take alike.
@@ -2083,6 +2104,9 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// leg ran.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
+
+    /// <inheritdoc/>
+    public Results.EndMend? Mend { get; init; }
 
     /// <summary>The code tested, by name, where the call is an advisor's; null for every other, whose tests are of the tree it works in.</summary>
     public string? Code { get; init; }

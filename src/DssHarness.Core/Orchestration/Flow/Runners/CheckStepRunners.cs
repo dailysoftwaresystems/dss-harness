@@ -209,6 +209,9 @@ public sealed class ClassClosureStepRunner(
             // What the searches could not tell, which a review of the item reads (FlowClosureRecords.UntoldOf).
             ["untold"] = new JsonArray([.. judged.Untold.Select(untold => (JsonNode?)untold)]),
 
+            // Each test the change took out, had skipped or took an assertion of, for its reviewers and the run's report.
+            ["testsChanged"] = new JsonArray([.. judged.TestsChanged.Select(test => (JsonNode?)test)]),
+
             // The record judged, as it was read: what the run's words and its report gather of the item.
             ["record"] = record!.Copy(),
         };
@@ -271,7 +274,7 @@ public sealed class ClassClosureStepRunner(
 
             yield return new ClassClosureMeasured(
                 leg,
-                [.. (line.Affected is { Whole: false } chosen ? chosen.Units : []).Select(unit => unit.Name)],
+                [.. (line.Affected is { Whole: false } chosen ? chosen.Units : []).SelectMany(unit => unit.Naming)],
                 string.Empty,
                 verdict == LegVerdict.Passed ? "passed" : "failed",
                 fileSystem.LastWriteTimeUtc(ledger))
@@ -649,7 +652,47 @@ public sealed class ClassClosureStepRunner(
             };
         }
 
-        return (ClassClosureRules.Judge(planned, entries, proof), record, [], null);
+        var judged = ClassClosureRules.Judge(planned, entries, proof);
+
+        if (run.Step.TestsChanged is null || worktree is null || reach is null || string.IsNullOrWhiteSpace(run.Step.Base))
+        {
+            return (judged, record, [], null);
+        }
+
+        // The tests the change took out, had skipped or took an assertion of, told of the files' texts: what the commit the run
+        // began at holds, and what stands in the agent's tree, each read as its own file tools read one.
+        List<string> touched = [.. changed.Where(path => ClassClosureRules.Reads(path, unreachable))];
+        var before = touched.Count == 0 ? new Dictionary<string, string?>() : await gitClient.ReadFilesAtCommitAsync(worktree, run.Step.Base.Trim(), touched, cancellationToken).ConfigureAwait(false);
+        var files = new List<TestsKept.Changed>();
+
+        foreach (var path in touched)
+        {
+            var file = Path.Combine(worktree, path);
+
+            if (reach.Standing(file) is not { Denied: null } stands)
+            {
+                continue;
+            }
+
+            if (stands.Length is not { } length)
+            {
+                files.Add(new(path, before.GetValueOrDefault(path), null));
+                continue;
+            }
+
+            // One whose text does not read is no text a test stands in: it is told of by nobody, never as a test taken out.
+            using var decoded = await CodeFileText.DecodeAsync(() => reach.OpenRead(file), file, length, cancellationToken, CharacterSet.Asked(queries?.Files.GetValueOrDefault(path)?.Charset)).ConfigureAwait(false);
+
+            if (decoded.IsRead)
+            {
+                files.Add(new(path, before.GetValueOrDefault(path), decoded.Text.ToString()));
+            }
+        }
+
+        var tests = TestsKept.Of(files);
+        var named = read.TryGetValue("testsChanged", out var saidOf) && !saidOf.IsMissing ? saidOf.ToNode() as JsonArray : null;
+
+        return (judged with { Problems = [.. judged.Problems, .. TestsKept.Problems(tests, named)], TestsChanged = TestsKept.Shown(tests, named) }, record, [], null);
     }
 
     /// <summary>

@@ -34,7 +34,7 @@ public static class GitHistoryTool
         + "diff - the unified diff from the commit from (HEAD where both are left out) to the commit to, or to your tree's tracked files as they stand where to is left out, of paths where they are given, or with names_only each changed path and how (A added, D deleted, M modified, T its type changed); "
         + "show - a commit's message and its change against its first parent (against nothing for a first commit), of paths where they are given; "
         + "file - a file as a commit holds it, each line as '<line>\\t<text>', from start_line to end_line where they are given; "
-        + "grep - every line of a commit's files a .NET regular expression matches, as search_files gives them ('path:line: text', context lines as 'path-line- text'), path narrowing it to a file or a directory and glob the files, the harness's own files left out as search_files leaves them out, the pattern matched in time linear in each line; "
+        + "grep - every line of a commit's files a .NET regular expression matches, as search_files gives them (each file's path once, beneath it 'line: text', context lines as 'line- text'), path narrowing it to a file or a directory and glob the files, the harness's own files left out as search_files leaves them out, the pattern matched in time linear in each line; "
         + "blame - each line of a file at a commit (HEAD where it is left out) with the commit that last changed it, its date and author, then each of those commits' subject; "
         + "status - your tree's changes: staged, changed and untracked, each by path; "
         + "refs - HEAD and every ref of the repository's, each by its full name with the short id of what it names, a tag peeled to what the tag names. "

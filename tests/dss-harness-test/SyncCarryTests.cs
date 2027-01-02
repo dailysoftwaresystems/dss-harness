@@ -61,7 +61,7 @@ public sealed class SyncCarryTests
         var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
         long growth;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             for (var round = 0; round < Batches; round++)
             {
@@ -99,7 +99,7 @@ public sealed class SyncCarryTests
         var size = 32 * 1024 * 1024;
 
         // Pieces of an eighth of the file, so that what a few of them hold is told apart from what the file does.
-        var transport = SyncKit.AgentHere(harness, pieceBytes: size / 8);
+        await using var transport = SyncKit.AgentHere(harness, pieceBytes: size / 8);
 
         Directory.CreateDirectory(temp.Combine("copy"));
 
@@ -119,7 +119,7 @@ public sealed class SyncCarryTests
         string where;
         int length;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch((3L * transport.PieceBytes) + HeapBound))
         {
             length = await LengthReadAsync(transport, temp.Combine("copy"), "artifact.bin", cancellationToken);
             growth = heap.Growth;
@@ -198,7 +198,7 @@ public sealed class SyncCarryTests
         var host = temp.Combine("host");
         var back = temp.Combine("back");
         var warm = temp.Combine("warm");
-        var transport = SyncKit.AgentHere(harness, pieceBytes: Piece);
+        await using var transport = SyncKit.AgentHere(harness, pieceBytes: Piece);
         var service = SyncKit.Service(harness);
 
         Directory.CreateDirectory(here);
@@ -216,7 +216,7 @@ public sealed class SyncCarryTests
         long growth;
         string where;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch((4L * Piece) + HeapBound))
         {
             await service.SyncDirectoryAsync(read, transport, host, cancellationToken);
 
@@ -291,6 +291,8 @@ public sealed class SyncCarryTests
             var at = input.LastIndexOf("\"nonce\":\"", StringComparison.Ordinal) + "\"nonce\":\"".Length;
             var nonce = input[at..input.IndexOf('"', at)];
 
+            // The end of a request is told on both streams.
+            command.OnOutputLine?.Invoke(HostAgentProtocol.CompletionLine(nonce, 0));
             command.OnErrorLine?.Invoke(HostAgentProtocol.CompletionLine(nonce, 0));
 
             return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false));

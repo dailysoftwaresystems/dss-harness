@@ -1170,6 +1170,18 @@ public sealed record CodeGraphSyncLine(
     /// </summary>
     public IReadOnlyList<CodebaseGraphEdgeKind> EdgeKinds { get; init; } = [];
 
+    /// <summary>
+    /// Each language whose files of the view, an agent's, hold the main checkout's binding, its build tools asked nothing
+    /// (<see cref="CodeGraphJudgement.LentWhole"/>), in order. Null where none does.
+    /// </summary>
+    public IReadOnlyList<string>? Lent { get; init; }
+
+    /// <summary>
+    /// Each language whose files of the view, an agent's, are all the main checkout's and were bound themselves all the same, and what kept
+    /// them from that one's binding (<see cref="CodeGraphJudgement.NotLent"/>), in order. Null where none is.
+    /// </summary>
+    public IReadOnlyList<string>? NotLent { get; init; }
+
     /// <summary>What is wrong with this line; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(View) ? "it names no view"
@@ -1191,6 +1203,8 @@ public sealed record CodeGraphSyncLine(
             : Checked is not null && Whole == true ? "it says what its check looked at and that it went through whole, which no check does"
             : Checked is not null && Took is not null ? "it says what a check looked at and what a sync by paths took, which no one sync does"
             : Checked?.Select(path => OrchestrationRules.RelativePathProblem(path, "a file a check looked at")).FirstOrDefault(problem => problem is not null) is { } looked ? looked
+            : Lent is { Count: 0 } || NotLent is { Count: 0 } ? "it says no language is lent, or kept from it, which it says by leaving it out"
+            : (Lent ?? []).Concat(NotLent ?? []).Any(string.IsNullOrWhiteSpace) ? "it names no language that is lent, or kept from it"
             : Whole == false ? "it says its sync was not whole, which it says by leaving it out"
             : Whole == true && Failed is not null ? "it says its sync went through whole and failed"
             : CodebaseGraphEdgeKind.Problem(EdgeKinds ?? []);

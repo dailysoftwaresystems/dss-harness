@@ -190,6 +190,23 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     public bool BindsInProject => true;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// An operator, a conversion and a finalizer; a constructor, which <c>new()</c> runs; what C# looks up by the syntax that asks for it (<see cref="CSharpSurface.IsLookedUp"/>) - an indexer, a
+    /// <c>foreach</c>'s, an <c>await</c>'s and a <c>using</c>'s members, a collection's <c>Add</c> -, of a value or an extension, but the method that makes a collection, which is a type's own; and what every value's
+    /// equality, hashing, ordering and printing calls (<see cref="CalledUnnamed"/>).
+    /// </remarks>
+    public bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        return node.SubKind is "operator" or "destructor" or "indexer" or CodeSubKinds.Constructor
+            || (node.SubKind is "method" or CodeSubKinds.Property
+                && (node.Name == CSharpSurface.Builder
+                    ? node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal)
+                    : (CSharpSurface.IsLookedUp(node.Name) || CalledUnnamed.Contains(node.Name)) && (node.Extends is not null || !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal))));
+    }
+
+    /// <inheritdoc/>
     /// <remarks>Its unit - its assembly, and its project where two projects build one assembly name - as its id names it (<see cref="CSharpIds.AssemblyOf(string)"/>).</remarks>
     public string? UnitOf(string id) => CSharpIds.AssemblyOf(id);
 
@@ -310,7 +327,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <summary>A field of a type that is laid out (<see cref="IsLaidOut"/>), or its property that may be one, of a type that is a value itself - what one of a class points to lies elsewhere -, and one a constant says a size of.</summary>
     /// <param name="field">A member of a type.</param>
     /// <param name="named">What the field names.</param>
-    public bool LiesBy(ExtractNode field, ExtractNode named)
+    /// <param name="isBound">Never so: the compiler says nothing of this.</param>
+    public bool LiesBy(ExtractNode field, ExtractNode named, bool isBound = false)
     {
         ArgumentNullException.ThrowIfNull(field);
         ArgumentNullException.ThrowIfNull(named);

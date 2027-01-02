@@ -125,7 +125,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         return ready.Outcome.Succeeded
             ? null
-            : FlowStepRunners.Ended(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
+            : Ended(run, agent, ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
     }
 
     /// <summary>
@@ -239,8 +239,17 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         return created.Outcome.Succeeded
             ? Made(made.Name, created.Facts?.Waited)
-            : FlowStepRunners.Ended(created.Outcome, created.Outcome.Message);
+            : Ended(run, made.Name, created.Outcome, created.Outcome.Message);
     }
+
+    /// <summary>
+    /// The step's ending where <paramref name="agent"/>'s worktree was not made: its failure, <paramref name="error"/> - or the question its person is asked, where a path in it would be too long for
+    /// this machine: no step's work is at fault and none mends it, so the run waits for them and the step runs again.
+    /// </summary>
+    private static FlowStepResult Ended(FlowStepRun run, string agent, CommandOutcome outcome, string error)
+        => outcome.Cause != OutcomeCause.PathTooLong
+            ? FlowStepRunners.Ended(outcome, error)
+            : FlowStepRunners.TooLong(run, $"the worktree of agent '{agent}' cannot be made", outcome.Message, also: null, underRoot: true);
 
     /// <summary>The step's ending where the agent it was named can never be its agent: it fails, and the name is spent.</summary>
     private static FlowStepResult Spent(string why)

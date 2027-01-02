@@ -14,9 +14,13 @@ Where it chose no work, what the person decided, below, is the request.
 - Kind: {intake.triage.kind}
 - Summary: {intake.triage.summary}
 - Touches: {intake.triage.touches}
+- What it read, each place with what stands there: {intake.triage.reading}
 - What the request itself asks to have refactored, rewritten or created again: {intake.triage.rebuilds}
 - Still ambiguous: {intake.triage.ambiguities}
 - Assumed without asking: {intake.triage.assumptions}
+
+Begin from the places it read: view the lines given there where your plan rests on them, and search only for what is not
+among them. It read far enough to say what the work is, never every place of its kind.
 
 ## A plan that came with the request
 
@@ -99,6 +103,18 @@ what became of it, its title and where.
 
 {recommendations}
 
+## What the triage looked at for the kind
+
+The triage judged this work, or its builder found it, larger than one mend at one owner; what was found stands here, to be
+built on and checked, never searched again from its start:
+
+- Size: {intake.triage.size}
+- The work item it would have built, with every place of the kind it found: {intake.triage.items}
+- What a second agent found past the owner: {small.past-owner.places ?? 'not asked'}
+- What it found the mend could take away that works today: {small.past-owner.breaks ?? 'not asked'}
+- What it found that keeps this from being one mend at the one owner: {small.past-owner.beyond ?? 'not asked'}
+- What the builder found that stopped it: {small.left ?? 'it was not begun'}
+
 ## The universe this repository declares
 
 {text.closure}
@@ -107,20 +123,21 @@ Where the file above says a heading is empty, the repository has not declared it
 axis from what the repository builds and tests - its kinds, targets, configurations, formats, entry points, tiers and
 forms, both directions.
 
+## The search for the kind
+
+{text.kind}
+
 ## Close the class, at its one home
 
 For every defect the plan fixes and every behaviour it changes, write the class it belongs to, and work it as one item:
 
 1. Write the invariant in one sentence: X is decided by Y for every Z.
 2. Find the one home that should decide it - or say that no place does today, and creating the home is the fix.
-3. Find every site that decides it today, by searching the data - the kind, the key, the diagnostic, the verb, the
-   literal - across every tier, format, target and file kind, never the file the defect was seen in alone. The
-   graph's sites first: it joins every place that decides the data - what defines, calls, uses, makes, references,
-   inherits, implements or overrides it, every literal that holds it and every key it names - and its coverage lines
-   say what it searched by text alone, for nothing is assumed of a language with no extractor. Its find, node and
-   related beside it for the names and for what reads and calls them, its impact for everything a change of a node
-   reaches, its around and its outline - of a file or a directory - to know where a node stands before reading any
-   file whole, and text search for what the graph does not see.
+3. Find every place of it, as "The search for the kind" above says. The sites of the class are those that decide it today,
+   across every tier, format, target and file kind; the places you looked at that are not the same go in `others`, each
+   with why. The graph's coverage lines say what it searched by text alone, for nothing is assumed of a language with no
+   extractor; its impact shows everything a change of a node reaches, its around and its outline where a node stands,
+   before any file is read whole.
 4. Give each search by the number its answer begins with - 7 for `call 7` - and nothing more of it: the engine keeps what
    it asked and found.
 5. Write the universe: an answer for every axis the closure text lists - your answer's schema refuses a universe that
@@ -191,6 +208,10 @@ they are declared, or no value with why - one class id used once, and one home b
 answer as you give it: what it finds wrong is told you here, in this conversation, to put right in the answer you
 give again. An independent auditor then checks the plan against the code, searching for itself what you say does not exist - the classes above all. Then
 a person approves it, unless they approved it beforehand in what they gave this run.
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 
